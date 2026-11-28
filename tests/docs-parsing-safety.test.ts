@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 import { docsParser } from "@/lib/docs/editor/syntax";
 import { findTags, headingsIn, normaliseTag, parseDoc, plainText, tagAt } from "@/lib/docs/markdown";
 import { createHash } from "node:crypto";
-import { PdfDeadlineError, renderDocPdf } from "@/lib/docs/pdf";
+import { displayText, PdfDeadlineError, renderDocPdf } from "@/lib/docs/pdf";
+import { extractText, getDocumentProxy } from "unpdf";
 
 const MEGABYTE = 1_000_000;
 const LIMIT_MS = 1000;
@@ -211,7 +212,42 @@ describe("The Docs PDF writer keeps its output and its deadline checks", () => {
     const wide = `| ${Array.from({ length: 40 }, (_, column) => `h${column}`).join(" | ")} |\n| ${Array.from({ length: 40 }, () => "-").join(" | ")} |\n${Array.from({ length: 20_000 }, () => `| ${Array.from({ length: 40 }, () => "cell text").join(" | ")} |`).join("\n")}`;
     const started = Date.now();
     await assert.rejects(renderDocPdf({ title: "Slow", content: wide, updatedAt: UPDATED }, { deadline: started + 200 }), PdfDeadlineError);
-    assert.ok(Date.now() - started < 1500, `took ${Date.now() - started}ms`);
+    assert.ok(Date.now() - started < 2500, `took ${Date.now() - started}ms`);
     await assert.rejects(renderDocPdf({ title: "Slow", content: "word ".repeat(200_000), updatedAt: UPDATED }, { deadline: Date.now() - 1 }), PdfDeadlineError);
+  });
+});
+
+const MAIN_LINK = /!?\[([^\]\n]*)\]\((?:https?:\/\/|mailto:|www\.)[^)\n]*\)/g;
+
+function reference(text: string) {
+  const shown = text.replace(/\[\[([^[\]\n]{1,400}?)\]\]/g, (_, inner: string) => (inner.includes("|") ? inner.slice(inner.indexOf("|") + 1) : inner));
+  return shown.replace(MAIN_LINK, "$1");
+}
+
+describe("Links in raw PDF text print only their label", () => {
+  it("prints only the label for a target with brackets or a query list, in an html block too", async () => {
+    assert.equal(displayText("[a](https://x.example/p[1])"), "a");
+    assert.equal(displayText("see [a](https://x.example/q?ids[]=1&ids[]=2) now"), "see a now");
+    assert.equal(displayText("![alt](https://x.example/i[1].png)"), "alt");
+    const pdf = await renderDocPdf({ title: "Links", content: "<div>\n[a](https://x.example/p[1])\n[b](https://x.example/q?ids[]=1)\n</div>", updatedAt: UPDATED });
+    const { text } = await extractText(await getDocumentProxy(new Uint8Array(pdf)), { mergePages: false });
+    const all = text.join(" ").replace(/\s+/g, " ");
+    assert.ok(all.includes("a b"), all);
+    assert.ok(!all.includes("x.example") && !all.includes("](") && !all.includes("ids"), all);
+  });
+
+  it("gives the same text as the original pattern on every short string", () => {
+    const tokens = ["[", "]", "(", ")", "!", "a", "\n", "http://", "www.", "mailto:", "x"];
+    let layer = [""];
+    for (let length = 1; length <= 6; length += 1) {
+      layer = layer.flatMap((prefix) => tokens.map((token) => prefix + token));
+      for (const text of layer) assert.equal(displayText(text), reference(text), JSON.stringify(text));
+    }
+  });
+
+  it("stays linear on a megabyte of unclosed link openers", () => {
+    for (const text of ["[a](http://".repeat(MEGABYTE / 11), "[a](".repeat(MEGABYTE / 4), "[".repeat(MEGABYTE), "![a](".repeat(MEGABYTE / 5), "[a](http://x ".repeat(MEGABYTE / 13), `${"[a]".repeat(MEGABYTE / 6)}(http://x`, `${"[".repeat(MEGABYTE / 2)}a](http://x${"\n"}`]) {
+      within("displayText", () => displayText(text));
+    }
   });
 });

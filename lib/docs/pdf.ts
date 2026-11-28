@@ -67,7 +67,7 @@ function plain(text: string, style: Partial<Style> = {}): Run {
 
 const MENTION_SYNTAX = new RegExp(String.raw`@\[([^[\]\n]{1,200})\]\((?:contact|company|task|opportunity|proposal|member):${MENTION_ID}\)`, "g");
 const WIKILINK_SYNTAX = /\[\[([^[\]\n]{1,400}?)\]\]/g;
-const LINK_SYNTAX = /!?\[([^[\]\n]*)\]\((?:https?:\/\/|mailto:|www\.)[^[)\n]*\)/g;
+const LINK_SCHEME = /^(?:https?:\/\/|mailto:|www\.)/;
 const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))*\s*\/?>|<![A-Za-z][^<>\n]*>/g;
 const DEFINITION = /^ {0,3}\[([^\]\n]+)\]:/gm;
 
@@ -89,11 +89,52 @@ function withoutComments(value: string) {
   return last === 0 ? value : output + value.slice(last);
 }
 
-function displayText(raw: string, links = true) {
+function labelsOfLinks(raw: string) {
+  let output = "";
+  let last = 0;
+  let at = raw.indexOf("[");
+  let newline = -1;
+  let close = -1;
+  let noMoreClose = false;
+  let paren = -1;
+  let parenAfter = -1;
+  let noMoreParen = false;
+  while (at >= 0 && !noMoreClose) {
+    if (newline !== Infinity && newline < at) {
+      const next = raw.indexOf("\n", at);
+      newline = next < 0 ? Infinity : next;
+    }
+    if (close < at) {
+      close = raw.indexOf("]", at);
+      if (close < 0) noMoreClose = true;
+    }
+    if (!noMoreClose && close < newline && raw[close + 1] === "(" && LINK_SCHEME.test(raw.slice(close + 2, close + 10))) {
+      if (parenAfter !== close) {
+        parenAfter = close;
+        if (noMoreParen) paren = -1;
+        else {
+          paren = raw.indexOf(")", close + 2);
+          if (paren < 0) noMoreParen = true;
+        }
+      }
+      if (paren >= 0 && paren < newline) {
+        const start = at > last && raw[at - 1] === "!" ? at - 1 : at;
+        output += raw.slice(last, start) + raw.slice(at + 1, close);
+        last = paren + 1;
+        at = raw.indexOf("[", last);
+        continue;
+      }
+    }
+    at = raw.indexOf("[", at + 1);
+  }
+  return last === 0 ? raw : output + raw.slice(last);
+}
+
+export function displayText(raw: string, links = true) {
   const shown = raw
     .replace(MENTION_SYNTAX, "$1")
     .replace(WIKILINK_SYNTAX, (_, inner: string) => (inner.includes("|") ? inner.slice(inner.indexOf("|") + 1) : inner));
-  return links ? shown.replace(LINK_SYNTAX, "$1") : shown;
+  return links ? labelsOfLinks(shown) : shown;
 }
 
 function linkResolves(text: string, node: SyntaxNode, marks: SyntaxNode[]) {
