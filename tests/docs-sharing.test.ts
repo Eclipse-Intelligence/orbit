@@ -236,6 +236,21 @@ describe("a note that isn't shared never sits in another person's private folder
     assert.equal((await flags("pages", note.id)).effective_shared, false);
   });
 
+  it("keeps a former member's private note in their own private folder after a takeover", async () => {
+    const tom = await member("tom2@docs-sharing.test", "Tom Second");
+    const sam = { ...(await member("sam2@docs-sharing.test", "Sam Second")), role: "admin" as const };
+    await getAdminPool().query("update crm.workspace_members set role = 'admin' where workspace_id = $1 and user_id = $2", [mark.workspaceId, sam.userId]);
+    const folder = await createFolder(tom, { name: "Tom's private folder" });
+    const note = await createDoc(tom, { title: "Tom's private note", folderId: folder.id });
+    await getAdminPool().query("delete from crm.workspace_members where workspace_id = $1 and user_id = $2", [mark.workspaceId, tom.userId]);
+    await takeOverFormerMemberDocs(sam, tom.userId);
+    const owners = await getAdminPool().query<{ user_id: string; folder_id: string | null }>("select user_id, folder_id from crm.pages where id = $1", [note.id]);
+    assert.deepEqual(owners.rows[0], { user_id: sam.userId, folder_id: folder.id });
+    const folderOwner = await getAdminPool().query<{ user_id: string }>("select user_id from crm.page_folders where id = $1", [folder.id]);
+    assert.equal(folderOwner.rows[0].user_id, sam.userId);
+    assert.equal((await getDoc(sam, note.id)).visibility, "private");
+  });
+
   it("detaches a folder created inside a folder as it goes private", async () => {
     const outer = await createFolder(mark, { name: "Outer trap", shared: true });
     const maker = await getAdminPool().connect();
@@ -287,25 +302,40 @@ describe("a note that isn't shared never sits in another person's private folder
 });
 
 describe("a note moving while its folder goes private", () => {
-  it("lets both finish, whichever starts first", async () => {
-    const from = await createFolder(mark, { name: "Going private", shared: true });
-    const to = await createFolder(mark, { name: "Staying shared", shared: true });
-    const note = await createDoc(priya, { title: "Priya moving", folderId: from.id });
+  async function whileUnsharing(folderId: string, act: () => Promise<unknown>) {
     const blocker = await getAdminPool().connect();
     try {
       await blocker.query("begin");
       await blocker.query("select pg_advisory_xact_lock(hashtextextended('page_folders:' || $1::text, 0))", [mark.workspaceId]);
-      const outcome = (promise: Promise<unknown>) => promise.then(() => "ok", (error: Error) => error.message);
-      const unsharing = outcome(shareFolder(mark, from.id, false));
+      const unsharing = shareFolder(mark, folderId, false);
       await new Promise((resolve) => setTimeout(resolve, 400));
-      const moving = outcome(moveDoc(priya, note.id, { folderId: to.id, allowVisibilityChange: true }));
+      const acting = act().then(
+        () => "done",
+        (error: Error) => error.message,
+      );
       await new Promise((resolve) => setTimeout(resolve, 400));
       await blocker.query("commit");
-      assert.deepEqual(await Promise.all([unsharing, moving]), ["ok", "ok"]);
+      await unsharing;
+      return await acting;
     } finally {
       blocker.release();
     }
-    assert.equal((await flags("pages", note.id)).folder_id, to.id);
+  }
+
+  it("refuses a move into the folder once it is private, rather than detaching the note silently", async () => {
+    const folder = await createFolder(mark, { name: "Going private for a move", shared: true });
+    const note = await createDoc(priya, { title: "Priya's private note" });
+    const outcome = await whileUnsharing(folder.id, () => moveDoc(priya, note.id, { folderId: folder.id, allowVisibilityChange: true }));
+    assert.match(outcome, /private to someone else/);
+    assert.equal((await flags("pages", note.id)).folder_id, null);
+  });
+
+  it("refuses a new note in the folder once it is private, and creates nothing", async () => {
+    const folder = await createFolder(mark, { name: "Going private for a create", shared: true });
+    const outcome = await whileUnsharing(folder.id, () => createDoc(priya, { title: "Priya's raced create", folderId: folder.id }));
+    assert.match(outcome, /private to someone else/);
+    const found = await getAdminPool().query("select 1 from crm.pages where title = 'Priya''s raced create'");
+    assert.equal(found.rowCount, 0);
   });
 });
 
