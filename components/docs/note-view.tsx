@@ -721,7 +721,7 @@ export default function NoteView({
                   <h1 className="note-title">This note isn&apos;t available</h1>
                   <p className="text-subtle">It may be archived, or private to someone else.</p>
                   {lostSave?.status === "error" && lostSave.message && (
-                    <p role="alert" className="text-(--tag-amber-text)">
+                    <p className="text-(--tag-amber-text)">
                       {lostSave.message}
                     </p>
                   )}
