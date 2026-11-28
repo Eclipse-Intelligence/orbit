@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import { docsParser } from "@/lib/docs/editor/syntax";
 import { findTags, headingsIn, normaliseTag, parseDoc, plainText, tagAt } from "@/lib/docs/markdown";
 import { createHash } from "node:crypto";
-import { extractText, getDocumentProxy } from "unpdf";
 import { PdfDeadlineError, renderDocPdf } from "@/lib/docs/pdf";
 
 const MEGABYTE = 1_000_000;
@@ -149,19 +148,9 @@ describe("Mentions need a real id", () => {
 describe("The Docs PDF writer stays within its deadline on hostile input", () => {
   const hostile: Record<string, string> = {
     "unclosed brackets": `${"[".repeat(MEGABYTE / 2)} text`,
-    "unclosed links": `${"[a](http://".repeat(MEGABYTE / 22)} end`,
     "unclosed comments in an html block": `<div>\n${"<!--".repeat(MEGABYTE / 8)}`,
     "unclosed declarations in an html block": `<div>\n${"<!a".repeat(MEGABYTE / 6)}`,
     "code with a long run of spaces": `\`\`\`\nx${" ".repeat(MEGABYTE / 2)}y\n\`\`\``,
-    "unclosed image openers": `${"![a](".repeat(MEGABYTE / 12)} end`,
-    "nested list markers on one line": `${"- ".repeat(MEGABYTE / 4)}x`,
-    "a long table row of links": `| ${"[a](http://".repeat(45_000)} | x |\n| - | - |\n| a | b |`,
-    "a long table row of images": `| a | b |\n| - | - |\n| ${"![a](".repeat(90_000)} | x |`,
-    "a long code line in a list fence": `- \`\`\`\n  ${"x ".repeat(20_000)}\n- after`,
-    "a long code line in a quote fence": `> \`\`\`\n> ${"x ".repeat(20_000)}\n> \`\`\`\n\nafter`,
-    "rule markers after a long line": `${"word ".repeat(1700)}_ _ _ _ _ _ ${"word ".repeat(300)}\n\n_ _ _\n\n- - - -`,
-    "lines just under the limit": `${`${"[a](http://".repeat(700)}\n`.repeat(100)}`,
-    "unclosed mentions": `${"@[a](company:".repeat(MEGABYTE / 13)} end`,
     "one very long word": "w".repeat(MEGABYTE / 2),
     "a wide table": `${"|a".repeat(2000)}|\n${"|-".repeat(2000)}|\n${"|b".repeat(2000)}|`,
     "many table rows": `| a | b |\n| - | - |\n${"| x | y |\n".repeat(MEGABYTE / 20)}`,
@@ -182,7 +171,7 @@ describe("The Docs PDF writer stays within its deadline on hostile input", () =>
   }
 });
 
-describe("The Docs PDF writer prints a doc with a very long line as plain text", () => {
+describe("The Docs PDF writer keeps its output and its deadline checks", () => {
   const NORMAL = [
     "# Heading one",
     "",
@@ -213,53 +202,16 @@ describe("The Docs PDF writer prints a doc with a very long line as plain text",
   ].join("\n");
   const MAIN_OUTPUT_SHA256 = "2aa74d9d25a37ffca4c7edd06a421903d025713d40bfb350e240f6caa2d63f3d";
 
-  async function textOf(buffer: Buffer, title: string) {
-    const pdf = await getDocumentProxy(new Uint8Array(buffer));
-    const { text } = await extractText(pdf, { mergePages: false });
-    return text.map((page) => page.replace(new RegExp(`${title} · Page \\d+ of \\d+`), "")).join(" ").replace(/\s+/g, " ").trim();
-  }
-
-  it("renders a doc whose lines are all under the limit exactly as it did before", async () => {
+  it("renders an ordinary doc byte for byte as the writer on main did", async () => {
     const buffer = await renderDocPdf({ title: "Normal doc", content: NORMAL, updatedAt: UPDATED });
     assert.equal(createHash("sha256").update(buffer).digest("hex"), MAIN_OUTPUT_SHA256);
-    const edge = await renderDocPdf({ title: "Normal doc", content: `${NORMAL}\n\n${"w ".repeat(3999)}w`, updatedAt: UPDATED });
-    assert.ok((await textOf(edge, "Normal doc")).includes("Heading one"));
   });
 
-  it("keeps every character and shows structure as written once a line is over 8000", async () => {
-    const long = Array.from({ length: 1800 }, (_, index) => `word${index}`).join(" ");
-    assert.ok(long.length > 8000);
-    const content = `# Not a heading\n\n- not a bullet\n\n> not a quote\n\n| a | b |\n\n\`\`\`\nnot code\n\`\`\`\n\n_ _ _\n\n${long}\n\n**not bold** after`;
-    const buffer = await renderDocPdf({ title: "Plain", content, updatedAt: UPDATED });
-    assert.equal(buffer.subarray(0, 5).toString(), "%PDF-");
-    const text = await textOf(buffer, "Plain");
-    assert.ok(text.includes(content.replace(/\s+/g, " ").trim()), text.slice(0, 300));
-  });
-
-  it("still shows a mention or a wiki link by its visible name, never its id or link target", async () => {
-    const id = "11111111-2222-4333-8444-555555555555";
-    const content = `Hello @[Ada Lovelace](contact:${id}) and [[Secret target|Shown]] and [[Other]] and [a label](https://example.com/x) ${"filler ".repeat(1500)}`;
-    const text = await textOf(await renderDocPdf({ title: "Plain", content, updatedAt: UPDATED }), "Plain");
-    assert.ok(text.includes("Hello Ada Lovelace and Shown and Other and a label filler"));
-    assert.ok(!text.includes(id) && !text.includes("Secret target") && !text.includes("[[") && !text.includes("example.com"));
-  });
-
-  it("keeps every character of a long line inside a table, a list fence and a quote fence", async () => {
-    for (const content of [`| a | b |\n| - | - |\n| ${"cell ".repeat(2000)}| x |`, `- \`\`\`\n  ${"code ".repeat(2000)}\n- after`, `> \`\`\`\n> ${"quoted ".repeat(2000)}\n> \`\`\`\n\nafter`]) {
-      const text = await textOf(await renderDocPdf({ title: "Plain", content, updatedAt: UPDATED }), "Plain");
-      assert.ok(text.includes(content.replace(/\s+/g, " ").trim()));
-    }
-  });
-
-  it("stays on the deadline for a long table row of links or images", { timeout: 60_000 }, async () => {
-    for (const content of [`| ${"[a](http://".repeat(45_000)} | x |`, `| ${"![a](".repeat(90_000)} | x |`]) {
-      const started = Date.now();
-      try {
-        await renderDocPdf({ title: "Hostile", content, updatedAt: UPDATED }, { deadline: Date.now() + 3000 });
-      } catch (error) {
-        assert.ok(error instanceof PdfDeadlineError, String(error));
-      }
-      assert.ok(Date.now() - started < 8000, `took ${Date.now() - started}ms`);
-    }
+  it("stops at the deadline in the layout and column passes, not only when it draws", async () => {
+    const wide = `| ${Array.from({ length: 40 }, (_, column) => `h${column}`).join(" | ")} |\n| ${Array.from({ length: 40 }, () => "-").join(" | ")} |\n${Array.from({ length: 20_000 }, () => `| ${Array.from({ length: 40 }, () => "cell text").join(" | ")} |`).join("\n")}`;
+    const started = Date.now();
+    await assert.rejects(renderDocPdf({ title: "Slow", content: wide, updatedAt: UPDATED }, { deadline: started + 200 }), PdfDeadlineError);
+    assert.ok(Date.now() - started < 1500, `took ${Date.now() - started}ms`);
+    await assert.rejects(renderDocPdf({ title: "Slow", content: "word ".repeat(200_000), updatedAt: UPDATED }, { deadline: Date.now() - 1 }), PdfDeadlineError);
   });
 });

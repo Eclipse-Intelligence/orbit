@@ -42,7 +42,6 @@ const MIN_TEXT = 160;
 const MAX_DEPTH = 40;
 const MAX_INDENT = WIDTH - MARGIN * 2 - MIN_TEXT;
 const DEADLINE_MS = 20_000;
-const LONG_LINE = 8000;
 const FAILED = "Couldn't make the PDF. Try again.";
 const INK = rgb(0.11, 0.11, 0.13);
 const MUTED = rgb(0.42, 0.43, 0.47);
@@ -155,18 +154,6 @@ function runsOf(text: string, node: SyntaxNode, bold = false) {
   const out: Run[] = [];
   inlineRuns(text, node, node.from, node.to, { ...NO_STYLE, bold }, out);
   return out;
-}
-
-function hasLongLine(content: string) {
-  if (content.length <= LONG_LINE) return false;
-  let from = 0;
-  while (from < content.length) {
-    const end = content.indexOf("\n", from);
-    const stop = end < 0 ? content.length : end;
-    if (stop - from > LONG_LINE) return true;
-    from = stop + 1;
-  }
-  return false;
 }
 
 export class DocPdfWriter {
@@ -653,26 +640,14 @@ export class DocPdfWriter {
     }
   }
 
-  private plainBody(context: Context) {
-    for (const line of this.text.split("\n")) {
-      this.tick();
-      if (line.trim() === "") this.gap(BODY * 0.75);
-      else this.paragraph([plain(displayText(line))], context, {});
-    }
-  }
-
   render(input: DocPdfInput) {
     const title = input.title.trim() || "Untitled";
     const context: Context = { indent: 0, bars: [] };
     this.paragraph([plain(updatedLabel(input.updatedAt))], context, { size: 8.5, after: 4 });
     this.paragraph([plain(title, { bold: true })], context, { size: 21, after: 10 });
-    if (hasLongLine(this.text)) {
-      this.plainBody(context);
-    } else {
-      definitions = new Set([...this.text.matchAll(DEFINITION)].map((match) => referenceKey(match[1])));
-      const tree = docsParser.parse(this.text);
-      for (let child = tree.topNode.firstChild; child; child = child.nextSibling) this.block(child, context);
-    }
+    definitions = new Set([...this.text.matchAll(DEFINITION)].map((match) => referenceKey(match[1])));
+    const tree = docsParser.parse(this.text);
+    for (let child = tree.topNode.firstChild; child; child = child.nextSibling) this.block(child, context);
     const pages = this.pdf.getPages();
     const regular = this.fonts.regular;
     const flat = this.clean(title).replace(/\s+/g, " ");
