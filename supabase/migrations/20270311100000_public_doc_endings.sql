@@ -122,6 +122,8 @@ create trigger pages_public_slug_record
   for each row when (new.public_slug is not null and new.public_slug is distinct from old.public_slug)
   execute function private.pages_public_slug_record();
 
+drop function if exists private.public_page_link(text);
+
 create or replace function private.public_page_link(p_value text)
 returns table (title text, content text, edited_at timestamptz, allow_download boolean, expires_at timestamptz, public_slug text, forward_token_enc text)
 language sql
