@@ -315,6 +315,7 @@ export default function NoteView({
   backHref,
   backLabel,
   missing,
+  shownId = null,
   empty,
   firstRun = false,
   hiddenOnPhone,
@@ -326,6 +327,7 @@ export default function NoteView({
   backHref: string;
   backLabel: string;
   missing: boolean;
+  shownId?: string | null;
   empty: boolean;
   firstRun?: boolean;
   hiddenOnPhone: boolean;
@@ -351,6 +353,7 @@ export default function NoteView({
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const pageId = page?.id ?? summary?.id ?? "";
+  const lostSave = useDocsStore((state) => (shownId ? state.saves[shownId] : undefined));
   const historyOpen = railChosen && rail === "history";
   const versions = useVersions(pageId, historyOpen ? (page?.revision ?? 0) : -1);
   const detailsPressed = railChosen ? rail === "details" : wide;
@@ -717,6 +720,11 @@ export default function NoteView({
                 <div role="alert" className="flex flex-col items-start gap-3 pt-1">
                   <h1 className="note-title">This note isn&apos;t available</h1>
                   <p className="text-subtle">It may be archived, or private to someone else.</p>
+                  {lostSave?.status === "error" && lostSave.message && (
+                    <p role="alert" className="text-(--tag-amber-text)">
+                      {lostSave.message}
+                    </p>
+                  )}
                   <Button variant="secondary" size="sm" href={backHref} onClick={(event) => within(event, backHref)}>
                     Back to {backLabel}
                   </Button>

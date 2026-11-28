@@ -585,6 +585,7 @@ export default function DocsScreen({ viewer, initial }: { viewer: Viewer; initia
             backHref={backHref}
             backLabel={backLabel}
             missing={Boolean(shownId) && missing === shownId && !page}
+            shownId={shownId}
             empty={!shownId && !dailyDate}
             firstRun={list.kind === "all" && ids.length === 0 && (listLoaded || fallbackIds !== null)}
             hiddenOnPhone={level !== "note"}

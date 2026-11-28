@@ -14,7 +14,7 @@ import type { DocComment } from "@/lib/docs/comments";
 import { connectDocs } from "@/lib/docs/connection";
 import { archiveDoc, createDoc, listDocs } from "@/lib/docs/store";
 import { readDraft } from "@/lib/docs/drafts";
-import { LIST_PAGE_SIZE, commitAll, prepareDocs, scheduleSave, useDocsStore } from "@/stores/docs-store";
+import { LIST_PAGE_SIZE, commitAll, commitNow, prepareDocs, scheduleSave, settleSaves, useDocsStore } from "@/stores/docs-store";
 import { createFakeDocs } from "./docs-fake";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
@@ -288,6 +288,69 @@ describe("notes the person has lost", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(sent.length, 0);
     assert.equal(readDraft(id)?.body, "typed while it was still there");
+  });
+
+  it("tells the missing note's panel that the typed text was kept", async () => {
+    const { data, ids } = await open();
+    const id = ids[0];
+    const store = useDocsStore.getState();
+    await store.loadPage(id);
+    scheduleSave(id, () => ({ title: "Note 0", body: "typed then lost" }), 60_000);
+    await data.archivePage(id);
+    assert.equal(await store.refreshPage(id), false);
+    const save = useDocsStore.getState().saves[id];
+    assert.equal(save?.status, "error");
+    assert.match(save?.message ?? "", /kept on this device/);
+    assert.equal(readDraft(id)?.body, "typed then lost");
+  });
+
+  it("clears the gone status when the note is readable again, so updates arrive and the draft is still offered", async () => {
+    const { data, ids, announce } = await open(3);
+    const store = useDocsStore.getState();
+    const real = data.getPage;
+    const hidden = new Set<string>();
+    data.getPage = async (target) => (hidden.has(target) ? null : real(target));
+    for (const id of ids) {
+      await store.loadPage(id);
+      scheduleSave(id, () => ({ title: "Typed", body: `typed in ${id}` }), 60_000);
+      hidden.add(id);
+      assert.equal(await store.refreshPage(id), false);
+      assert.equal(useDocsStore.getState().saves[id]?.status, "error");
+      hidden.delete(id);
+    }
+
+    assert.ok(await store.loadPage(ids[0]));
+    assert.equal(useDocsStore.getState().saves[ids[0]], undefined);
+    assert.equal(await store.refreshPage(ids[1]), true);
+    assert.equal(useDocsStore.getState().saves[ids[1]], undefined);
+    assert.equal(await store.share({ kind: "page", id: ids[2] }, "shared"), null);
+    assert.equal(useDocsStore.getState().saves[ids[2]], undefined);
+
+    for (const id of ids) assert.equal(readDraft(id)?.body, `typed in ${id}`);
+    const held = useDocsStore.getState().pages[ids[0]];
+    assert.ok(held);
+    data.getPage = async (target) => (target === ids[0] ? { ...held, revision: held.revision + 1, body: "a colleague edited this" } : real(target));
+    announce({ [ids[0]]: held.revision + 5 });
+    await tick();
+    await tick();
+    assert.equal(useDocsStore.getState().pages[ids[0]]?.body, "a colleague edited this");
+    assert.equal(readDraft(ids[0])?.body, `typed in ${ids[0]}`);
+  });
+
+  it("bases the kept draft on the revision already saved before the note was forgotten", async () => {
+    const { ids } = await open();
+    const id = ids[0];
+    const store = useDocsStore.getState();
+    await store.loadPage(id);
+    scheduleSave(id, () => ({ title: "Note 0", body: "first save" }), 60_000);
+    await commitNow(id);
+    await settleSaves(id);
+    const saved = useDocsStore.getState().pages[id].revision;
+    assert.ok(saved > 1);
+    scheduleSave(id, () => ({ title: "Note 0", body: "second, unsaved" }), 60_000);
+    store.forget(id);
+    assert.equal(readDraft(id)?.body, "second, unsaved");
+    assert.equal(readDraft(id)?.baseRevision, saved);
   });
 
   it("drops a note from the lists when a share re-read finds it gone", async () => {

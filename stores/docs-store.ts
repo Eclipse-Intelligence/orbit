@@ -127,7 +127,7 @@ type Reader = () => NoteText;
 export const LIST_PAGE_SIZE = 200;
 const RECENT_KEY = "orbit-docs-recent";
 const SAVE_DELAY_MS = 500;
-const GONE = "This note isn't available. Your text is kept on this device.";
+const GONE = "Your unsaved text is kept on this device.";
 const UNSAVED = "Your latest changes haven't saved yet. Try again once they have.";
 
 let noticeId = 0;
@@ -363,6 +363,7 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       .then((page) => {
         if (current !== session) return page;
         if (page) {
+          clearGone(id);
           if (idle(id)) acked.delete(id);
           set((state) => ((state.pages[id]?.revision ?? 0) > page.revision ? state : { pages: { ...state.pages, [id]: page }, summaries: { ...state.summaries, [id]: summaryFrom(page) }, remoteTitles: withoutKey(state.remoteTitles, id) }));
         } else get().forget(id);
@@ -383,6 +384,7 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       get().forget(id);
       return false;
     }
+    clearGone(id);
     if (!idle(id)) return true;
     const held = get().pages[id];
     if (!held || fresh.revision > held.revision) get().replaceBody(fresh);
@@ -647,7 +649,10 @@ export const useDocsStore = create<DocsState>((set, get) => ({
         }
         return { pages, summaries, listsVersion: state.listsVersion + 1 };
       });
-      for (const item of reread) if (item.page === null) get().forget(item.id);
+      for (const item of reread) {
+        if (item.page === null) get().forget(item.id);
+        else if (item.page) clearGone(item.id);
+      }
       await get().refreshNav();
       return null;
     } catch (error) {
@@ -945,6 +950,16 @@ function affectedBy(target: ShareTarget) {
   return Object.values(state.pages)
     .filter((page) => page.folderId && inside.has(page.folderId))
     .map((page) => page.id);
+}
+
+function clearGone(id: string) {
+  const save = useDocsStore.getState().saves[id];
+  if (save?.status !== "error" || save.message !== GONE) return;
+  useDocsStore.setState((state) => {
+    const saves = { ...state.saves };
+    delete saves[id];
+    return { saves };
+  });
 }
 
 function dropPending(id: string) {
