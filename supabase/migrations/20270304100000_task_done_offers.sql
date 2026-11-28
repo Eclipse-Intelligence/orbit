@@ -221,6 +221,8 @@ begin
 end;
 $$;
 
+drop function if exists private.claim_task_done_queue(integer);
+
 create or replace function private.claim_task_done_queue(p_limit integer)
 returns table (id uuid, activity_id uuid, claim_token uuid, attempts integer, asked uuid[])
 language plpgsql

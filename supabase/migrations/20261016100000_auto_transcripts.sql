@@ -257,6 +257,8 @@ create policy webhook_receipts_delete_member on crm.webhook_receipts
 revoke all on crm.webhook_receipts from anon, authenticated, crm_agent;
 grant select, insert, delete on crm.webhook_receipts to authenticated;
 
+drop function if exists private.background_members();
+
 create or replace function private.background_members()
 returns table (
   workspace_id uuid,
