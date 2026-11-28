@@ -31,6 +31,7 @@ type CommentRow = {
   author_name: string;
   author_user_id: string | null;
   author_agent_id: string | null;
+  from_visitor: boolean;
   body: string;
   anchor: unknown;
   resolved_at: Date | null;
@@ -39,7 +40,7 @@ type CommentRow = {
   edited_at: Date | null;
 };
 
-const COLUMNS = `c.id, c.parent_id, c.author_name, c.author_user_id, c.author_agent_id, c.body, c.anchor, c.resolved_at, r.resolved_at as root_resolved_at, c.created_at, c.edited_at`;
+const COLUMNS = `c.id, c.parent_id, c.author_name, c.author_user_id, c.author_agent_id, c.from_visitor, c.body, c.anchor, c.resolved_at, r.resolved_at as root_resolved_at, c.created_at, c.edited_at`;
 
 const NOT_THERE = "That comment is no longer there.";
 
@@ -49,7 +50,7 @@ function mapComment(row: CommentRow): DocComment {
     id: row.id,
     parentId: row.parent_id,
     authorName: row.author_name,
-    authorKind: row.author_user_id ? "person" : row.author_agent_id ? "agent" : "visitor",
+    authorKind: row.from_visitor ? "visitor" : row.author_agent_id ? "agent" : "person",
     authorUserId: row.author_user_id,
     body: row.body,
     anchor: parsed.success ? parsed.data : null,

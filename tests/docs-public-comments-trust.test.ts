@@ -110,6 +110,28 @@ describe("Public comments mark who is on the team", () => {
   });
 });
 
+describe("A team reply stays a team reply when its author's account is gone", () => {
+  useServerlessPool();
+
+  it("keeps the Team tag on the public list and the person kind in members' views, and a visitor stays a visitor", async () => {
+    const { id, token } = await publish();
+    const visitor = await post(token, newKey(), { name: "Rae", body: "Visitor note", anchor: ANCHOR });
+    const person = await replyToDocComment(mark, id, visitor.comment!.id, { body: "From a person" });
+    const robot = await replyToDocComment(agent, id, visitor.comment!.id, { body: "From an agent" });
+    const admin = getAdminPool();
+    await admin.query("update crm.page_comments set author_user_id = null where id = $1", [person.id]);
+    await admin.query("update crm.page_comments set author_agent_id = null where id = $1", [robot.id]);
+    const publicKinds = new Map((await list(token)).map((comment) => [comment.id, comment.authorKind]));
+    assert.equal(publicKinds.get(person.id), "team");
+    assert.equal(publicKinds.get(robot.id), "team");
+    assert.equal(publicKinds.get(visitor.comment!.id), "visitor");
+    const memberKinds = new Map((await listDocComments(mark, id)).comments.map((comment) => [comment.id, comment.authorKind]));
+    assert.notEqual(memberKinds.get(person.id), "visitor");
+    assert.notEqual(memberKinds.get(robot.id), "visitor");
+    assert.equal(memberKinds.get(visitor.comment!.id), "visitor");
+  });
+});
+
 describe("Public comments only quote text the doc holds", () => {
   useServerlessPool();
 
