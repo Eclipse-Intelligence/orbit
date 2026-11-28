@@ -3,7 +3,7 @@ import { CrmError, isPgError } from "@/lib/crm/errors";
 import { iso, isUuid, recordAudit } from "@/lib/crm/mutate";
 import type { Actor, Provenance } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
-import { assertDocsRead, assertDocsWrite, placeableFolder, untagFolderPagesAfterCommit, untagPrivatePages, visibilityError, visibilityOf } from "@/lib/docs/store";
+import { assertDocsRead, assertDocsWrite, lockFolderOrder, placeableFolder, untagFolderPagesAfterCommit, untagPrivatePages, visibilityError, visibilityOf } from "@/lib/docs/store";
 import { FOLDER_NAME_MAX, type DocFolder, type FolderMoveResult, type FolderSharing, type VisibilityChange } from "@/lib/docs/types";
 
 type FolderRow = {
@@ -39,6 +39,7 @@ function mapFolder(actor: Actor, row: FolderRow): DocFolder {
   return {
     id: row.id,
     parentId: row.parent_visible ? row.parent_id : null,
+    parentHidden: !row.parent_visible,
     name: row.name,
     position: row.position,
     owner: row.user_id ? { id: row.user_id, name: row.owner_name ?? "Former member" } : null,
@@ -103,6 +104,7 @@ export async function createFolder(actor: Actor, input: { name: unknown; parentI
   assertDocsWrite(actor);
   const name = checkName(input.name);
   return withActor(actor, async (db) => {
+    if (input.parentId) await lockFolderOrder(db, actor);
     const parent = input.parentId ? await placeableFolder(db, actor, input.parentId, actor.type === "user" ? actor.userId : null) : null;
     const owner = actor.type === "user" ? actor.userId : null;
     const shared = owner === null ? true : input.shared === true;
@@ -154,6 +156,7 @@ export async function moveFolder(
 ): Promise<FolderMoveResult> {
   assertDocsWrite(actor);
   return withActor(actor, async (db) => {
+    await lockFolderOrder(db, actor);
     const folder = await loadFolder(db, actor, id, true);
     if (folder.archived_at) throw new CrmError("invalid_input", "This folder is archived. Restore it before moving it.", 400);
     if (input.parentId === folder.id) throw new CrmError("invalid_input", "A folder can't go inside itself.", 400, { field: "parentId" });
@@ -168,6 +171,7 @@ export async function moveFolder(
     if (change.changed && !input.allowVisibilityChange) throw visibilityError(after, parent ? parent.name : "the top level");
     const moving = (folder.parent_id ?? null) !== (parent?.id ?? null);
     const subtree = moving && folder.effective_shared && !afterShared ? await folderTree(db, folder.id) : [];
+    const pageIds = await unsharedPagesIn(db, subtree);
     if (moving) {
       try {
         await db.query("update crm.page_folders set parent_id = $2 where id = $1", [folder.id, parent?.id ?? null]);
@@ -181,7 +185,7 @@ export async function moveFolder(
     if (moving) await auditFolder(db, actor, "page_folder.moved", moved, provenance, { parentId: moved.parent_id, previousParentId: folder.parent_id, visibility: after }, folder.effective_shared);
     if (folder.effective_shared && !moved.effective_shared) {
       await untagPrivatePages(db, actor, provenance);
-      untagFolderPagesAfterCommit(db, subtree);
+      untagFolderPagesAfterCommit(db, subtree, pageIds);
     }
     return { folder: mapFolder(actor, moved), visibility: change };
   });
@@ -194,11 +198,17 @@ function busyError(error: unknown) {
   return error;
 }
 
+async function unsharedPagesIn(db: Db, folderIds: string[]) {
+  if (folderIds.length === 0) return [];
+  const result = await db.query<{ id: string }>("select id::text from crm.pages where folder_id = any($1::uuid[]) and not shared", [folderIds]);
+  return result.rows.map((row) => row.id);
+}
+
 async function folderTree(db: Db, folderId: string) {
   const result = await db.query<{ id: string }>(
     `with recursive tree as (
        select f.id from crm.page_folders f where f.id = $1
-       union all
+       union
        select c.id from crm.page_folders c join tree t on c.parent_id = t.id
      )
      select id::text from tree`,
@@ -211,13 +221,14 @@ async function sharing(db: Db, folder: FolderRow): Promise<FolderSharing> {
   const result = await db.query<{ docs: number; folders: number; shared_on_their_own: number; owned_by_others: number }>(
     `with recursive tree as (
        select f.id from crm.page_folders f where f.id = $1
-       union all
+       union
        select c.id from crm.page_folders c join tree t on c.parent_id = t.id
      )
      select
        (select count(*)::int from crm.pages p where p.folder_id in (select id from tree) and p.archived_at is null) as docs,
        (select count(*)::int - 1 from tree) as folders,
-       (select count(*)::int from crm.pages p where p.folder_id in (select id from tree) and p.archived_at is null and p.shared) as shared_on_their_own,
+       (select count(*)::int from crm.pages p where p.folder_id in (select id from tree) and p.archived_at is null and p.shared)
+         + (select count(*)::int from crm.page_folders f where f.id in (select id from tree) and f.id <> $1 and f.archived_at is null and f.shared) as shared_on_their_own,
        (select count(*)::int from crm.pages p where p.folder_id in (select id from tree) and p.archived_at is null and p.user_id is distinct from $2)
          + (select count(*)::int from crm.page_folders f where f.id in (select id from tree) and f.id <> $1 and f.archived_at is null and f.user_id is distinct from $2) as owned_by_others`,
     [folder.id, folder.user_id],
@@ -242,17 +253,19 @@ export async function folderSharing(actor: Actor, id: string) {
 export async function shareFolder(actor: Actor, id: string, shared: boolean, provenance?: Provenance) {
   assertDocsWrite(actor);
   return withActor(actor, async (db) => {
+    await lockFolderOrder(db, actor);
     const folder = await loadFolder(db, actor, id, true);
     if (folder.shared !== shared) {
-      if (!shared && !(actor.type === "user" && folder.user_id === actor.userId)) {
+      if (!(actor.type === "user" && folder.user_id === actor.userId) && !(folder.user_id === null && shared)) {
         throw new CrmError(
           "forbidden",
-          folder.user_id ? `Only ${folder.owner_name ?? "its owner"} can make this folder private.` : "This folder has no owner, so it can't be made private.",
+          folder.user_id ? `Only ${folder.owner_name ?? "its owner"} can ${shared ? "share this folder" : "make this folder private"}.` : "This folder has no owner, so it can't be made private.",
           403,
         );
       }
       const before = await sharing(db, folder);
       const subtree = !shared && folder.effective_shared ? await folderTree(db, folder.id) : [];
+      const pageIds = await unsharedPagesIn(db, subtree);
       try {
         await db.query("update crm.page_folders set shared = $2 where id = $1", [folder.id, shared]);
       } catch (error) {
@@ -262,7 +275,7 @@ export async function shareFolder(actor: Actor, id: string, shared: boolean, pro
       await auditFolder(db, actor, "page_folder.shared", after, provenance, { shared, docs: before.docs, folders: before.folders }, folder.effective_shared);
       if (folder.effective_shared && !after.effective_shared) {
         await untagPrivatePages(db, actor, provenance);
-        untagFolderPagesAfterCommit(db, subtree);
+        untagFolderPagesAfterCommit(db, subtree, pageIds);
       }
       return { folder: mapFolder(actor, after), sharing: { ...before, shared: after.shared, effectiveShared: after.effective_shared } };
     }
@@ -280,7 +293,7 @@ export async function archiveFolder(actor: Actor, id: string, provenance?: Prove
     await db.query(
       `with recursive tree as (
          select f.id from crm.page_folders f where f.id = $1
-         union all
+         union
          select c.id from crm.page_folders c join tree t on c.parent_id = t.id where c.archived_at is null
        ),
        pages as (update crm.pages p set archived_at = $2 where p.folder_id in (select id from tree) and p.archived_at is null returning p.id)
@@ -304,7 +317,7 @@ export async function restoreFolder(actor: Actor, id: string, provenance?: Prove
     await db.query(
       `with recursive tree as (
          select f.id from crm.page_folders f where f.id = $1
-         union all
+         union
          select c.id from crm.page_folders c join tree t on c.parent_id = t.id where c.archived_at = $2
        ),
        pages as (update crm.pages p set archived_at = null where p.folder_id in (select id from tree) and p.archived_at = $2 returning p.id)
