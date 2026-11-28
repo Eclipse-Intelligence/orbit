@@ -166,6 +166,8 @@ $$;
 revoke all on function private.public_comment_page(text) from public;
 grant execute on function private.public_comment_page(text) to crm_app;
 
+drop function if exists private.public_comments_list(text, text);
+
 create or replace function private.public_comments_list(p_value text, p_key_hash text)
 returns table (id uuid, parent_id uuid, author_name text, body text, anchor jsonb, created_at timestamptz, edited_at timestamptz, resolved boolean, mine boolean)
 language sql
@@ -185,6 +187,8 @@ $$;
 
 revoke all on function private.public_comments_list(text, text) from public;
 grant execute on function private.public_comments_list(text, text) to crm_app;
+
+drop function if exists private.public_comment_add(text, text, text, text, uuid, jsonb);
 
 create or replace function private.public_comment_add(p_value text, p_key_hash text, p_name text, p_body text, p_parent uuid, p_anchor jsonb)
 returns table (id uuid, parent_id uuid, author_name text, body text, anchor jsonb, created_at timestamptz, edited_at timestamptz, resolved boolean, mine boolean)
@@ -238,6 +242,8 @@ $$;
 
 revoke all on function private.public_comment_add(text, text, text, text, uuid, jsonb) from public;
 grant execute on function private.public_comment_add(text, text, text, text, uuid, jsonb) to crm_app;
+
+drop function if exists private.public_comment_edit(text, text, uuid, text);
 
 create or replace function private.public_comment_edit(p_value text, p_key_hash text, p_id uuid, p_body text)
 returns table (id uuid, parent_id uuid, author_name text, body text, anchor jsonb, created_at timestamptz, edited_at timestamptz, resolved boolean, mine boolean)
