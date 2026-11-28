@@ -127,6 +127,7 @@ type Reader = () => NoteText;
 export const LIST_PAGE_SIZE = 200;
 const RECENT_KEY = "orbit-docs-recent";
 const SAVE_DELAY_MS = 500;
+const GONE = "This note isn't available. Your text is kept on this device.";
 const UNSAVED = "Your latest changes haven't saved yet. Try again once they have.";
 
 let noticeId = 0;
@@ -389,6 +390,7 @@ export const useDocsStore = create<DocsState>((set, get) => ({
   },
 
   forget(id) {
+    if (dropPending(id)) get().setSave(id, "error", GONE);
     set((state) => {
       const lists: Record<string, string[]> = {};
       for (const [key, ids] of Object.entries(state.lists)) lists[key] = ids.filter((item) => item !== id);
@@ -626,8 +628,15 @@ export const useDocsStore = create<DocsState>((set, get) => ({
         console.error("After sharing failed", error);
       }
       const ids = affectedBy(target);
-      const fresh = await Promise.all(ids.map((id) => docsData().getPage(id).catch(() => null)));
+      const reread = await Promise.all(
+        ids.map((id) =>
+          lookup(id)
+            .then((page) => ({ id, page }))
+            .catch(() => ({ id, page: undefined })),
+        ),
+      );
       if (current !== session) return null;
+      const fresh = reread.map((item) => item.page);
       set((state) => {
         const pages = { ...state.pages };
         const summaries = { ...state.summaries };
@@ -638,6 +647,7 @@ export const useDocsStore = create<DocsState>((set, get) => ({
         }
         return { pages, summaries, listsVersion: state.listsVersion + 1 };
       });
+      for (const item of reread) if (item.page === null) get().forget(item.id);
       await get().refreshNav();
       return null;
     } catch (error) {
@@ -937,6 +947,22 @@ function affectedBy(target: ShareTarget) {
     .map((page) => page.id);
 }
 
+function dropPending(id: string) {
+  const typed = readers.get(id)?.() ?? queued.get(id) ?? null;
+  if (typed) {
+    const base = acked.get(id);
+    writeDraft(id, { title: typed.title, body: typed.body, baseRevision: base?.revision ?? useDocsStore.getState().pages[id]?.revision ?? 0, at: Date.now() });
+  }
+  readers.delete(id);
+  queued.delete(id);
+  uncertain.delete(id);
+  overwrites.delete(id);
+  retries.delete(id);
+  clearTimer(timers, id);
+  clearTimer(retryTimers, id);
+  return typed !== null;
+}
+
 function baseFor(id: string) {
   const known = acked.get(id);
   if (known) return known;
@@ -1059,8 +1085,8 @@ export function commitNow(id: string, keepalive = false): Promise<void> {
     const current = session;
     void store
       .loadPage(id)
-      .then(() => {
-        if (current === session && readers.get(id) === read) void commitNow(id, keepalive);
+      .then((page) => {
+        if (page && current === session && readers.get(id) === read) void commitNow(id, keepalive);
       })
       .catch(() => store.setSave(id, "offline", "Offline. Your changes are kept on this device."));
     return Promise.resolve();

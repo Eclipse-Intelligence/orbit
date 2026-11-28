@@ -13,7 +13,8 @@ import { DocsError, type DocsData, type Page } from "@/lib/docs/client-types";
 import type { DocComment } from "@/lib/docs/comments";
 import { connectDocs } from "@/lib/docs/connection";
 import { archiveDoc, createDoc, listDocs } from "@/lib/docs/store";
-import { LIST_PAGE_SIZE, prepareDocs, useDocsStore } from "@/stores/docs-store";
+import { readDraft } from "@/lib/docs/drafts";
+import { LIST_PAGE_SIZE, commitAll, prepareDocs, scheduleSave, useDocsStore } from "@/stores/docs-store";
 import { createFakeDocs } from "./docs-fake";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
@@ -235,6 +236,76 @@ describe("docs store reads", () => {
     assert.equal(useDocsStore.getState().lists[key].length, ids.length - 1);
     assert.equal(useDocsStore.getState().listMore[key], true);
     await data.nav();
+  });
+});
+
+describe("notes the person has lost", () => {
+  it("makes a bounded number of reloads for a save queued when a note is forgotten, and keeps the draft", async () => {
+    const { data, ids } = await open();
+    const id = ids[0];
+    const store = useDocsStore.getState();
+    await store.loadPage(id);
+    let reads = 0;
+    const fakeGet = data.getPage;
+    data.getPage = async (target) => {
+      reads += 1;
+      if (reads > 50) return new Promise<Page | null>(() => {});
+      return target === id ? null : fakeGet(target);
+    };
+    const sent: string[] = [];
+    const fakeSave = data.savePage;
+    data.savePage = async (target, input, options) => {
+      sent.push(target);
+      return fakeSave(target, input, options);
+    };
+    store.forget(id);
+    scheduleSave(id, () => ({ title: "Typed title", body: "typed text" }), 0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const settled = reads;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.ok(settled <= 3, `reloaded ${settled} times`);
+    assert.equal(reads, settled);
+    assert.equal(readDraft(id)?.body, "typed text");
+    assert.equal(sent.length, 0);
+    assert.equal(useDocsStore.getState().saves[id]?.status, "error");
+    assert.equal(useDocsStore.getState().pages[id], undefined);
+  });
+
+  it("clears a queued save and its timer when a note is forgotten, keeping what was typed", async () => {
+    const { data, ids } = await open();
+    const id = ids[0];
+    const store = useDocsStore.getState();
+    await store.loadPage(id);
+    const sent: string[] = [];
+    const fakeSave = data.savePage;
+    data.savePage = async (target, input, options) => {
+      sent.push(target);
+      return fakeSave(target, input, options);
+    };
+    scheduleSave(id, () => ({ title: "Note 0", body: "typed while it was still there" }), 60_000);
+    store.forget(id);
+    await commitAll();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(sent.length, 0);
+    assert.equal(readDraft(id)?.body, "typed while it was still there");
+  });
+
+  it("drops a note from the lists when a share re-read finds it gone", async () => {
+    const { data, ids } = await open(2);
+    const store = useDocsStore.getState();
+    const listed = await store.loadList({ kind: "all" });
+    for (const id of ids) await store.loadPage(id);
+    store.visit(ids[0]);
+    const fakeGet = data.getPage;
+    data.getPage = async (target) => (target === ids[0] ? null : fakeGet(target));
+    assert.equal(await store.share({ kind: "page", id: ids[0] }, "private"), null);
+    const state = useDocsStore.getState();
+    assert.equal(state.pages[ids[0]], undefined);
+    assert.equal(state.summaries[ids[0]], undefined);
+    assert.ok(!state.recent.includes(ids[0]));
+    assert.ok(Object.values(state.lists).every((list) => !list.includes(ids[0])));
+    assert.ok(state.pages[ids[1]]);
+    assert.ok(listed.includes(ids[0]));
   });
 });
 
