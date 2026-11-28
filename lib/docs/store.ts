@@ -18,6 +18,7 @@ import {
   fitLiveDoc,
   freshLiveDoc,
   liveChange,
+  liveKeyFor,
   liveUserFor,
   loadLiveDoc,
   markWatching,
@@ -258,7 +259,7 @@ type LinkRow = { key: string; pageId: string | null; label: string; heading: str
 
 type LinkPlan = { content: string; links: LinkRow[]; tags: string[]; mentions: DocMention[] };
 
-type LinkedPage = { id: string; workspace_id: string; user_id: string | null; kind: string };
+type LinkedPage = { id: string; workspace_id: string; user_id: string | null; kind: string; effective_shared: boolean };
 
 const MERGE_HOPS = 5;
 
@@ -411,14 +412,14 @@ async function planLinks(
   }
   const sticky = new Map<string, { id: string; title: string }>();
   const hidden = new Map<string, string>();
-  const previous = await db.query<{ key: string; target_id: string; id: string | null; title: string | null }>(
-    `select l.target_key as key, l.target_page_id as target_id, t.id, t.title from crm.page_links l
+  const previous = await db.query<{ key: string; target_id: string; id: string | null; title: string | null; target_shared: boolean | null }>(
+    `select l.target_key as key, l.target_page_id as target_id, t.id, t.title, t.effective_shared as target_shared from crm.page_links l
      left join crm.pages t on t.id = l.target_page_id
      where l.page_id = $1 and l.target_kind = 'page' and l.target_page_id is not null`,
     [page.id],
   );
   for (const row of previous.rows) {
-    if (row.id === null) hidden.set(row.key, row.target_id);
+    if (row.id === null || (page.effective_shared && !row.target_shared)) hidden.set(row.key, row.target_id);
     else if (row.title !== null) sticky.set(row.key, { id: row.id, title: row.title });
   }
   let rewritten = content;
@@ -648,7 +649,9 @@ async function storedLiveCopy(db: Db, page: FullPageRow): Promise<LiveCopy | nul
 async function staleLinks(db: Db, pageId: string, title: string) {
   const result = await db.query<{ id: string; keys: string[] }>(
     `select p.id, array_agg(distinct l.target_key) as keys from crm.page_links l join crm.pages p on p.id = l.page_id
+     join crm.pages t on t.id = l.target_page_id
      where l.target_page_id = $1 and p.id <> $1 and p.archived_at is null and l.target_kind = 'page' and l.target_key <> $2
+       and (t.effective_shared or not p.effective_shared)
      group by p.id`,
     [pageId, linkKey(title)],
   );
@@ -711,7 +714,7 @@ async function detail(db: Db, actor: Actor, row: FullPageRow): Promise<DocDetail
     path: path.rows,
     links: pageLinks,
     mentions,
-    canChangeSharing: row.kind === "note" && (row.shared ? owner : true),
+    canChangeSharing: row.kind === "note" && (owner || (row.user_id === null && !row.shared)),
     canChangeAssistantEdit: owner,
   };
 }
@@ -750,7 +753,7 @@ export async function readDoc(actor: Actor, id: string, offset: unknown = 0) {
   });
 }
 
-export async function listDocs(actor: Actor, query: DocListQuery = {}): Promise<{ data: DocSummary[]; hasMore: boolean }> {
+export async function listDocs(actor: Actor, query: DocListQuery = {}, options: { newestArchivedFirst?: boolean } = {}): Promise<{ data: DocSummary[]; hasMore: boolean }> {
   assertDocsRead(actor);
   const limit = pagingNumber(query.limit, 50, 1, 200);
   const offset = pagingNumber(query.offset, 0, 0, 10_000);
@@ -777,7 +780,8 @@ export async function listDocs(actor: Actor, query: DocListQuery = {}): Promise<
     values.push(tag, `${tag.replace(/[\\%_]/g, (match) => `\\${match}`)}/%`);
     where.push(`exists (select 1 from crm.page_tags t where t.page_id = p.id and (t.tag = $${values.length - 1} or t.tag like $${values.length} escape '\\'))`);
   }
-  const order = query.sort === "title" ? "lower(p.title) asc, p.edited_at desc" : query.sort === "created" ? "p.created_at desc" : "p.edited_at desc";
+  const fallback = options.newestArchivedFirst ? "p.archived_at desc" : "p.edited_at desc";
+  const order = query.sort === "title" ? "lower(p.title) asc, p.edited_at desc" : query.sort === "created" ? "p.created_at desc" : fallback;
   values.push(limit + 1, offset);
   return withActor(actor, async (db) => {
     const result = await db.query<PageRow>(
@@ -802,6 +806,15 @@ export async function listDocTags(actor: Actor): Promise<DocTag[]> {
 
 type FolderRow = { id: string; user_id: string | null; effective_shared: boolean; archived_at: Date | null; name: string };
 
+export async function lockFolderOrder(db: Db, actor: Actor) {
+  try {
+    await db.query("select pg_advisory_xact_lock(hashtextextended('page_folders:' || $1::text, 0))", [actor.workspaceId]);
+  } catch (error) {
+    if (isPgError(error) && error.code === "40P01") throw new CrmError("conflict", "Folders changed at the same time. Try again.", 409);
+    throw error;
+  }
+}
+
 export async function placeableFolder(db: Db, actor: Actor, folderId: string, ownerId: string | null) {
   if (!isUuid(folderId)) throw new CrmError("not_found", "That folder doesn't exist, or it's private to someone else.", 404, { field: "folderId" });
   const result = await db.query<FolderRow>(
@@ -822,6 +835,7 @@ export async function createDoc(actor: Actor, input: DocCreateInput, provenance?
   const title = checkTitle(input.title);
   const content = checkContent(input.content);
   return withActor(actor, async (db) => {
+    if (input.folderId) await lockFolderOrder(db, actor);
     const folder = input.folderId ? await placeableFolder(db, actor, input.folderId, actor.type === "user" ? actor.userId : null) : null;
     const owner = actor.type === "user" ? actor.userId : null;
     const shared = owner === null ? true : input.shared === true;
@@ -861,7 +875,7 @@ export async function saveDoc(actor: Actor, id: string, input: DocSaveInput, pro
 
 export type LiveSync = { update?: Uint8Array | null; vector?: Uint8Array | null; title?: string; generation?: number };
 
-export type LiveSyncResult = { doc: DocSummary; vector: Uint8Array; missing: Uint8Array; saved: boolean; generation: number; rebuilt: boolean };
+export type LiveSyncResult = { doc: DocSummary; vector: Uint8Array; missing: Uint8Array; saved: boolean; generation: number; rebuilt: boolean; key: string | null };
 
 async function liveDocFor(db: Db, page: FullPageRow): Promise<LiveCopy & { stored: boolean }> {
   const stored = await loadLiveDoc(db, page.id);
@@ -921,13 +935,15 @@ function sameBytes(left: Uint8Array, right: Uint8Array) {
 
 export async function openLiveDoc(actor: Actor, id: string) {
   assertDocsRead(actor);
+  const watched = await pageWatched(id).catch(() => true);
   return withActor(actor, async (db) => {
     const first = await loadPage(db, actor, id);
     const current = await loadLiveDoc(db, first.id);
-    const compact = current.doc !== null && compactable(current.bytes, first.content) && !(await pageWatched(first.id).catch(() => true));
+    const compact = current.doc !== null && compactable(current.bytes, first.content) && !watched;
     if (!compact && usableLiveDoc(current) && liveText(current.doc).toString() === first.content) {
       await markWatching(db, actor, first);
-      return { state: Y.encodeStateAsUpdate(current.doc), generation: current.generation, doc: mapPage(actor, first) };
+      const key = await liveKeyFor(db, first.id);
+      return { state: Y.encodeStateAsUpdate(current.doc), generation: current.generation, doc: mapPage(actor, first), key };
     }
     current.doc?.destroy();
     const page = await loadPage(db, actor, id, { lock: true });
@@ -943,7 +959,8 @@ export async function openLiveDoc(actor: Actor, id: string) {
       afterCommit(db, () => publishLiveChange(change));
     }
     await markWatching(db, actor, page);
-    return { state: Y.encodeStateAsUpdate(copy.doc), generation: copy.generation, doc: mapPage(actor, page) };
+    const key = await liveKeyFor(db, page.id);
+    return { state: Y.encodeStateAsUpdate(copy.doc), generation: copy.generation, doc: mapPage(actor, page), key };
   });
 }
 
@@ -955,6 +972,7 @@ export async function syncLiveDoc(actor: Actor, id: string, input: LiveSync, pro
     const page = await loadPage(db, actor, id, { lock: true });
     const { copy, saved, stale } = await mergeLive(db, actor, page, input, provenance);
     await markWatching(db, actor, page, { refresh: !sending });
+    const key = await liveKeyFor(db, page.id);
     const row = saved ? await loadPage(db, actor, id) : page;
     return {
       doc: mapPage(actor, row),
@@ -963,6 +981,7 @@ export async function syncLiveDoc(actor: Actor, id: string, input: LiveSync, pro
       saved,
       generation: copy.generation,
       rebuilt: stale,
+      key,
     };
   });
 }
@@ -1005,11 +1024,11 @@ export async function untagPrivatePages(db: Db, actor: Actor, provenance?: Prove
 
 type OwnerRow = { user_id: string; workspace_id: string; workspace_name: string; role: "owner" | "admin" | "member"; email: string | null; full_name: string | null };
 
-export async function untagFolderPages(folderIds: string[]) {
-  if (folderIds.length === 0) return 0;
+export async function untagFolderPages(folderIds: string[], pageIds: string[] = []) {
+  if (folderIds.length === 0 && pageIds.length === 0) return 0;
   const pages = await query<{ page_id: string; user_id: string; workspace_id: string }>(
-    "select page_id::text, user_id::text, workspace_id::text from private.private_tagged_pages($1::uuid[])",
-    [folderIds],
+    "select page_id::text, user_id::text, workspace_id::text from private.private_tagged_pages($1::uuid[], $2::uuid[])",
+    [folderIds, pageIds],
   );
   const byOwner = new Map<string, { userId: string; workspaceId: string; ids: string[] }>();
   for (const row of pages.rows) {
@@ -1046,9 +1065,9 @@ export async function untagFolderPages(folderIds: string[]) {
   return cleaned;
 }
 
-export function untagFolderPagesAfterCommit(db: Db, folderIds: string[]) {
+export function untagFolderPagesAfterCommit(db: Db, folderIds: string[], pageIds: string[] = []) {
   afterCommit(db, async () => {
-    await untagFolderPages(folderIds);
+    await untagFolderPages(folderIds, pageIds);
   });
 }
 
@@ -1072,6 +1091,14 @@ async function rewriteLinksTo(db: Db, actor: Actor, pageId: string, title: strin
   }
   if (changes.length > 0) afterCommit(db, () => publishLiveChanges(changes));
   return updated;
+}
+
+export async function countLinksToRewrite(actor: Actor, id: string, title: string) {
+  assertDocsRead(actor);
+  return withActor(actor, async (db) => {
+    const page = await loadPage(db, actor, id);
+    return (await staleLinks(db, page.id, title)).length;
+  });
 }
 
 async function renameInside(db: Db, actor: Actor, page: FullPageRow, title: string, stamp: Stamp, provenance?: Provenance) {
@@ -1167,6 +1194,7 @@ export async function updateDoc(actor: Actor, id: string, input: DocUpdateInput,
   assertDocsWrite(actor);
   const title = input.title === undefined ? undefined : checkTitle(input.title);
   return withActor(actor, async (db) => {
+    if (input.folderId !== undefined || input.shared !== undefined) await lockFolderOrder(db, actor);
     const first = await loadPage(db, actor, id, { lock: true });
     if (first.archived_at) throw new CrmError("invalid_input", "This note is archived. Restore it first.", 400);
     checkRevision(first, input.baseRevision);
@@ -1228,6 +1256,7 @@ export async function moveDoc(
 ): Promise<DocMoveResult> {
   assertDocsWrite(actor);
   return withActor(actor, async (db) => {
+    await lockFolderOrder(db, actor);
     const { visibility } = await moveIn(db, actor, await loadPage(db, actor, id, { lock: true }), input, provenance);
     return { page: mapPage(actor, await loadPage(db, actor, id)), visibility };
   });
@@ -1237,10 +1266,12 @@ async function shareIn(db: Db, actor: Actor, page: FullPageRow, shared: boolean,
   if (page.kind === "daily") throw new CrmError("forbidden", "Daily notes are always private, so they can't be shared.", 403);
   const before = visibilityOf(page.shared, page.effective_shared);
   if (page.shared === shared) return { after: page, visibility: visibilityChange(before, before) };
-  if (!shared && !ownedBy(actor, page.user_id)) {
+  if (!ownedBy(actor, page.user_id) && !(page.user_id === null && shared)) {
     throw new CrmError(
       "forbidden",
-      page.user_id ? `Only ${page.owner_name ?? "its owner"} can make this note private.` : "This note has no owner, so it can't be made private. A member can copy it into a private note instead.",
+      page.user_id
+        ? `Only ${page.owner_name ?? "its owner"} can ${shared ? "share this note" : "make this note private"}.`
+        : "This note has no owner, so it can't be made private. A member can copy it into a private note instead.",
       403,
     );
   }
@@ -1254,6 +1285,7 @@ async function shareIn(db: Db, actor: Actor, page: FullPageRow, shared: boolean,
 export async function shareDoc(actor: Actor, id: string, shared: boolean, provenance?: Provenance) {
   assertDocsWrite(actor);
   return withActor(actor, async (db) => {
+    await lockFolderOrder(db, actor);
     const { after, visibility } = await shareIn(db, actor, await loadPage(db, actor, id, { lock: true }), shared, provenance);
     return { doc: await detail(db, actor, after), visibility };
   });
