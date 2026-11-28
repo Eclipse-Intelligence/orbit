@@ -245,6 +245,12 @@ describe("Links in raw PDF text print only their label", () => {
     }
   });
 
+  it("stays linear when the closing bracket only comes after a newline", () => {
+    for (const text of [`${"[a](http://".repeat((4 * MEGABYTE) / 11)}\n)`, `${"[](http://".repeat((4 * MEGABYTE) / 10)}\n)`]) {
+      within("displayText", () => displayText(text), 400);
+    }
+  });
+
   it("stays linear on a megabyte of unclosed link openers", () => {
     for (const text of ["[a](http://".repeat(MEGABYTE / 11), "[a](".repeat(MEGABYTE / 4), "[".repeat(MEGABYTE), "![a](".repeat(MEGABYTE / 5), "[a](http://x ".repeat(MEGABYTE / 13), `${"[a]".repeat(MEGABYTE / 6)}(http://x`, `${"[".repeat(MEGABYTE / 2)}a](http://x${"\n"}`]) {
       within("displayText", () => displayText(text));

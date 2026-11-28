@@ -97,7 +97,6 @@ function labelsOfLinks(raw: string) {
   let close = -1;
   let noMoreClose = false;
   let paren = -1;
-  let parenAfter = -1;
   let noMoreParen = false;
   while (at >= 0 && !noMoreClose) {
     if (newline !== Infinity && newline < at) {
@@ -109,15 +108,11 @@ function labelsOfLinks(raw: string) {
       if (close < 0) noMoreClose = true;
     }
     if (!noMoreClose && close < newline && raw[close + 1] === "(" && LINK_SCHEME.test(raw.slice(close + 2, close + 10))) {
-      if (parenAfter !== close) {
-        parenAfter = close;
-        if (noMoreParen) paren = -1;
-        else {
-          paren = raw.indexOf(")", close + 2);
-          if (paren < 0) noMoreParen = true;
-        }
+      if (!noMoreParen && paren < close + 2) {
+        paren = raw.indexOf(")", close + 2);
+        if (paren < 0) noMoreParen = true;
       }
-      if (paren >= 0 && paren < newline) {
+      if (!noMoreParen && paren < newline) {
         const start = at > last && raw[at - 1] === "!" ? at - 1 : at;
         output += raw.slice(last, start) + raw.slice(at + 1, close);
         last = paren + 1;
