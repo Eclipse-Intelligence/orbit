@@ -7,8 +7,9 @@ import { describeAction, recordNames } from "@/lib/assistant/tools";
 import { scopesForRole } from "@/lib/crm/scopes";
 import type { AgentActor, UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
+import { takeOverFormerMemberDocs } from "@/lib/docs/admin";
 import { createFolder, folderSharing, listFolders, moveFolder, shareFolder } from "@/lib/docs/folders";
-import { createDoc, getDoc, listVersions, renameDoc, saveDoc, shareDoc, updateDoc } from "@/lib/docs/store";
+import { createDoc, getDoc, listVersions, moveDoc, renameDoc, saveDoc, shareDoc, updateDoc } from "@/lib/docs/store";
 import { createCrmMcpServer } from "@/server/mcp/server";
 import { createAgent, createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
 
@@ -192,6 +193,119 @@ describe("a folder that stops being shared", () => {
     assert.equal((await flags("pages", placed.id)).folder_id, null);
     await moveFolder(mark, other.id, { parentId: sharedParent.id, allowVisibilityChange: true });
     assert.equal((await flags("pages", placed.id)).effective_shared, false);
+  });
+});
+
+async function userTransaction(userId: string) {
+  const client = await getPool().connect();
+  await client.query("begin");
+  await client.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: userId, role: "authenticated" })]);
+  await client.query("set local role authenticated");
+  return client;
+}
+
+describe("a note that isn't shared never sits in another person's private folder", () => {
+  useServerlessPool();
+
+  it("detaches a note that goes private inside a folder that was made private", async () => {
+    const folder = await createFolder(mark, { name: "Reshare trap", shared: true });
+    const note = await createDoc(priya, { title: "Priya shared on her own", folderId: folder.id, shared: true });
+    await shareFolder(mark, folder.id, false);
+    assert.equal((await flags("pages", note.id)).folder_id, folder.id);
+    await shareDoc(priya, note.id, false);
+    assert.deepEqual(await flags("pages", note.id), { shared: false, effective_shared: false, folder_id: null });
+    await shareFolder(mark, folder.id, true);
+    const row = await flags("pages", note.id);
+    assert.deepEqual([row.shared, row.effective_shared, row.folder_id], [false, false, null]);
+    await assert.rejects(getDoc(mark, note.id), /doesn't exist|private/);
+  });
+
+  it("detaches a note an admin took over and then made private", async () => {
+    const tom = await member("tom@docs-sharing.test", "Tom Former");
+    const sam = await member("sam@docs-sharing.test", "Sam Admin");
+    await getAdminPool().query("update crm.workspace_members set role = 'admin' where workspace_id = $1 and user_id = $2", [mark.workspaceId, sam.userId]);
+    const folder = await createFolder(mark, { name: "Handover trap", shared: true });
+    const note = await createDoc(tom, { title: "Tom's own shared", folderId: folder.id, shared: true });
+    await shareFolder(mark, folder.id, false);
+    await getAdminPool().query("delete from crm.workspace_members where workspace_id = $1 and user_id = $2", [mark.workspaceId, tom.userId]);
+    await takeOverFormerMemberDocs({ ...sam, role: "admin" }, tom.userId);
+    assert.equal((await flags("pages", note.id)).folder_id, folder.id);
+    await shareDoc({ ...sam, role: "admin" }, note.id, false);
+    assert.deepEqual(await flags("pages", note.id), { shared: false, effective_shared: false, folder_id: null });
+    await shareFolder(mark, folder.id, true);
+    assert.equal((await flags("pages", note.id)).effective_shared, false);
+  });
+
+  it("detaches a folder created inside a folder as it goes private", async () => {
+    const outer = await createFolder(mark, { name: "Outer trap", shared: true });
+    const maker = await getAdminPool().connect();
+    let creator: Awaited<ReturnType<typeof userTransaction>> | null = null;
+    let created = "";
+    try {
+      await maker.query("begin");
+      await maker.query("select pg_advisory_xact_lock(hashtextextended('page_folders:' || $1::text, 0))", [mark.workspaceId]);
+      await maker.query("update crm.page_folders set shared = false where id = $1", [outer.id]);
+      creator = await userTransaction(priya.userId);
+      const inserting = creator.query<{ id: string }>(
+        "insert into crm.page_folders (workspace_id, user_id, parent_id, name) values ($1, $2, $3, 'Priya raced in') returning id",
+        [mark.workspaceId, priya.userId, outer.id],
+      );
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await maker.query("commit");
+      created = (await inserting).rows[0].id;
+      await creator.query("commit");
+    } finally {
+      creator?.release();
+      maker.release();
+    }
+    assert.deepEqual(await flags("page_folders", created), { shared: false, effective_shared: false, parent_id: null });
+    await shareFolder(mark, outer.id, true);
+    assert.equal((await flags("page_folders", created)).effective_shared, false);
+  });
+
+  it("detaches a private note a person moves into a folder as it goes private, even from direct SQL", async () => {
+    const folder = await createFolder(mark, { name: "Racing folder", shared: true });
+    const note = await createDoc(priya, { title: "Priya's racing note" });
+    const maker = await getAdminPool().connect();
+    let mover: Awaited<ReturnType<typeof userTransaction>> | null = null;
+    try {
+      await maker.query("begin");
+      await maker.query("select pg_advisory_xact_lock(hashtextextended('page_folders:' || $1::text, 0))", [mark.workspaceId]);
+      await maker.query("update crm.page_folders set shared = false where id = $1", [folder.id]);
+      mover = await userTransaction(priya.userId);
+      const moving = mover.query("update crm.pages set folder_id = $2 where id = $1", [note.id, folder.id]);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await maker.query("commit");
+      await moving;
+      await mover.query("commit");
+    } finally {
+      mover?.release();
+      maker.release();
+    }
+    assert.deepEqual(await flags("pages", note.id), { shared: false, effective_shared: false, folder_id: null });
+  });
+});
+
+describe("a note moving while its folder goes private", () => {
+  it("lets both finish, whichever starts first", async () => {
+    const from = await createFolder(mark, { name: "Going private", shared: true });
+    const to = await createFolder(mark, { name: "Staying shared", shared: true });
+    const note = await createDoc(priya, { title: "Priya moving", folderId: from.id });
+    const blocker = await getAdminPool().connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query("select pg_advisory_xact_lock(hashtextextended('page_folders:' || $1::text, 0))", [mark.workspaceId]);
+      const outcome = (promise: Promise<unknown>) => promise.then(() => "ok", (error: Error) => error.message);
+      const unsharing = outcome(shareFolder(mark, from.id, false));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const moving = outcome(moveDoc(priya, note.id, { folderId: to.id, allowVisibilityChange: true }));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await blocker.query("commit");
+      assert.deepEqual(await Promise.all([unsharing, moving]), ["ok", "ok"]);
+    } finally {
+      blocker.release();
+    }
+    assert.equal((await flags("pages", note.id)).folder_id, to.id);
   });
 });
 

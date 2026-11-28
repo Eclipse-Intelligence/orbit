@@ -3,7 +3,7 @@ import { CrmError, isPgError } from "@/lib/crm/errors";
 import { iso, isUuid, recordAudit } from "@/lib/crm/mutate";
 import type { Actor, Provenance } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
-import { assertDocsRead, assertDocsWrite, placeableFolder, untagFolderPagesAfterCommit, untagPrivatePages, visibilityError, visibilityOf } from "@/lib/docs/store";
+import { assertDocsRead, assertDocsWrite, lockFolderOrder, placeableFolder, untagFolderPagesAfterCommit, untagPrivatePages, visibilityError, visibilityOf } from "@/lib/docs/store";
 import { FOLDER_NAME_MAX, type DocFolder, type FolderMoveResult, type FolderSharing, type VisibilityChange } from "@/lib/docs/types";
 
 type FolderRow = {
@@ -62,14 +62,6 @@ function checkName(value: unknown) {
   return name;
 }
 
-async function lockFolderOrder(db: Db, actor: Actor) {
-  try {
-    await db.query("select pg_advisory_xact_lock(hashtextextended('page_folders:' || $1::text, 0))", [actor.workspaceId]);
-  } catch (error) {
-    throw busyError(error);
-  }
-}
-
 async function loadFolder(db: Db, actor: Actor, id: string, lock = false) {
   if (!isUuid(id)) throw new CrmError("not_found", NOT_FOUND, 404);
   const result = await db.query<FolderRow>(`${FOLDER_SELECT} where f.id = $1 and f.workspace_id = $2${lock ? " for update of f" : ""}`, [id, actor.workspaceId]);
@@ -112,6 +104,7 @@ export async function createFolder(actor: Actor, input: { name: unknown; parentI
   assertDocsWrite(actor);
   const name = checkName(input.name);
   return withActor(actor, async (db) => {
+    if (input.parentId) await lockFolderOrder(db, actor);
     const parent = input.parentId ? await placeableFolder(db, actor, input.parentId, actor.type === "user" ? actor.userId : null) : null;
     const owner = actor.type === "user" ? actor.userId : null;
     const shared = owner === null ? true : input.shared === true;

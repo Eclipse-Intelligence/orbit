@@ -804,6 +804,15 @@ export async function listDocTags(actor: Actor): Promise<DocTag[]> {
 
 type FolderRow = { id: string; user_id: string | null; effective_shared: boolean; archived_at: Date | null; name: string };
 
+export async function lockFolderOrder(db: Db, actor: Actor) {
+  try {
+    await db.query("select pg_advisory_xact_lock(hashtextextended('page_folders:' || $1::text, 0))", [actor.workspaceId]);
+  } catch (error) {
+    if (isPgError(error) && error.code === "40P01") throw new CrmError("conflict", "Folders changed at the same time. Try again.", 409);
+    throw error;
+  }
+}
+
 export async function placeableFolder(db: Db, actor: Actor, folderId: string, ownerId: string | null) {
   if (!isUuid(folderId)) throw new CrmError("not_found", "That folder doesn't exist, or it's private to someone else.", 404, { field: "folderId" });
   const result = await db.query<FolderRow>(
@@ -824,6 +833,7 @@ export async function createDoc(actor: Actor, input: DocCreateInput, provenance?
   const title = checkTitle(input.title);
   const content = checkContent(input.content);
   return withActor(actor, async (db) => {
+    if (input.folderId) await lockFolderOrder(db, actor);
     const folder = input.folderId ? await placeableFolder(db, actor, input.folderId, actor.type === "user" ? actor.userId : null) : null;
     const owner = actor.type === "user" ? actor.userId : null;
     const shared = owner === null ? true : input.shared === true;
@@ -1177,6 +1187,7 @@ export async function updateDoc(actor: Actor, id: string, input: DocUpdateInput,
   assertDocsWrite(actor);
   const title = input.title === undefined ? undefined : checkTitle(input.title);
   return withActor(actor, async (db) => {
+    if (input.folderId !== undefined || input.shared !== undefined) await lockFolderOrder(db, actor);
     const first = await loadPage(db, actor, id, { lock: true });
     if (first.archived_at) throw new CrmError("invalid_input", "This note is archived. Restore it first.", 400);
     checkRevision(first, input.baseRevision);
@@ -1238,6 +1249,7 @@ export async function moveDoc(
 ): Promise<DocMoveResult> {
   assertDocsWrite(actor);
   return withActor(actor, async (db) => {
+    await lockFolderOrder(db, actor);
     const { visibility } = await moveIn(db, actor, await loadPage(db, actor, id, { lock: true }), input, provenance);
     return { page: mapPage(actor, await loadPage(db, actor, id)), visibility };
   });
@@ -1266,6 +1278,7 @@ async function shareIn(db: Db, actor: Actor, page: FullPageRow, shared: boolean,
 export async function shareDoc(actor: Actor, id: string, shared: boolean, provenance?: Provenance) {
   assertDocsWrite(actor);
   return withActor(actor, async (db) => {
+    await lockFolderOrder(db, actor);
     const { after, visibility } = await shareIn(db, actor, await loadPage(db, actor, id, { lock: true }), shared, provenance);
     return { doc: await detail(db, actor, after), visibility };
   });

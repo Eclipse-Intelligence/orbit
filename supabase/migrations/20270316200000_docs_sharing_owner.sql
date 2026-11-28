@@ -107,12 +107,13 @@ as $$
 declare
   parent_workspace uuid;
   parent_shared boolean := false;
+  parent_owner uuid;
 begin
   if new.parent_id is not null then
-    if tg_op = 'UPDATE' and new.parent_id is distinct from old.parent_id then
+    if tg_op = 'INSERT' or new.parent_id is distinct from old.parent_id then
       perform pg_advisory_xact_lock(hashtextextended('page_folders:' || new.workspace_id::text, 0));
     end if;
-    select f.workspace_id, f.effective_shared into parent_workspace, parent_shared
+    select f.workspace_id, f.effective_shared, f.user_id into parent_workspace, parent_shared, parent_owner
     from crm.page_folders f where f.id = new.parent_id;
     if parent_workspace is null or parent_workspace <> new.workspace_id then
       raise exception 'That folder isn''t in this workspace.' using errcode = '23503';
@@ -127,9 +128,77 @@ begin
     ) then
       raise exception 'A folder can''t go inside itself.' using errcode = '23514';
     end if;
+    if not new.shared and not coalesce(parent_shared, false) and new.user_id is not null and parent_owner is distinct from new.user_id then
+      new.parent_id := null;
+      parent_shared := false;
+    end if;
   end if;
   new.effective_shared := new.shared or coalesce(parent_shared, false);
   return new;
+end;
+$$;
+
+drop trigger if exists page_folders_place on crm.page_folders;
+create trigger page_folders_place
+  before insert or update of shared, parent_id on crm.page_folders
+  for each row execute function private.page_folders_place();
+
+create or replace function private.pages_place()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  folder_workspace uuid;
+  folder_shared boolean := false;
+  folder_owner uuid;
+begin
+  if new.folder_id is not null then
+    perform pg_advisory_xact_lock(hashtextextended('page_folders:' || new.workspace_id::text, 0));
+    select f.workspace_id, f.effective_shared, f.user_id into folder_workspace, folder_shared, folder_owner
+    from crm.page_folders f where f.id = new.folder_id;
+    if folder_workspace is null or folder_workspace <> new.workspace_id then
+      raise exception 'That folder isn''t in this workspace.' using errcode = '23503';
+    end if;
+    if not new.shared and not coalesce(folder_shared, false) and new.user_id is not null and folder_owner is distinct from new.user_id then
+      new.folder_id := null;
+      folder_shared := false;
+    end if;
+  end if;
+  new.effective_shared := new.shared or coalesce(folder_shared, false);
+  return new;
+end;
+$$;
+
+drop trigger if exists pages_place on crm.pages;
+create trigger pages_place
+  before insert or update of shared, folder_id, user_id on crm.pages
+  for each row execute function private.pages_place();
+
+create or replace function private.docs_reassign(p_workspace uuid, p_actor uuid, p_from uuid)
+returns table (docs integer, folders integer)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  actor_role text := private.team_role(p_workspace, p_actor);
+  moved_docs integer;
+  moved_folders integer;
+begin
+  if coalesce(actor_role, '') not in ('owner', 'admin') then
+    raise exception 'Only the owner or an admin can take over a former member''s docs.' using errcode = '42501';
+  end if;
+  if private.team_role(p_workspace, p_from) is not null then
+    raise exception 'They are still in this workspace, so their docs stay theirs.' using errcode = '22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('page_folders:' || p_workspace::text, 0));
+  update crm.page_folders set user_id = p_actor where workspace_id = p_workspace and user_id = p_from;
+  get diagnostics moved_folders = row_count;
+  update crm.pages set user_id = p_actor where workspace_id = p_workspace and user_id = p_from and kind = 'note';
+  get diagnostics moved_docs = row_count;
+  return query select moved_docs, moved_folders;
 end;
 $$;
 
