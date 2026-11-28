@@ -2,6 +2,7 @@ import fontkit from "@pdf-lib/fontkit";
 import type { SyntaxNode } from "@lezer/common";
 import { PDFDocument, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { safeHref } from "@/lib/docs/editor/links";
+import { MENTION_ID } from "@/lib/docs/markdown";
 import { docsParser } from "@/lib/docs/editor/syntax";
 import { updatedLabel } from "@/lib/docs/public-link";
 import { loadFonts } from "@/lib/proposals/pdf";
@@ -64,10 +65,10 @@ function plain(text: string, style: Partial<Style> = {}): Run {
   return { ...NO_STYLE, ...style, text };
 }
 
-const MENTION_SYNTAX = /@\[([^[\]\n]{1,200})\]\((?:contact|company|task|opportunity|proposal|member):[0-9a-f-]{36}\)/g;
+const MENTION_SYNTAX = new RegExp(String.raw`@\[([^[\]\n]{1,200})\]\((?:contact|company|task|opportunity|proposal|member):${MENTION_ID}\)`, "g");
 const WIKILINK_SYNTAX = /\[\[([^[\]\n]{1,400}?)\]\]/g;
-const LINK_SYNTAX = /!?\[([^\]\n]*)\]\((?:https?:\/\/|mailto:|www\.)[^)\n]*\)/g;
-const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))*\s*\/?>|<!--[\s\S]*?-->|<![A-Za-z][^>\n]*>/g;
+const LINK_SCHEME = /^(?:https?:\/\/|mailto:|www\.)/;
+const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))*\s*\/?>|<![A-Za-z][^<>\n]*>/g;
 const DEFINITION = /^ {0,3}\[([^\]\n]+)\]:/gm;
 
 let definitions = new Set<string>();
@@ -76,11 +77,59 @@ function referenceKey(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-function displayText(raw: string, links = true) {
+function withoutComments(value: string) {
+  let output = "";
+  let last = 0;
+  for (let open = value.indexOf("<!--"); open >= 0; open = value.indexOf("<!--", last)) {
+    const close = value.indexOf("-->", open + 4);
+    if (close < 0) break;
+    output += value.slice(last, open);
+    last = close + 3;
+  }
+  return last === 0 ? value : output + value.slice(last);
+}
+
+function labelsOfLinks(raw: string) {
+  let output = "";
+  let last = 0;
+  let at = raw.indexOf("[");
+  let newline = -1;
+  let close = -1;
+  let noMoreClose = false;
+  let paren = -1;
+  let noMoreParen = false;
+  while (at >= 0 && !noMoreClose) {
+    if (newline !== Infinity && newline < at) {
+      const next = raw.indexOf("\n", at);
+      newline = next < 0 ? Infinity : next;
+    }
+    if (close < at) {
+      close = raw.indexOf("]", at);
+      if (close < 0) noMoreClose = true;
+    }
+    if (!noMoreClose && close < newline && raw[close + 1] === "(" && LINK_SCHEME.test(raw.slice(close + 2, close + 10))) {
+      if (!noMoreParen && paren < close + 2) {
+        paren = raw.indexOf(")", close + 2);
+        if (paren < 0) noMoreParen = true;
+      }
+      if (!noMoreParen && paren < newline) {
+        const start = at > last && raw[at - 1] === "!" ? at - 1 : at;
+        output += raw.slice(last, start) + raw.slice(at + 1, close);
+        last = paren + 1;
+        at = raw.indexOf("[", last);
+        continue;
+      }
+    }
+    at = raw.indexOf("[", at + 1);
+  }
+  return last === 0 ? raw : output + raw.slice(last);
+}
+
+export function displayText(raw: string, links = true) {
   const shown = raw
     .replace(MENTION_SYNTAX, "$1")
     .replace(WIKILINK_SYNTAX, (_, inner: string) => (inner.includes("|") ? inner.slice(inner.indexOf("|") + 1) : inner));
-  return links ? shown.replace(LINK_SYNTAX, "$1") : shown;
+  return links ? labelsOfLinks(shown) : shown;
 }
 
 function linkResolves(text: string, node: SyntaxNode, marks: SyntaxNode[]) {
@@ -150,6 +199,7 @@ export class DocPdfWriter {
   private units = new Map<PDFFont, Map<string, number>>();
   private tables = new Map<string, Prepared>();
   private depth = 0;
+  private steps = 0;
 
   constructor(
     private pdf: PDFDocument,
@@ -163,6 +213,11 @@ export class DocPdfWriter {
 
   private tick() {
     if (Date.now() > this.deadline) throw new PdfDeadlineError();
+  }
+
+  private pulse() {
+    this.steps += 1;
+    if (this.steps % 256 === 0) this.tick();
   }
 
   private addPage() {
@@ -229,6 +284,7 @@ export class DocPdfWriter {
   layout(runs: Run[], size: number, width: number): Word[][] {
     const words: (Word | "\n")[] = [];
     for (const run of runs) {
+      this.tick();
       const font = this.fontFor(run);
       this.clean(run.text)
         .split("\n")
@@ -236,6 +292,7 @@ export class DocPdfWriter {
           if (index > 0) words.push("\n");
           for (const piece of line.split(/(\s+)/)) {
             if (!piece) continue;
+            this.pulse();
             const whole = this.word(piece, font, run);
             if ((whole.units * size) / 1000 <= width) {
               words.push(whole);
@@ -267,6 +324,7 @@ export class DocPdfWriter {
       used = 0;
     };
     for (const word of words) {
+      this.pulse();
       if (word === "\n") {
         close();
         continue;
@@ -356,7 +414,7 @@ export class DocPdfWriter {
     const leading = CODE * 1.5;
     const font = this.fonts.regular;
     this.gap(4);
-    for (const raw of source.replace(/\s+$/, "").split("\n")) {
+    for (const raw of source.trimEnd().split("\n")) {
       const rows: string[] = [];
       let row = "";
       let rowUnits = 0;
@@ -457,8 +515,10 @@ export class DocPdfWriter {
     const natural = new Array<number>(count).fill(0);
     const least = new Array<number>(count).fill(0);
     for (const row of rows) {
+      this.tick();
       row.forEach((cell, column) => {
         for (const line of this.layout(cell, CELL, Number.MAX_SAFE_INTEGER)) {
+          this.pulse();
           natural[column] = Math.max(natural[column], this.lineWidth(line, CELL));
           for (const word of line) if (word.text.trim()) least[column] = Math.max(least[column], this.width(word, CELL));
         }
@@ -612,7 +672,7 @@ export class DocPdfWriter {
     } else if (name === "Table") {
       this.table(node, context);
     } else if (name === "HTMLBlock") {
-      this.paragraph([plain(displayText(this.text.slice(node.from, node.to).replace(HTML_TAG, "")).replace(/\n[ \t]*/g, "\n").trim())], context, { after: 6 });
+      this.paragraph([plain(displayText(withoutComments(this.text.slice(node.from, node.to)).replace(HTML_TAG, "")).replace(/\n[ \t]*/g, "\n").trim())], context, { after: 6 });
     }
   }
 

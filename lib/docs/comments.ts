@@ -2,7 +2,7 @@ import { withActor } from "@/lib/crm/context";
 import { CrmError, isPgError } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { Actor, Provenance } from "@/lib/crm/types";
-import { resolveAnchor, type CommentAnchor } from "@/lib/docs/comment-anchor";
+import { anchorBudget, resolveAnchor, type CommentAnchor } from "@/lib/docs/comment-anchor";
 import { renderedText } from "@/lib/docs/editor/source-map";
 import { anchorSchema, COMMENT_BODY_LIMIT, COMMENT_NAME_LIMIT } from "@/lib/docs/public-comments";
 import { assertDocsRead, assertDocsWrite, auditDoc, loadPage } from "@/lib/docs/store";
@@ -31,6 +31,7 @@ type CommentRow = {
   author_name: string;
   author_user_id: string | null;
   author_agent_id: string | null;
+  from_visitor: boolean;
   body: string;
   anchor: unknown;
   resolved_at: Date | null;
@@ -39,7 +40,7 @@ type CommentRow = {
   edited_at: Date | null;
 };
 
-const COLUMNS = `c.id, c.parent_id, c.author_name, c.author_user_id, c.author_agent_id, c.body, c.anchor, c.resolved_at, r.resolved_at as root_resolved_at, c.created_at, c.edited_at`;
+const COLUMNS = `c.id, c.parent_id, c.author_name, c.author_user_id, c.author_agent_id, c.from_visitor, c.body, c.anchor, c.resolved_at, r.resolved_at as root_resolved_at, c.created_at, c.edited_at`;
 
 const NOT_THERE = "That comment is no longer there.";
 
@@ -49,7 +50,7 @@ function mapComment(row: CommentRow): DocComment {
     id: row.id,
     parentId: row.parent_id,
     authorName: row.author_name,
-    authorKind: row.author_user_id ? "person" : row.author_agent_id ? "agent" : "visitor",
+    authorKind: row.from_visitor ? "visitor" : row.author_agent_id ? "agent" : "person",
     authorUserId: row.author_user_id,
     body: row.body,
     anchor: parsed.success ? parsed.data : null,
@@ -60,13 +61,24 @@ function mapComment(row: CommentRow): DocComment {
 }
 
 function threadsOf(comments: DocComment[], text: string | null = null): DocCommentThread[] {
-  return comments
-    .filter((comment) => comment.parentId === null)
-    .map((root) => ({
-      root,
-      replies: comments.filter((comment) => comment.parentId === root.id),
-      orphaned: text !== null && root.anchor !== null ? resolveAnchor(text, root.anchor).status === "orphaned" : false,
-    }));
+  const budget = anchorBudget();
+  const replies = new Map<string, DocComment[]>();
+  for (const comment of comments) {
+    if (comment.parentId === null) continue;
+    const list = replies.get(comment.parentId);
+    if (list) list.push(comment);
+    else replies.set(comment.parentId, [comment]);
+  }
+  const roots = comments.filter((comment) => comment.parentId === null);
+  const orphaned = new Set<string>();
+  if (text !== null) {
+    const order = roots.map((_, index) => index).sort((left, right) => Number(roots[left].resolved) - Number(roots[right].resolved) || left - right);
+    for (const index of order) {
+      const root = roots[index];
+      if (root.anchor !== null && resolveAnchor(text, root.anchor, { budget, fuzzy: !root.resolved }).status === "orphaned") orphaned.add(root.id);
+    }
+  }
+  return roots.map((root) => ({ root, replies: replies.get(root.id) ?? [], orphaned: orphaned.has(root.id) }));
 }
 
 export function authorNameOf(actor: Actor) {
