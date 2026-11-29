@@ -151,10 +151,7 @@ export async function getMcpServer(actor: UserActor, id: string) {
   return toServer(await readRow(actor, id));
 }
 
-export async function addMcpServer(actor: UserActor, input: McpServerInput, options: Options = {}) {
-  const name = cleanName(input.name);
-  const url = cleanUrl(input.url);
-  const token = cleanToken(input.token) ?? null;
+async function ensureRoom(actor: UserActor, name: string) {
   const before = await withActor(actor, (db) =>
     db.query<{ total: number; taken: boolean }>(
       `select count(*)::int as total, coalesce(bool_or(lower(btrim(name)) = lower($2)), false) as taken
@@ -164,6 +161,21 @@ export async function addMcpServer(actor: UserActor, input: McpServerInput, opti
   );
   if (before.rows[0].taken) throw new CrmError("conflict", `You already have a server called ${name}.`, 409, { field: "name" });
   if (before.rows[0].total >= MCP_SERVERS_MAX) throw new CrmError("limit", tooMany(MCP_SERVERS_MAX, "servers"), 400);
+}
+
+export async function previewMcpServer(actor: UserActor, input: McpServerInput, options: Options = {}) {
+  const name = cleanName(input.name);
+  const url = cleanUrl(input.url);
+  const token = cleanToken(input.token) ?? null;
+  await ensureRoom(actor, name);
+  return snapshot(await listMcpTools({ url, token, label: name, fetchImpl: options.fetchImpl }));
+}
+
+export async function addMcpServer(actor: UserActor, input: McpServerInput, options: Options = {}) {
+  const name = cleanName(input.name);
+  const url = cleanUrl(input.url);
+  const token = cleanToken(input.token) ?? null;
+  await ensureRoom(actor, name);
   const tools = snapshot(await listMcpTools({ url, token, label: name, fetchImpl: options.fetchImpl }));
   const home = await homeWorkspaceId(actor);
   try {

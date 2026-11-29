@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import AiAccountsSettings from "@/components/crm/ai-accounts-settings";
 import { GranolaSettings, ReadwiseSettings, RecallSettings, SettingsNotices, TeamsCallsSettings } from "@/components/crm/connection-cards";
+import McpServersCard from "@/components/crm/mcp-servers";
 import { SettingsPage } from "@/components/crm/settings-ui";
 import LinkedinCaptureSettings from "@/components/extension/linkedin-capture-settings";
 import { listAiAccounts } from "@/lib/ai-accounts/store";
@@ -12,6 +13,8 @@ import { getMailbox } from "@/lib/crm/inbox";
 import { getTeamsTranscriptStatus } from "@/lib/crm/teams-transcripts";
 import { listBrowsers } from "@/lib/extension/pairing";
 import { browserRows, extensionDownloadUrl } from "@/lib/extension/settings";
+import { listMcpServers } from "@/lib/mcp/servers";
+import { toServerView } from "@/lib/mcp/view";
 import { microsoftConfigured } from "@/lib/microsoft/oauth";
 import { readwiseStatus } from "@/lib/readwise/keys";
 import { recallStatus } from "@/lib/recall/keys";
@@ -29,11 +32,12 @@ export default async function ConnectionsSettingsPage({
   const resolved = await searchParams;
   const notice = typeof resolved.error === "string" ? resolved.error : null;
   const info = typeof resolved.info === "string" ? resolved.info : null;
-  const [mailbox, granola, readwise, recall, aiAccounts, companions, browsers, workspaces] = await Promise.all([
+  const [mailbox, granola, readwise, recall, mcpServers, aiAccounts, companions, browsers, workspaces] = await Promise.all([
     getMailbox(user),
     getGranolaStatus(user),
     readwiseStatus(user),
     recallStatus(user),
+    listMcpServers(user),
     listAiAccounts(user),
     listCompanions(user),
     listBrowsers(user),
@@ -52,6 +56,7 @@ export default async function ConnectionsSettingsPage({
       <GranolaSettings granola={granola} canAdmin={canAdmin} />
       <ReadwiseSettings readwise={readwise} workspaces={workspaces.map((item) => ({ id: item.id, name: item.name }))} />
       <RecallSettings recall={recall} />
+      <McpServersCard servers={mcpServers.map(toServerView)} />
       <LinkedinCaptureSettings
         browsers={browserRows(browsers)}
         workspaces={workspaces.map((item) => ({ id: item.id, name: item.name }))}

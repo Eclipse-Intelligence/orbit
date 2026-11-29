@@ -28,10 +28,10 @@ function SheetClose(props: ComponentProps<typeof SheetPrimitive.Close>) {
   return <SheetPrimitive.Close data-slot="sheet-close" {...props} />;
 }
 
-function SheetCloseButton({ className, label = "Close", onClick }: { className?: string; label?: string; onClick?: (event: MouseEvent<HTMLButtonElement>) => void }) {
+function SheetCloseButton({ className, label = "Close", disabled, onClick }: { className?: string; label?: string; disabled?: boolean; onClick?: (event: MouseEvent<HTMLButtonElement>) => void }) {
   return (
     <SheetPrimitive.Close asChild onClick={onClick}>
-      <Button variant="ghost" size="icon-sm" className={cn("-mr-1", className)} aria-label={label}>
+      <Button variant="ghost" size="icon-sm" className={cn("-mr-1", className)} aria-label={label} disabled={disabled}>
         <XIcon aria-hidden className="text-foreground size-4" />
       </Button>
     </SheetPrimitive.Close>
