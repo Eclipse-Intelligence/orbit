@@ -149,7 +149,7 @@ Settings has one page per area. If you are in more than one workspace, the pages
 | You | Email | `/settings/email` | Microsoft 365 mail (and Reconnect when the calendar permission is missing), a Workspace choice for each address (more than one workspace only), domain rules, sending addresses, your other addresses, signatures, prepared replies and reminders, read statuses |
 | You | Calendars | `/settings/calendars` | Calendar accounts and links, Show and Use for CRM, Add mail for extra Microsoft accounts, where task blocks go, Working hours, Learned times |
 | You | Tasks | `/settings/tasks` | Prepare each morning: a brief or email draft for your call, meeting and email tasks due that day (on by default) |
-| You | Connections | `/settings/connections` | Teams calls and transcripts, Granola, Readwise Reader, Recall, LinkedIn capture, AI accounts and Orbit Agent |
+| You | Connections | `/settings/connections` | Teams calls and transcripts, Granola, Readwise Reader, Recall, MCP servers, LinkedIn capture, AI accounts and Orbit Agent |
 | You | Memory | `/settings/memory` | What Orbit has learned about you, from every workspace (more than one workspace only) |
 | You | API tokens | `/settings/api-tokens` | Personal tokens (MCP) and the iPhone Shortcut |
 | Workspace | About you | `/settings/about-you` | Your role and About you for this workspace (more than one workspace only) |
@@ -446,6 +446,10 @@ The assistant can read the rest of your Reader live when you ask, with `reader_l
 Each person can connect their own Recall (recall.it) in Settings › Connections, once for all their workspaces, with an API key from Recall's Settings › API & MCP. Orbit checks it with a narrow read-only request before saving, stores it encrypted, and only that person can see it or use it. No environment variable is needed.
 
 Nothing from Recall is copied into Orbit. When you ask, the assistant searches and reads your Recall live with `recall_search` and `recall_read`, using GET requests only. Recall returns the most relevant passages of a card rather than its full text, so the assistant says when it is working from excerpts. To read an article or YouTube video end to end, `recall_read` opens the card's source link live and reads it in windows of 100,000 characters. Recall's API filters by tag id, not name. Orbit checks once a day for a tag list it can use to accept names, and the Settings card says which applies. Recall's own MCP server is separate: Claude or ChatGPT can connect to it directly, and Orbit's MCP server has no Recall tools.
+
+### MCP servers
+
+Each person can add their own MCP servers in Settings › Connections: a name, the server's `https://` address (Streamable HTTP) and an optional bearer token, stored encrypted and shown only as its last 4 characters. Connect checks the server and lists the tools it found before anything is saved; Save then adds it. Servers are private to the person and the same in every workspace. A server's page (`/settings/connections/mcp/<id>`) shows its status with Check again, Edit (name, address, token) and Hold to delete, and lists its tools. Each tool is Ask first (the default, including tools the server adds later), Runs or Off. "Says read only" is the server's own hint: it is shown but never changes a mode, and Let read only tools run sets every Ask first tool with that hint to Runs in one go. Addresses that point to a private or local network are refused.
 
 ### Teams transcripts
 

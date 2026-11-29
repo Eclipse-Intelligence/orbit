@@ -16,6 +16,7 @@ import {
   getMcpServer,
   listMcpServers,
   mcpToolsFor,
+  previewMcpServer,
   setMcpToolModes,
   updateMcpServer,
 } from "@/lib/mcp/servers";
@@ -375,6 +376,17 @@ describe("MCP servers store", () => {
     await assert.rejects(addMcpServer(owner, { name: "Bad token", url: URL_A, token: "wrong" }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl }), { message: TOKEN_REFUSED });
     await assert.rejects(addMcpServer(owner, { name: "Gone", url: "https://gone.example.test/mcp" }, { fetchImpl: async () => new Response("", { status: 404 }) }), { message: CHECK_URL });
     assert.equal((await listMcpServers(owner)).length, before);
+  });
+
+  it("previews a server's tools without saving, and refuses a taken name or a bad token", async () => {
+    const before = (await listMcpServers(owner)).length;
+    const tools = await previewMcpServer(owner, { name: "Preview", url: URL_A, token: TOKEN }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl });
+    assert.deepEqual(tools.map((tool) => tool.name), TOOLS.map((tool) => tool.name));
+    assert.equal((await listMcpServers(owner)).length, before);
+    await assert.rejects(previewMcpServer(owner, { name: "Preview", url: URL_A, token: "wrong" }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl }), { message: TOKEN_REFUSED });
+    const calls = fakeServer();
+    await assert.rejects(previewMcpServer(owner, { name: " notion ", url: URL_A }, { fetchImpl: calls.fetchImpl }), { message: "You already have a server called notion." });
+    assert.equal(calls.seen.length, 0);
   });
 
   it("enforces name rules, unique names ignoring case and private addresses", async () => {
