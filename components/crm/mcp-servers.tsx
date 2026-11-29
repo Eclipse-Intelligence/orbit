@@ -11,7 +11,7 @@ import { addMcpServerAction, connectMcpServerAction } from "@/app/(crm)/settings
 import { SettingsCard } from "@/components/crm/settings-ui";
 import type { McpServerView, McpToolView } from "@/lib/mcp/view";
 import { toolsLine } from "@/lib/mcp/view";
-import { cn, GENERIC_ERROR } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import ChevronRightIcon from "@/public/assets/images/_common/chevron-right.svg";
 
 const SHOWN_TOOLS = 4;
@@ -59,7 +59,7 @@ function ServerRow({ server }: { server: McpServerView }) {
 
 type Found = { name: string; url: string; token: string; tools: McpToolView[] };
 
-function AddServerSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function AddServerForm({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -68,22 +68,10 @@ function AddServerSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  function change(next: boolean) {
-    if (pending) return;
-    onOpenChange(next);
-    if (!next) {
-      setName("");
-      setUrl("");
-      setToken("");
-      setFound(null);
-      setError(null);
-    }
-  }
-
   async function connect() {
     setPending(true);
     setError(null);
-    const result = await connectMcpServerAction({ name, url, token }).catch(() => ({ error: GENERIC_ERROR }));
+    const result = await connectMcpServerAction({ name, url, token }).catch(() => ({ error: "Couldn't connect. Try again." }));
     setPending(false);
     if ("error" in result) {
       setError(result.error);
@@ -102,11 +90,7 @@ function AddServerSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (
       setError(result.error);
       return;
     }
-    onOpenChange(false);
-    setName("");
-    setUrl("");
-    setToken("");
-    setFound(null);
+    onClose();
     router.push(`/settings/connections/mcp/${result.id}`);
   }
 
@@ -115,12 +99,11 @@ function AddServerSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const ready = name.trim() !== "" && url.trim() !== "";
 
   return (
-    <Sheet open={open} onOpenChange={change}>
-      <SheetContent side="right" className="sm:max-w-[28em]" aria-describedby={undefined}>
-        <SheetHeader>
-          <SheetTitle>Add server</SheetTitle>
-          <SheetCloseButton className="hit" />
-        </SheetHeader>
+    <>
+      <SheetHeader>
+        <SheetTitle>Add server</SheetTitle>
+        <SheetCloseButton className="hit" />
+      </SheetHeader>
         <form
           className="flex min-h-0 flex-1 flex-col"
           onSubmit={(event) => {
@@ -189,7 +172,7 @@ function AddServerSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (
             )}
           </div>
           <SheetFooter className="justify-end">
-            <Button variant="ghost" size="sm" className="hit" disabled={pending} onClick={() => change(false)}>
+            <Button variant="ghost" size="sm" className="hit" disabled={pending} onClick={onClose}>
               Cancel
             </Button>
             {found ? (
@@ -203,6 +186,15 @@ function AddServerSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (
             )}
           </SheetFooter>
         </form>
+    </>
+  );
+}
+
+function AddServerSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="right" className="sm:max-w-[28em]" aria-describedby={undefined}>
+        <AddServerForm onClose={() => onOpenChange(false)} />
       </SheetContent>
     </Sheet>
   );

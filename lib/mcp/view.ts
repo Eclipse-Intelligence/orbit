@@ -30,16 +30,16 @@ export function toServerView(server: McpServer): McpServerView {
     lastError: server.lastError,
     checkedAt: server.checkedAt,
     tools: server.tools.map(toToolView),
-    modes: { ...server.toolModes },
+    modes: Object.fromEntries(Object.entries(server.toolModes)),
   };
 }
 
 export function modeOf(server: Pick<McpServerView, "modes">, tool: string): McpToolMode {
-  return server.modes[tool] ?? "ask";
+  return Object.hasOwn(server.modes, tool) ? server.modes[tool] : "ask";
 }
 
 export function toolsLine(server: Pick<McpServerView, "tools" | "modes">) {
   const total = server.tools.length;
-  const off = server.tools.filter((tool) => server.modes[tool.name] === "off").length;
+  const off = server.tools.filter((tool) => modeOf(server, tool.name) === "off").length;
   return `${total} ${total === 1 ? "tool" : "tools"}${off > 0 ? ` · ${off} off` : ""}`;
 }

@@ -16,5 +16,5 @@ export default async function McpServerPage({ params }: { params: Promise<{ id: 
     throw error;
   });
   if (!server) notFound();
-  return <McpServerDetail key={`${server.id}-${server.updatedAt}-${server.checkedAt}`} initial={toServerView(server)} />;
+  return <McpServerDetail key={server.id} initial={toServerView(server)} />;
 }

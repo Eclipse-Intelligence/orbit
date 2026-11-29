@@ -26,6 +26,7 @@ async function requireUser() {
 }
 
 function failure(error: unknown, fallback = SAVE_FAILED) {
+  if (!(error instanceof ShownError)) console.error("MCP server action failed", error);
   return { error: error instanceof ShownError ? error.message : fallback };
 }
 
@@ -78,7 +79,7 @@ export async function checkMcpServerAction(id: string): Promise<{ error: string 
     refresh(id);
     return { server: toServerView(server) };
   } catch (error) {
-    return failure(error, "Couldn't check. Try again.");
+    return failure(error, "Couldn't connect. Try again.");
   }
 }
 

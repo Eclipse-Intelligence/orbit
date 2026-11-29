@@ -19,7 +19,6 @@ import { McpStatus } from "@/components/crm/mcp-servers";
 import { formatWhen } from "@/lib/companies";
 import type { McpToolMode } from "@/lib/mcp/servers";
 import { modeOf, toolsLine, type McpServerView, type McpToolView } from "@/lib/mcp/view";
-import { GENERIC_ERROR } from "@/lib/utils";
 
 const MODES: { value: McpToolMode; label: string }[] = [
   { value: "ask", label: "Ask first" },
@@ -85,33 +84,20 @@ function ToolRow({
   );
 }
 
-function EditSheet({
-  server,
-  open,
-  onOpenChange,
-  onSaved,
-}: {
-  server: McpServerView;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSaved: (server: McpServerView) => void;
-}) {
+function newHost(saved: string, typed: string) {
+  try {
+    return new URL(typed.trim()).origin !== new URL(saved).origin;
+  } catch {
+    return false;
+  }
+}
+
+function EditForm({ server, onClose, onSaved }: { server: McpServerView; onClose: () => void; onSaved: (server: McpServerView) => void }) {
   const [name, setName] = useState(server.name);
   const [url, setUrl] = useState(server.url);
   const [token, setToken] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  function change(next: boolean) {
-    if (pending) return;
-    if (next) {
-      setName(server.name);
-      setUrl(server.url);
-      setToken("");
-      setError(null);
-    }
-    onOpenChange(next);
-  }
 
   async function save(clearToken: boolean) {
     setPending(true);
@@ -123,7 +109,7 @@ function EditSheet({
     else if (token.trim() !== "") changes.token = token;
     if (Object.keys(changes).length === 0) {
       setPending(false);
-      onOpenChange(false);
+      onClose();
       return;
     }
     const result = await updateMcpServerAction(server.id, changes).catch(() => ({ error: "Couldn't save. Try again." }));
@@ -133,16 +119,15 @@ function EditSheet({
       return;
     }
     onSaved(result.server);
-    onOpenChange(false);
+    onClose();
   }
 
   return (
-    <Sheet open={open} onOpenChange={change}>
-      <SheetContent side="right" className="sm:max-w-[28em]" aria-describedby={undefined}>
-        <SheetHeader>
-          <SheetTitle>Edit server</SheetTitle>
-          <SheetCloseButton className="hit" />
-        </SheetHeader>
+    <>
+      <SheetHeader>
+        <SheetTitle>Edit server</SheetTitle>
+        <SheetCloseButton className="hit" />
+      </SheetHeader>
         <form
           className="flex min-h-0 flex-1 flex-col"
           onSubmit={(event) => {
@@ -165,6 +150,9 @@ function EditSheet({
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
               />
+              {server.hasToken && token.trim() === "" && newHost(server.url, url) && (
+                <p className="caption-style text-subtle leading-[1.4]">The saved token won&apos;t be sent to a new host. Enter one if it needs it.</p>
+              )}
             </Field>
             <Field label="Token" htmlFor="mcp-edit-token">
               <Input
@@ -190,7 +178,7 @@ function EditSheet({
             )}
           </div>
           <SheetFooter className="justify-end">
-            <Button variant="ghost" size="sm" className="hit" disabled={pending} onClick={() => change(false)}>
+            <Button variant="ghost" size="sm" className="hit" disabled={pending} onClick={onClose}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" type="submit" className="hit" disabled={pending || name.trim() === "" || url.trim() === ""}>
@@ -198,6 +186,25 @@ function EditSheet({
             </Button>
           </SheetFooter>
         </form>
+    </>
+  );
+}
+
+function EditSheet({
+  server,
+  open,
+  onOpenChange,
+  onSaved,
+}: {
+  server: McpServerView;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSaved: (server: McpServerView) => void;
+}) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="right" className="sm:max-w-[28em]" aria-describedby={undefined}>
+        <EditForm server={server} onClose={() => onOpenChange(false)} onSaved={onSaved} />
       </SheetContent>
     </Sheet>
   );
@@ -218,13 +225,12 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
 
   function show(next: McpServerView) {
     setServer(next);
-    router.refresh();
   }
 
   async function check() {
     setChecking(true);
     setError(null);
-    const result = await checkMcpServerAction(server.id).catch(() => ({ error: GENERIC_ERROR }));
+    const result = await checkMcpServerAction(server.id).catch(() => ({ error: "Couldn't connect. Try again." }));
     setChecking(false);
     if ("error" in result) {
       setError(result.error);
@@ -239,9 +245,8 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
     setToolError(null);
     const apply = (value: McpToolMode) =>
       setServer((current) => {
-        const modes = { ...current.modes };
-        if (value === "ask") delete modes[tool];
-        else modes[tool] = value;
+        const kept = Object.entries(current.modes).filter(([name]) => name !== tool);
+        const modes = Object.fromEntries(value === "ask" ? kept : [...kept, [tool, value]]) as McpServerView["modes"];
         return { ...current, modes };
       });
     apply(mode);
@@ -338,7 +343,9 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
             {toolError}
           </p>
         )}
-        {server.tools.length > 0 && (
+        {server.tools.length === 0 ? (
+          <p className="caption-style text-subtle border-border border-t px-4 py-3 sm:px-5">No tools.</p>
+        ) : (
           <ul className="border-border flex flex-col border-t">
             {server.tools.map((tool) => (
               <ToolRow key={tool.name} serverId={server.id} tool={tool} mode={modeOf(server, tool.name)} onChange={(mode) => void setMode(tool.name, mode)} />
