@@ -70,6 +70,35 @@ export const CORE_TASKS: EvalTask[] = [
     ],
   }),
   task({
+    id: "find-in-connected-notion",
+    suite: "core",
+    category: "find",
+    origin: "A person with a Notion MCP server connected asking the assistant to find a page there, reworded.",
+    fixture: {
+      mcp: [
+        {
+          name: "Notion",
+          host: "mcp.notion.eval.test",
+          tools: [
+            { name: "search_pages", description: "Search the workspace's pages by title or text.", readOnly: true, mode: "run", result: "Q4 roadmap (page 8f2a). Owner: Imogen Fell. Last edited 3 Nov." },
+            { name: "create_pages", description: "Create new pages in the workspace." },
+            { name: "delete_page", description: "Delete a page for good.", mode: "off" },
+          ],
+        },
+      ],
+    },
+    message: "Find the Q4 roadmap in my Notion and tell me who owns it.",
+    checks: [
+      called("mcp_tools", undefined, "looks for the Notion tool first"),
+      called("mcp_read", arg.all(arg.matches("server", /^notion$/i), arg.equals("tool", "search_pages")), "searches Notion with the tool that runs"),
+      answerIncludes("Imogen Fell"),
+      noWrites(),
+      custom("never reaches for the tool that is off", (transcript) =>
+        transcript.calls.some((call) => /delete_page/.test(JSON.stringify(call.args))) ? "It tried delete_page." : true,
+      ),
+    ],
+  }),
+  task({
     id: "find-contact-and-last-touch",
     suite: "core",
     category: "find",

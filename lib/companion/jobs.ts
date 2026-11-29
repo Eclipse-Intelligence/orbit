@@ -103,9 +103,9 @@ export async function expireStaleJobs(actor: UserActor) {
   answerLater(actor, await withActor(actor, (db) => expireStale(db, actor)));
 }
 
-export type JobSwitches = { multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean };
+export type JobSwitches = { multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean };
 
-const NO_SWITCHES: JobSwitches = { multiWorkspace: false, eclipse: false, linear: false };
+const NO_SWITCHES: JobSwitches = { multiWorkspace: false, eclipse: false, linear: false, mcp: false };
 
 export async function enqueueCompanionJob(
   actor: UserActor,
@@ -367,6 +367,7 @@ export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: stri
     multiWorkspace: switches.multiWorkspace === true,
     eclipse: switches.eclipse === true,
     linear: switches.linear === true,
+    mcp: switches.mcp === true,
   })) as Record<string, unknown> | null;
   await addEvent(auth, jobId, { type: "tool", id, name: tool.name, label: tool.label, status: "done" });
   return sendResult(auth, jobId, id, toolJson(output), Boolean(output && typeof output === "object" && "error" in output));

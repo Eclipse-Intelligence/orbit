@@ -76,8 +76,8 @@ after(async () => {
 });
 
 describe("assistant tools for docs", () => {
-  it("stays at 129 tools with save_doc, the two campaign tools and reminders, and still runs forget through remember", async () => {
-    assert.equal(ASSISTANT_TOOLS.length, 129);
+  it("stays at 132 tools with save_doc, the two campaign tools, reminders and the three MCP server tools, and still runs forget through remember", async () => {
+    assert.equal(ASSISTANT_TOOLS.length, 132);
     const names = ASSISTANT_TOOLS.map((tool) => tool.name);
     assert.ok(names.includes("save_doc"));
     assert.ok(!names.includes("forget"));
