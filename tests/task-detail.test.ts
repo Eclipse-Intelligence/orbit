@@ -5,7 +5,6 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { GET as restGetTask } from "@/app/api/v1/tasks/[id]/route";
 import { pageContext } from "@/lib/assistant/page-context";
 import { runTool } from "@/lib/assistant/tools";
-import { outsideRead, webGateState } from "@/lib/assistant/web-gate";
 import { createActivity } from "@/lib/crm/activities";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
@@ -301,20 +300,11 @@ describe("what a task block tells the model", () => {
     const block = await pageContext(mark, null, { taggedTaskIds: [leadTask] });
     assert.match(block, /\nFrom a lead form: the person or company on that task was added from a Meta lead ad/);
     assert.doesNotMatch(block, /Last activity with them/);
-    assert.equal(webGateState([{ role: "user", content: "Hi", page_context: block }]).outside, true);
     const fromLead = await runTool(mark, "list_tasks", { taskId: leadTask });
     assert.equal((fromLead as TaskDetail).contact?.source, "Meta Lead Ad");
-    assert.equal(outsideRead("list_tasks", JSON.stringify(fromLead)), true);
-
-    const plain = (await createTask(mark, { title: "Tidy the notes", ownerId: mark.userId, companyId: null, contactId: null, opportunityId: null })).body.task.id;
-    const quiet = await pageContext(mark, null, { taggedTaskIds: [plain] });
-    assert.equal(webGateState([{ role: "user", content: "Hi", page_context: quiet }]).outside, false);
-    assert.equal(outsideRead("list_tasks", JSON.stringify(await runTool(mark, "list_tasks", { taskId: plain }))), false);
 
     const active = await pageContext(sam, null, { taggedTaskIds: [callJane] });
     assert.match(active, /\nLast activity with them: call "Call with Jane"/);
-    assert.equal(webGateState([{ role: "user", content: "Hi", page_context: active }]).outside, true);
-    assert.equal(outsideRead("list_tasks", JSON.stringify(await runTool(priya, "list_tasks", { taskId: callJane }))), true);
   });
 });
 

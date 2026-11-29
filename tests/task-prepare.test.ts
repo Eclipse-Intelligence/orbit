@@ -4,7 +4,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { pageContext } from "@/lib/assistant/page-context";
 import { runTool } from "@/lib/assistant/tools";
-import { outsideRead, webGateState } from "@/lib/assistant/web-gate";
 import { createActivity } from "@/lib/crm/activities";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
@@ -366,12 +365,10 @@ describe("the assistant and MCP read the viewer's own preparation", () => {
     const block = await pageContext(mark, null, { taggedTaskIds: [id] });
     assert.match(block, /\nThe user's own preparation for it, a call brief \(prepared [^)]*up to date, only the user sees it\): who "Head of Operations at Northwind Trading, signs off supplier contracts\."/);
     assert.match(block, /open from the last call: "Wants a three-year price\."/);
-    assert.equal(webGateState([{ role: "user", content: "Hi", page_context: block }]).outside, true);
     assert.doesNotMatch(await pageContext(sam, null, { taggedTaskIds: [id] }).catch(() => ""), /The user's own preparation/);
 
     const listed = (await runTool(mark, "list_tasks", { taskId: id })) as TaskDetail;
     assert.equal(listed.preparation?.kind, "brief");
-    assert.equal(outsideRead("list_tasks", JSON.stringify(listed)), true);
 
     const personal = await mcpCall(mark, "get_next_action", { id });
     assert.equal(personal.error, false);

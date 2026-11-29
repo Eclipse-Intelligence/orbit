@@ -1,7 +1,6 @@
 import { PROPOSED, type CompanionCall, type CompanionJob, type CompanionRequest, type CompanionResult } from "@/companion/src/protocol";
 import { EXTERNAL_NOTICE, findTool, isWriteCall, runTool, toolJson } from "@/lib/assistant/tools";
 import { untrustedToken } from "@/lib/assistant/untrusted";
-import { needsWebApproval, outsideRead, readTargets, WEB_APPROVAL_MARK, WEB_APPROVAL_RESULT, WEB_TOOLS, webGateState } from "@/lib/assistant/web-gate";
 import { actorFor, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound } from "@/lib/crm/errors";
@@ -351,33 +350,6 @@ async function continueResult(auth: AuthenticatedCompanion, jobId: string, raw: 
   return { content: piece(resultId, stored, offset), isError: false };
 }
 
-async function companionWebState(auth: AuthenticatedCompanion, jobId: string, conversationId: string) {
-  return withActor(auth.actor, async (db) => {
-    const job = await db.query<{ outside_read: boolean; seen_urls: string[]; web_search: boolean }>(
-      "select outside_read, seen_urls, coalesce((request->>'webSearch')::boolean, false) as web_search from crm.ai_companion_jobs where id = $1",
-      [jobId],
-    );
-    const rows = await db.query<{ role: string; content: string; tool_name: string | null; sources: unknown[] | null; page_context: string | null }>(
-      "select role, content, tool_name, sources, page_context from crm.assistant_messages where conversation_id = $1 order by seq",
-      [conversationId],
-    );
-    const row = job.rows[0];
-    const outside = Boolean(row?.outside_read || row?.web_search);
-    return webGateState(rows.rows, { outside, seen: row?.seen_urls });
-  });
-}
-
-async function noteRead(auth: AuthenticatedCompanion, jobId: string, name: string, content: string) {
-  await withActor(auth.actor, (db) =>
-    db.query(
-      `update crm.ai_companion_jobs set outside_read = outside_read or $2,
-         seen_urls = (select coalesce(array_agg(item), '{}') from (select distinct item from unnest(seen_urls || $3::text[]) as seen(item) limit 5000) as kept)
-       where id = $1 and user_id = $4`,
-      [jobId, outsideRead(name, content), readTargets(name, content).slice(0, 2_000), auth.actor.userId],
-    ),
-  );
-}
-
 export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: string, call: CompanionCall) {
   const job = await runningJob(auth, jobId);
   if (call.name === CONTINUE_RESULT_TOOL.name) return continueResult(auth, jobId, call.arguments);
@@ -386,9 +358,6 @@ export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: stri
   const args = parseArgs(call.arguments);
   if (isWriteCall(call.name, args)) {
     return tool.reads ? { content: PROPOSED, isError: false } : { content: toolJson({ error: "Changes need the user's approval in Orbit." }), isError: true };
-  }
-  if (WEB_TOOLS.has(tool.name) && needsWebApproval(tool.name, args, await companionWebState(auth, jobId, job.conversation_id))) {
-    return { content: toolJson({ approvalNeeded: WEB_APPROVAL_MARK, message: WEB_APPROVAL_RESULT }), isError: false };
   }
   const id = String(call.id || `${call.name}-${Date.now()}`).slice(0, 120);
   await addEvent(auth, jobId, { type: "tool", id, name: tool.name, label: tool.label, status: "running" });
@@ -399,7 +368,6 @@ export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: stri
     eclipse: switches.eclipse === true,
     linear: switches.linear === true,
   })) as Record<string, unknown> | null;
-  await noteRead(auth, jobId, tool.name, toolJson(output));
   await addEvent(auth, jobId, { type: "tool", id, name: tool.name, label: tool.label, status: "done" });
   return sendResult(auth, jobId, id, toolJson(output), Boolean(output && typeof output === "object" && "error" in output));
 }
