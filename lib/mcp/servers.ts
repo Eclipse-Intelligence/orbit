@@ -132,11 +132,6 @@ function snapshot(tools: McpTool[]) {
   return tools;
 }
 
-function keptModes(modes: Record<string, string>, tools: McpTool[]) {
-  const names = new Set(tools.map((tool) => tool.name));
-  return Object.fromEntries(Object.entries(modes ?? {}).filter(([tool, mode]) => names.has(tool) && (mode === "run" || mode === "off")));
-}
-
 export async function listMcpServers(actor: UserActor) {
   const found = await withActor(actor, (db) =>
     db.query<Row>(`select ${COLUMNS} from crm.mcp_servers where user_id = $1 order by lower(btrim(name)), created_at`, [actor.userId]),
@@ -197,7 +192,7 @@ export async function updateMcpServer(actor: UserActor, id: string, changes: Mcp
            token_cipher = case when $5::boolean then $6::text else token_cipher end,
            token_hint = case when $5::boolean then $7::text else token_hint end,
            tools = case when $8::boolean then $9::jsonb else tools end,
-           tool_modes = case when $8::boolean then $10::jsonb else tool_modes end,
+           tool_modes = case when $11::boolean then '{}'::jsonb when $8::boolean then coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where key = any($10::text[])), '{}'::jsonb) else tool_modes end,
            status = case when $8::boolean then 'connected' else status end,
            last_error = case when $8::boolean then null else last_error end,
            checked_at = case when $8::boolean then now() else checked_at end
@@ -213,7 +208,8 @@ export async function updateMcpServer(actor: UserActor, id: string, changes: Mcp
           token ? token.slice(-4) : null,
           check,
           JSON.stringify(tools ?? []),
-          JSON.stringify(tools ? keptModes(row.tool_modes, tools) : {}),
+          (tools ?? []).map((tool) => tool.name),
+          !sameHost,
         ],
       ),
     );
@@ -238,10 +234,10 @@ export async function checkMcpServer(actor: UserActor, id: string, options: Opti
     const saved = await withActor(actor, (db) =>
       db.query<Row>(
         `update crm.mcp_servers
-         set tools = $3::jsonb, tool_modes = $4::jsonb, status = 'connected', last_error = null, checked_at = now()
+         set tools = $3::jsonb, tool_modes = coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where key = any($4::text[])), '{}'::jsonb), status = 'connected', last_error = null, checked_at = now()
          where id = $1 and user_id = $2
          returning ${COLUMNS}`,
-        [id, actor.userId, JSON.stringify(tools), JSON.stringify(keptModes(row.tool_modes, tools))],
+        [id, actor.userId, JSON.stringify(tools), tools.map((tool) => tool.name)],
       ),
     );
     if (!saved.rows[0]) throw new CrmError("not_found", NOT_FOUND, 404);

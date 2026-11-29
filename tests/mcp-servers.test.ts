@@ -421,7 +421,7 @@ describe("MCP servers store", () => {
 
     const restored = await updateMcpServer(owner, mine.id, { url: URL_A, name: "Notion", token: TOKEN }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl });
     assert.equal(restored.tools.length, 4);
-    assert.deepEqual(restored.toolModes, { search_pages: "run" });
+    assert.deepEqual(restored.toolModes, {});
     await setMcpToolModes(owner, mine.id, { search_pages: "ask" });
   });
 
@@ -452,6 +452,40 @@ describe("MCP servers store", () => {
     assert.equal(healed.status, "connected");
     assert.equal(healed.lastError, null);
     assert.equal(healed.tools.length, 4);
+  });
+
+  it("keeps a mode changed while a check or an update waits for the server", async () => {
+    const mine = (await listMcpServers(owner))[0];
+    await setMcpToolModes(owner, mine.id, { fetch_page: "run" });
+    const slow = (changeDuring: () => Promise<unknown>, token: string | null): typeof fetch => {
+      const inner = fakeServer({ token }).fetchImpl;
+      let changed = false;
+      return async (input, init) => {
+        if (!changed) {
+          changed = true;
+          await changeDuring();
+        }
+        return inner(input, init);
+      };
+    };
+    const checked = await checkMcpServer(owner, mine.id, { fetchImpl: slow(() => setMcpToolModes(owner, mine.id, { create_pages: "run", fetch_page: "off" }), TOKEN) });
+    assert.equal(checked.status, "connected");
+    assert.deepEqual(checked.toolModes, { create_pages: "run", fetch_page: "off" });
+
+    const updated = await updateMcpServer(owner, mine.id, { token: TOKEN }, { fetchImpl: slow(() => setMcpToolModes(owner, mine.id, { search_pages: "run" }), TOKEN) });
+    assert.deepEqual(updated.toolModes, { create_pages: "run", fetch_page: "off", search_pages: "run" });
+    await setMcpToolModes(owner, mine.id, { create_pages: "ask", fetch_page: "ask", search_pages: "ask" });
+  });
+
+  it("puts every tool back to Ask first when the server moves to another origin", async () => {
+    const mine = (await listMcpServers(owner))[0];
+    await setMcpToolModes(owner, mine.id, { search_pages: "run", delete_page: "off" });
+    const samePlace = await updateMcpServer(owner, mine.id, { url: "https://mcp.notion.example.test/v3/mcp" }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl });
+    assert.deepEqual(samePlace.toolModes, { search_pages: "run", delete_page: "off" });
+    const elsewhere = await updateMcpServer(owner, mine.id, { url: "https://other.example.test/mcp", token: TOKEN }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl });
+    assert.deepEqual(elsewhere.toolModes, {});
+    assert.equal(elsewhere.tools.length, 4);
+    await updateMcpServer(owner, mine.id, { url: URL_A, token: TOKEN }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl });
   });
 
   it("sets modes, defaults new tools to Ask first and lets read only tools run in one go", async () => {
