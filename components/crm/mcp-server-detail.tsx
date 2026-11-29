@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
@@ -92,12 +92,27 @@ function newHost(saved: string, typed: string) {
   }
 }
 
-function EditForm({ server, onClose, onSaved }: { server: McpServerView; onClose: () => void; onSaved: (server: McpServerView) => void }) {
+function EditForm({
+  server,
+  onClose,
+  onSaved,
+  onPending,
+}: {
+  server: McpServerView;
+  onClose: () => void;
+  onSaved: (server: McpServerView) => void;
+  onPending: (pending: boolean) => void;
+}) {
   const [name, setName] = useState(server.name);
   const [url, setUrl] = useState(server.url);
   const [token, setToken] = useState("");
-  const [pending, setPending] = useState(false);
+  const [pending, setPendingState] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function setPending(next: boolean) {
+    setPendingState(next);
+    onPending(next);
+  }
 
   async function save(clearToken: boolean) {
     setPending(true);
@@ -126,7 +141,7 @@ function EditForm({ server, onClose, onSaved }: { server: McpServerView; onClose
     <>
       <SheetHeader>
         <SheetTitle>Edit server</SheetTitle>
-        <SheetCloseButton className="hit" />
+        <SheetCloseButton className="hit" disabled={pending} />
       </SheetHeader>
         <form
           className="flex min-h-0 flex-1 flex-col"
@@ -201,10 +216,27 @@ function EditSheet({
   onOpenChange: (open: boolean) => void;
   onSaved: (server: McpServerView) => void;
 }) {
+  const busy = useRef(false);
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && busy.current) return;
+        onOpenChange(next);
+      }}
+    >
       <SheetContent side="right" className="sm:max-w-[28em]" aria-describedby={undefined}>
-        <EditForm server={server} onClose={() => onOpenChange(false)} onSaved={onSaved} />
+        <EditForm
+          server={server}
+          onClose={() => {
+            busy.current = false;
+            onOpenChange(false);
+          }}
+          onSaved={onSaved}
+          onPending={(pending) => {
+            busy.current = pending;
+          }}
+        />
       </SheetContent>
     </Sheet>
   );

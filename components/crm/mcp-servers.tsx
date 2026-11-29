@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
@@ -59,14 +59,19 @@ function ServerRow({ server }: { server: McpServerView }) {
 
 type Found = { name: string; url: string; token: string; tools: McpToolView[] };
 
-function AddServerForm({ onClose }: { onClose: () => void }) {
+function AddServerForm({ onClose, onPending }: { onClose: () => void; onPending: (pending: boolean) => void }) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
   const [found, setFound] = useState<Found | null>(null);
-  const [pending, setPending] = useState(false);
+  const [pending, setPendingState] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function setPending(next: boolean) {
+    setPendingState(next);
+    onPending(next);
+  }
 
   async function connect() {
     setPending(true);
@@ -102,7 +107,7 @@ function AddServerForm({ onClose }: { onClose: () => void }) {
     <>
       <SheetHeader>
         <SheetTitle>Add server</SheetTitle>
-        <SheetCloseButton className="hit" />
+        <SheetCloseButton className="hit" disabled={pending} />
       </SheetHeader>
         <form
           className="flex min-h-0 flex-1 flex-col"
@@ -191,10 +196,25 @@ function AddServerForm({ onClose }: { onClose: () => void }) {
 }
 
 function AddServerSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const busy = useRef(false);
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && busy.current) return;
+        onOpenChange(next);
+      }}
+    >
       <SheetContent side="right" className="sm:max-w-[28em]" aria-describedby={undefined}>
-        <AddServerForm onClose={() => onOpenChange(false)} />
+        <AddServerForm
+          onClose={() => {
+            busy.current = false;
+            onOpenChange(false);
+          }}
+          onPending={(pending) => {
+            busy.current = pending;
+          }}
+        />
       </SheetContent>
     </Sheet>
   );
