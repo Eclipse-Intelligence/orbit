@@ -151,7 +151,7 @@ describe("assistant guides and the system prompt", () => {
 describe("tool loading", () => {
   it("covers every tool exactly once, between the core set and the areas", () => {
     const placed = [...CORE_TOOLS, ...TOOL_DOMAIN_NAMES.flatMap((domain) => TOOL_DOMAINS[domain].tools)];
-    const names = assistantTools({ multiWorkspace: true }).map((tool) => tool.name);
+    const names = assistantTools({ multiWorkspace: true, mcp: true }).map((tool) => tool.name);
     assert.deepEqual([...placed].sort(), [...names].sort());
     assert.equal(new Set(placed).size, placed.length);
   });

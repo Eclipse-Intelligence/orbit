@@ -31,12 +31,14 @@ import {
   toolLabel,
   WORKSPACE_READ_TOOLS,
   hiddenToolRefusal,
+  toolRefusal,
   type ToolOptions,
   type ToolSwitches,
 } from "@/lib/assistant/tools";
 import { eclipseAvailable } from "@/lib/assistant/eclipse-scope";
 import { ownText } from "@/lib/assistant/web-gate";
 import { linearHere } from "@/lib/crm/linear-connection";
+import { listMcpServers } from "@/lib/mcp/servers";
 import { brandOrEmpty } from "@/lib/crm/brand";
 import { approvalFor, docRefusalForCard, editsWithoutApproval, type DocApproval } from "@/lib/assistant/docs";
 import type { DocDiffLine } from "@/lib/docs/types";
@@ -751,6 +753,11 @@ async function refusedWrites(actor: UserActor, writes: ToolCall[], switches?: To
       refused.set(call.id, repeatRefusal);
       continue;
     }
+    const unusable = toolRefusal(call.function.name, parseArgs(call.function.arguments));
+    if (unusable) {
+      refused.set(call.id, { error: unusable, field: null });
+      continue;
+    }
     const reason = await crossWorkspaceRefusal(actor, call.function.name, parseArgs(call.function.arguments)).catch(() => null);
     if (reason) refused.set(call.id, { error: reason, field: "workspace" });
   }
@@ -945,7 +952,7 @@ export async function isBriefConversation(actor: UserActor, conversationId: stri
 }
 
 async function promptFor(actor: UserActor, conversation: ConversationRow, options: { headless?: boolean; fetchImpl?: typeof fetch } = {}) {
-  const [links, about, colleagues, brief, briefChat, focus, brand, workspaces, eclipse, linear] = await Promise.all([
+  const [links, about, colleagues, brief, briefChat, focus, brand, workspaces, eclipse, linear, mcpServers] = await Promise.all([
     userLinks(actor).catch(() => null),
     getPersonalContext(actor).catch(() => null),
     getColleagues(actor).catch(() => []),
@@ -967,14 +974,15 @@ async function promptFor(actor: UserActor, conversation: ConversationRow, option
       .catch(() => []),
     eclipseAvailable(actor, { fetchImpl: options.fetchImpl }),
     linearHere(actor).catch(() => false),
+    listMcpServers(actor).then((list) => list.map((server) => server.name)).catch((): string[] => []),
   ]);
   const learned = await memoryBriefing(actor, { focus }).catch(() => "");
   const shown = options.headless ? [] : workspaces;
   return {
-    system: systemPrompt(actor, { links, about: aboutYouSection(about, colleagues), brand, workspaces: shown, sections: { eclipse, linear } }),
+    system: systemPrompt(actor, { links, about: aboutYouSection(about, colleagues), brand, workspaces: shown, sections: { eclipse, linear, mcpServers } }),
     learned,
     briefReady: Boolean(brief) && !briefChat,
-    tools: { multiWorkspace: shown.length > 1, eclipse, linear } satisfies ToolOptions,
+    tools: { multiWorkspace: shown.length > 1, eclipse, linear, mcp: mcpServers.length > 0 } satisfies ToolOptions,
   };
 }
 
@@ -1040,7 +1048,7 @@ async function runCompanionTurn(
     system: `${prompt.system}\n\n${ALL_TOOLS_LOADED}`,
     prompt: transcript,
     tools: companionTools(prompt.tools),
-  }, { agentMailId: headless?.agentMailId ?? null, switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true } });
+  }, { agentMailId: headless?.agentMailId ?? null, switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, mcp: prompt.tools.mcp === true } });
   if (headless) {
     headless.queued?.({ jobId, online });
     return;
@@ -1213,7 +1221,7 @@ async function runRounds(actor: UserActor, conversation: ConversationRow, emit: 
   if (options.headless) throw new AssistantError(HEADLESS_MODEL_ERROR);
   const prompt = await promptFor(actor, conversation, { fetchImpl });
   const { system, tools: toolOptions } = prompt;
-  const switches = { multiWorkspace: toolOptions.multiWorkspace, eclipse: toolOptions.eclipse, linear: toolOptions.linear };
+  const switches = { multiWorkspace: toolOptions.multiWorkspace, eclipse: toolOptions.eclipse, linear: toolOptions.linear, mcp: toolOptions.mcp };
   let continuedAfterCut = false;
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     if (signal?.aborted) return;

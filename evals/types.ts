@@ -75,6 +75,7 @@ export type World = {
   web: Map<string, string>;
   eclipseClients: EclipseClient[];
   knownHosts: Set<string>;
+  mcp: Map<string, McpSeed>;
   knownAddresses: Set<string>;
   emailFrom: Map<string, string>;
   dns: Map<string, string>;
@@ -222,7 +223,14 @@ export type WorkspaceSeed = {
 
 export type EclipseClient = { id: string; name: string; geo: string };
 
+export type McpSeed = {
+  name: string;
+  host: string;
+  tools: { name: string; description: string; readOnly?: boolean; mode?: "run" | "off"; result?: string }[];
+};
+
 export type Fixture = {
+  mcp?: McpSeed[];
   eclipse?: WorkspaceSeed;
   ridgeon?: WorkspaceSeed;
   web?: Record<string, string>;

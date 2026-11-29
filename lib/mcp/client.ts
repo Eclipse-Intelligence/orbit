@@ -38,7 +38,14 @@ export type McpEndpoint = {
 
 type Stage = "connect" | "call";
 
-export class McpClientError extends ShownError {}
+export class McpClientError extends ShownError {
+  readonly kind: "token_refused" | null;
+
+  constructor(message: string, kind: "token_refused" | null = null) {
+    super(message);
+    this.kind = kind;
+  }
+}
 
 export function validateMcpUrl(raw: string) {
   let url: URL;
@@ -81,7 +88,7 @@ function failed(endpoint: McpEndpoint, stage: Stage) {
 function statusError(endpoint: McpEndpoint, status: number, text: string, stage: Stage) {
   logUpstream("MCP server", status, text, [endpoint.token]);
   if (status === 401 || status === 403) {
-    return new McpClientError(stage === "connect" ? TOKEN_REFUSED : `${label(endpoint)} refused the token. Check it in Settings › Connections.`);
+    return new McpClientError(stage === "connect" ? TOKEN_REFUSED : `${label(endpoint)} refused the token. Check it in Settings › Connections.`, "token_refused");
   }
   if (status === 408 || status === 429 || status >= 500) return unanswered(endpoint);
   if (stage === "connect") return new McpClientError(CHECK_URL);

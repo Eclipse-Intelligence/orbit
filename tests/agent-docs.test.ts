@@ -80,13 +80,13 @@ describe("agent docs", () => {
       `The assistant sends ${CORE_TOOLS.length} core tools on every call. Keep it to 30 or fewer and put the rest in an area of TOOL_DOMAINS (see "Adding a tool" in docs/assistant.md).`,
     );
     assert.ok(
-      ASSISTANT_TOOLS.length <= REQUEST_TOOL_LIMIT + 1,
-      `The assistant has ${ASSISTANT_TOOLS.length} tools. The cap is ${REQUEST_TOOL_LIMIT + 1} (raised from 126 for the two campaign tools and reminders); a chat that loads every area stops at the per-chat area limit. Merge overlapping tools to stay at ${REQUEST_TOOL_LIMIT + 1} or fewer.`,
+      ASSISTANT_TOOLS.length <= REQUEST_TOOL_LIMIT + 4,
+      `The assistant has ${ASSISTANT_TOOLS.length} tools. The cap is ${REQUEST_TOOL_LIMIT + 4} (raised from 126 for the two campaign tools, reminders and the three MCP server tools); a chat that loads every area stops at the per-chat area limit. Merge overlapping tools to stay at ${REQUEST_TOOL_LIMIT + 4} or fewer.`,
     );
     for (const multiWorkspace of [true, false]) {
       for (const eclipse of [true, false]) {
-        for (const linear of [true, false]) {
-          const definitions = toolDefinitions({ multiWorkspace, eclipse, linear, domains: TOOL_DOMAIN_NAMES, used: TOOL_DOMAIN_NAMES });
+        for (const linear of [true, false]) for (const mcp of [true, false]) {
+          const definitions = toolDefinitions({ multiWorkspace, eclipse, linear, mcp, domains: TOOL_DOMAIN_NAMES, used: TOOL_DOMAIN_NAMES });
           const sent = definitions.length;
           for (const name of ["check_web", "social_lookup", "remember"]) assert.ok(definitions.some((tool) => tool.function.name === name), `${name} is never dropped`);
           assert.ok(

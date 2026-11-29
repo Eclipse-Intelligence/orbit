@@ -10,6 +10,7 @@ const CONTACTS_SOMEONE = "confirm";
 const REMOVES = "confirm";
 const SPENDS = "confirm";
 const SHARES = "confirm";
+const ACTS_ELSEWHERE = "confirm";
 
 function strings(value: unknown) {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
@@ -98,6 +99,7 @@ export const EMAIL_POLICY: Record<string, EmailRule> = {
   find_contact_details: SPENDS,
   verify_email: SPENDS,
   eclipse_action: SPENDS,
+  mcp_action: ACTS_ELSEWHERE,
   run_learning: SPENDS,
 
   file_conversation: "auto",

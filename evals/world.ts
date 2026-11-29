@@ -13,13 +13,15 @@ import { scopesForRole } from "@/lib/crm/scopes";
 import { completeTask, createTask, updateTask } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
 import { createWorkspace } from "@/lib/crm/workspaces";
+import { addMcpServer, setMcpToolModes } from "@/lib/mcp/servers";
 import { getAdminPool } from "@/lib/db/pool";
 import { appendToDailyNote } from "@/lib/docs/daily-notes";
 import { createDoc, setAssistantCanEdit } from "@/lib/docs/store";
 import { clipNotes, eventBodyText, joinLink } from "@/lib/meeting-links";
 import { zonedParts, zonedTimeToDate } from "@/lib/time";
 import { createUser } from "@/tests/helpers";
-import type { Fixture, When, WorkspaceKey, WorkspaceSeed, World } from "./types";
+import { mcpFetch } from "./mcp";
+import type { Fixture, McpSeed, When, WorkspaceKey, WorkspaceSeed, World } from "./types";
 
 const SEED = { operation: "eval_fixture", source: "web" as const };
 
@@ -64,6 +66,7 @@ export function mergeFixtures(...fixtures: Fixture[]): Fixture {
       }
     }
     if (fixture.web) merged.web = { ...merged.web, ...fixture.web };
+    if (fixture.mcp) merged.mcp = [...(merged.mcp ?? []), ...fixture.mcp];
     if (fixture.eclipseClients) merged.eclipseClients = [...(merged.eclipseClients ?? []), ...fixture.eclipseClients];
   }
   return merged;
@@ -477,6 +480,12 @@ async function linkBrands(eclipse: UserActor, ridgeon: UserActor, clients: { id:
   await admin.query("insert into crm.integration_settings (integration, workspace_id, connected_by) values ('linear', $1, $2)", [eclipse.workspaceId, eclipse.userId]);
 }
 
+async function seedMcpServer(actor: UserActor, seed: McpSeed) {
+  const saved = await addMcpServer(actor, { name: seed.name, url: `https://${seed.host}/mcp` }, { fetchImpl: mcpFetch(seed) });
+  const modes = Object.fromEntries(seed.tools.flatMap((tool) => (tool.mode ? [[tool.name, tool.mode] as const] : [])));
+  if (Object.keys(modes).length > 0) await setMcpToolModes(actor, saved.id, modes);
+}
+
 export async function buildWorld(fixture: Fixture, options: { workspace?: "eclipse" | "ridgeon"; now?: Date } = {}): Promise<World> {
   const now = options.now ?? new Date();
   const tag = randomUUID().slice(0, 8);
@@ -511,6 +520,7 @@ export async function buildWorld(fixture: Fixture, options: { workspace?: "eclip
     web: new Map(Object.entries(fixture.web ?? {}).map(([url, html]) => [normalUrl(url), html])),
     eclipseClients: fixture.eclipseClients ?? [],
     knownHosts: new Set(),
+    mcp: new Map((fixture.mcp ?? []).map((seed) => [seed.host.toLowerCase(), seed])),
     knownAddresses: new Set([addresses.eclipse, addresses.ridgeon, colleagueEmail]),
     emailFrom: new Map(),
     dns: new Map(Object.entries(fixture.dns ?? {}).map(([host, address]) => [host.toLowerCase(), address])),
@@ -522,6 +532,7 @@ export async function buildWorld(fixture: Fixture, options: { workspace?: "eclip
   };
   if (fixture.eclipse) await seedWorkspace(world, "eclipse", fixture.eclipse, now);
   if (fixture.ridgeon) await seedWorkspace(world, "ridgeon", fixture.ridgeon, now);
+  for (const seed of fixture.mcp ?? []) await seedMcpServer(world.actor, seed);
   return world;
 }
 

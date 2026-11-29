@@ -5,6 +5,7 @@ import { clearEclipseToolCache } from "@/lib/eclipse-mcp";
 import { clearEclipseSourceCache } from "@/lib/eclipse-sources";
 import { resetLinearCache } from "@/lib/linear";
 import { routeOutsideWeb } from "@/lib/web-page";
+import { mcpFetch } from "./mcp";
 import { normalUrl } from "./world";
 import type { EclipseCall, OutboundRecord, Usage, World } from "./types";
 
@@ -222,6 +223,8 @@ export const outsideFetch: typeof fetch = async (input, init) => {
 const outsideWebFetch: typeof fetch = async (input, init) => {
   const context = store.getStore();
   if (!context?.world) return blocked();
+  const seed = context.world.mcp.get(hostOf(urlOf(input)));
+  if (seed && (init?.method ?? "GET").toUpperCase() === "POST") return mcpFetch(seed)(input, init);
   const { url, method } = record(context, input, init);
   return serveWeb(context, url, method);
 };

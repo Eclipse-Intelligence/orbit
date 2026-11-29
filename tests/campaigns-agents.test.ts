@@ -818,7 +818,7 @@ describe("campaigns for the assistant, MCP and the API", () => {
   });
 
   describe("no request sends more than 128 tools", () => {
-    const switches = [true, false].flatMap((multiWorkspace) => [true, false].flatMap((eclipse) => [true, false].map((linear) => ({ multiWorkspace, eclipse, linear }))));
+    const switches = [true, false].flatMap((multiWorkspace) => [true, false].flatMap((eclipse) => [true, false].flatMap((linear) => [true, false].map((mcp) => ({ multiWorkspace, eclipse, linear, mcp })))));
 
     it("keeps every gateway and ChatGPT request within the limit, whatever a chat loads and in whatever order", () => {
       for (const options of switches) {
@@ -843,7 +843,7 @@ describe("campaigns for the assistant, MCP and the API", () => {
         for (const name of ["team_chat", "remember", "check_web", "social_lookup", "campaigns", "campaign_action"]) assert.ok(names.includes(name), name);
         assert.equal(names.includes("move_records_to_workspace"), options.multiWorkspace);
       }
-      const full = companionTools({ multiWorkspace: true, eclipse: true, linear: true }).map((tool) => tool.name);
+      const full = companionTools({ multiWorkspace: true, eclipse: true, linear: true, mcp: true }).map((tool) => tool.name);
       assert.equal(full.length, ASSISTANT_TOOLS.length);
       assert.match(ALL_TOOLS_LOADED, /every tool is already loaded/);
     });
@@ -877,26 +877,27 @@ describe("campaigns for the assistant, MCP and the API", () => {
     });
 
     it("drops the least recently used area in a gateway chat, and the last unused one, never web, settings or an area in use", async () => {
+      const AREAS = TOOL_DOMAIN_NAMES.filter((domain) => domain !== "mcp");
       const full = { multiWorkspace: true, eclipse: true, linear: true };
-      assert.deepEqual(TOOL_DOMAIN_NAMES.slice(-3), ["web", "settings", "workspace"]);
-      const untouched = fittingDomains(TOOL_DOMAIN_NAMES, full, []);
-      assert.deepEqual(TOOL_DOMAIN_NAMES.filter((domain) => !untouched.includes(domain)), ["reader_recall"]);
-      const oneWorkspace = fittingDomains(TOOL_DOMAIN_NAMES, { ...full, multiWorkspace: false }, []);
-      assert.deepEqual(TOOL_DOMAIN_NAMES.filter((domain) => domain !== "workspace" && !oneWorkspace.includes(domain)), ["reader_recall"]);
-      const usedSettings = fittingDomains(TOOL_DOMAIN_NAMES, full, ["settings"]);
+      assert.deepEqual(AREAS.slice(-3), ["web", "settings", "workspace"]);
+      const untouched = fittingDomains(AREAS, full, []);
+      assert.deepEqual(AREAS.filter((domain) => !untouched.includes(domain)), ["reader_recall"]);
+      const oneWorkspace = fittingDomains(AREAS, { ...full, multiWorkspace: false }, []);
+      assert.deepEqual(AREAS.filter((domain) => domain !== "workspace" && !oneWorkspace.includes(domain)), ["reader_recall"]);
+      const usedSettings = fittingDomains(AREAS, full, ["settings"]);
       assert.ok(usedSettings.includes("settings") && usedSettings.includes("web"));
-      assert.deepEqual(TOOL_DOMAIN_NAMES.filter((domain) => !usedSettings.includes(domain)), ["reader_recall"]);
+      assert.deepEqual(AREAS.filter((domain) => !usedSettings.includes(domain)), ["reader_recall"]);
 
-      const webFirst = ["web", ...TOOL_DOMAIN_NAMES.filter((domain) => domain !== "web")] as typeof TOOL_DOMAIN_NAMES;
+      const webFirst = ["web", ...AREAS.filter((domain) => domain !== "web")] as typeof AREAS;
       const allUsed = fittingDomains(webFirst, full, webFirst);
       assert.deepEqual(webFirst.filter((domain) => !allUsed.includes(domain)), ["records"]);
       assert.ok(allUsed.includes("web") && allUsed.includes("settings"));
-      const settingsOldest = ["settings", "web", ...TOOL_DOMAIN_NAMES.filter((domain) => domain !== "web" && domain !== "settings")] as typeof TOOL_DOMAIN_NAMES;
+      const settingsOldest = ["settings", "web", ...AREAS.filter((domain) => domain !== "web" && domain !== "settings")] as typeof AREAS;
       const kept = fittingDomains(settingsOldest, full, settingsOldest);
       assert.ok(kept.includes("settings") && kept.includes("web"));
       assert.deepEqual(settingsOldest.filter((domain) => !kept.includes(domain)), ["records"]);
 
-      const beforeCampaigns = TOOL_DOMAIN_NAMES.filter((domain) => domain !== "campaigns" && domain !== "reminders");
+      const beforeCampaigns = AREAS.filter((domain) => domain !== "campaigns" && domain !== "reminders");
       const loaded = (await runTool(owner, "find_tools", { domains: ["campaigns"] }, { ...full, loaded: beforeCampaigns })) as {
         loaded: { domain: string }[];
         unloaded: string[];
