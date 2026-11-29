@@ -443,7 +443,7 @@ function pickMcpServer(servers: McpServer[], wanted: unknown) {
   throw new CrmError("not_found", asked ? `You have no server called ${asked}. Your servers: ${names}.` : `Say which server to use. Your servers: ${names}.`, 404, { field: "server" });
 }
 
-function mcpFailure(error: unknown, server: string, tool: string) {
+function mcpFailure(error: unknown, server: string, tool: string, fence: string) {
   if (!(error instanceof ShownError)) throw error;
   if (/refused the token|token was refused/i.test(error.message)) {
     return { error: `${server} isn't connecting (the token was refused). Check it in Settings › Connections, then ask again.`, field: null };
@@ -451,7 +451,12 @@ function mcpFailure(error: unknown, server: string, tool: string) {
   if (error instanceof CrmError && error.code === "forbidden" && /turned off/.test(error.message)) {
     return { error: `The ${server} tool ${tool} is off. You can turn it on in Settings › Connections.`, field: null };
   }
-  return { error: error.message, field: error instanceof CrmError ? (error.details?.field ?? null) : null };
+  if (error instanceof CrmError) return { error: error.message, field: error.details?.field ?? null };
+  return {
+    error: `${server} couldn't ${tool ? `run ${tool}` : "answer"}. Check it in Settings › Connections, then ask again.`,
+    detail: fenceText(error.message, fence),
+    field: null,
+  };
 }
 
 async function runMcpTool(actor: UserActor, args: Args, context: ToolContext, mode: "read" | "action") {
@@ -463,8 +468,14 @@ async function runMcpTool(actor: UserActor, args: Args, context: ToolContext, mo
     const outcome = await callMcpTool(actor, server, tool, input, mode);
     return { server: outcome.server, tool: outcome.tool, ...(outcome.isError ? { failed: true } : {}), result: fenceText(outcome.result, context.fence ?? untrustedToken()) };
   } catch (error) {
-    return mcpFailure(error, server.name, tool);
+    return mcpFailure(error, server.name, tool, context.fence ?? untrustedToken());
   }
+}
+
+const MCP_SHOWN_MAX = 4000;
+
+function mcpShown(text: string) {
+  return text.length > MCP_SHOWN_MAX ? `${text.slice(0, MCP_SHOWN_MAX)} (${text.length - MCP_SHOWN_MAX} more characters)` : text;
 }
 
 function mcpWords(text: string) {
@@ -3909,7 +3920,7 @@ const TOOL_LIST: AssistantTool[] = [
       },
       required: ["query"],
     },
-    run: async (actor, args, context) => listMcpFor(actor, args, context).catch((error) => mcpFailure(error, str(args.server) || "That server", "")),
+    run: async (actor, args, context) => listMcpFor(actor, args, context).catch((error) => mcpFailure(error, str(args.server) || "That server", "", context.fence ?? untrustedToken())),
   },
   {
     name: "mcp_read",
@@ -3925,7 +3936,7 @@ const TOOL_LIST: AssistantTool[] = [
       },
       required: ["server", "tool", "argumentsJson"],
     },
-    run: async (actor, args, context) => runMcpTool(actor, args, context, "read").catch((error) => mcpFailure(error, str(args.server), str(args.tool))),
+    run: async (actor, args, context) => runMcpTool(actor, args, context, "read").catch((error) => mcpFailure(error, str(args.server), str(args.tool), context.fence ?? untrustedToken())),
   },
   {
     name: "mcp_action",
@@ -3947,12 +3958,10 @@ const TOOL_LIST: AssistantTool[] = [
       title: `${str(args.server)} · ${str(args.tool)}`,
       lines: [
         str(args.summary),
-        ...Object.entries(eclipseArguments(args))
-          .slice(0, 12)
-          .map(([key, value]) => `${key}: ${typeof value === "string" ? value.slice(0, 200) : JSON.stringify(value).slice(0, 200)}`),
+        ...Object.entries(eclipseArguments(args)).map(([key, value]) => `${key}: ${mcpShown(typeof value === "string" ? value : JSON.stringify(value))}`),
       ].filter(Boolean),
     }),
-    run: async (actor, args, context) => runMcpTool(actor, args, context, "action").catch((error) => mcpFailure(error, str(args.server), str(args.tool))),
+    run: async (actor, args, context) => runMcpTool(actor, args, context, "action").catch((error) => mcpFailure(error, str(args.server), str(args.tool), context.fence ?? untrustedToken())),
   },
   {
     name: "guide",
@@ -7015,7 +7024,7 @@ const EXTERNAL_TOOLS = new Set([
   "campaign_action",
 ]);
 
-const MCP_FENCED = new Set(["title", "description", "input", "problem", "result"]);
+const MCP_FENCED = new Set(["title", "description", "input", "problem", "result", "detail"]);
 
 const OWN_FIELDS: Record<string, ReadonlySet<string>> = {
   mcp_tools: MCP_FENCED,
