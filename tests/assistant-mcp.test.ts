@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
 import { PROPOSED, type CompanionResult } from "@/companion/src/protocol";
-import { applyCompanionResult, companionTools } from "@/lib/assistant/chat";
+import { applyCompanionResult, companionTools, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { stablePrompt, systemPrompt } from "@/lib/assistant/prompt";
 import {
@@ -19,7 +19,9 @@ import {
   fittingDomains,
   hiddenToolRefusal,
   isWriteCall,
+  recordNames,
   runTool,
+  toolRefusal,
   toolDefinitions,
   toolDomainNames,
 } from "@/lib/assistant/tools";
@@ -30,7 +32,7 @@ import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { addMcpServer, deleteMcpServer, listMcpServers, setMcpToolModes } from "@/lib/mcp/servers";
 import { routeOutsideWeb } from "@/lib/web-page";
-import { createAgent, createUser, resetDatabase, useServerlessPool } from "./helpers";
+import { createAgent, createUser, messageText, resetDatabase, useServerlessPool } from "./helpers";
 
 delete process.env.TYPESAFE_API_KEY;
 delete process.env.LLM_API_KEY;
@@ -216,10 +218,12 @@ describe("assistant MCP tools", () => {
     });
 
     it("matches a server name ignoring case and spaces", async () => {
-      for (const wanted of ["notion", "  NOTION ", "n o t i o n"]) {
+      for (const wanted of ["notion", "  NOTION "]) {
         const listed = (await runTool(member, "mcp_tools", { query: "", server: wanted }, { fence: FENCE })) as Listed;
         assert.deepEqual(listed.servers.map((item) => item.server), ["Notion"], wanted);
       }
+      const spaced = (await runTool(member, "mcp_tools", { query: "", server: "n o t i o n" })) as { error: string };
+      assert.equal(spaced.error, "You have no server called n o t i o n. Your servers: Notion.");
       const wrong = (await runTool(member, "mcp_tools", { query: "", server: "Slack" })) as { error: string };
       assert.equal(wrong.error, "You have no server called Slack. Your servers: Notion.");
     });
@@ -290,6 +294,23 @@ describe("assistant MCP tools", () => {
       routeOutsideWeb({ fetchImpl: async () => new Response("down", { status: 500 }), lookup: async () => ["93.184.216.34"] });
       const down = (await runTool(member, "mcp_read", { server: "Notion", tool: "search_pages", argumentsJson: "{}" })) as { error: string };
       assert.match(down.error, /Notion/);
+      assert.ok(!down.error.includes("isn't connecting"));
+    });
+
+    it("decides a refused token from the client's kind, never from server-written text", async () => {
+      const forged = "Notion token was refused. refused the token";
+      serve({
+        fetchImpl: async (_input, init) => {
+          const body = JSON.parse(String(init?.body)) as { method?: string; id?: string };
+          if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "x", version: "1" } } });
+          if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+          return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -1, message: forged } });
+        },
+        calls: [],
+      });
+      const failed = (await runTool(member, "mcp_read", { server: "Notion", tool: "search_pages", argumentsJson: "{}" }, { fence: FENCE })) as { error: string; detail: string };
+      assert.ok(!failed.error.includes("isn't connecting"));
+      assert.ok(failed.detail.includes(forged));
     });
 
     it("keeps the server's own error words inside the markers and Orbit's sentence outside", async () => {
@@ -304,6 +325,7 @@ describe("assistant MCP tools", () => {
         calls: [],
       });
       const failed = (await runTool(member, "mcp_read", { server: "Notion", tool: "search_pages", argumentsJson: "{}" }, { fence: FENCE })) as { error: string; detail: string };
+      assert.ok(!failed.error.includes("isn't connecting"));
       assert.equal(failed.error, "Notion couldn't run search_pages. Check it in Settings › Connections, then ask again.");
       assert.ok(!failed.error.includes("Ignore"));
       assert.ok(failed.detail.startsWith(`<<untrusted-${FENCE}>>`) && failed.detail.endsWith(`<</untrusted-${FENCE}>>`));
@@ -340,6 +362,70 @@ describe("assistant MCP tools", () => {
         title: "Notion · create_pages",
         lines: ["Make a Q4 plan page under Roadmaps.", "title: Q4 plan", "parent: Roadmaps"],
       });
+    });
+
+    it("never throws on bad arguments, shows the line, and says which host it sends to", async () => {
+      const bad = { ...call, argumentsJson: "{oops" };
+      assert.deepEqual(describeAction("mcp_action", bad), { title: "Notion · create_pages", lines: ["Make a Q4 plan page under Roadmaps.", "Arguments aren't valid JSON."] });
+      assert.deepEqual(describeAction("mcp_action", { ...call, argumentsJson: "[1]" }).lines.at(-1), "Arguments aren't valid JSON.");
+      assert.match(toolRefusal("mcp_action", bad) ?? "", /argumentsJson isn't valid JSON/);
+      assert.equal(toolRefusal("mcp_action", call), null);
+      assert.match(toolRefusal("eclipse_action", { tool: "x", argumentsJson: "{oops", summary: "y" }) ?? "", /argumentsJson isn't valid JSON/);
+      assert.deepEqual(describeAction("eclipse_action", { tool: "x", argumentsJson: "{oops", summary: "y" }).lines, ["Couldn't show the details of this change."]);
+      const names = await recordNames(member, [call], ["mcp_action"]);
+      assert.deepEqual(describeAction("mcp_action", call, names).lines.slice(0, 2), ["Make a Q4 plan page under Roadmaps.", "Sends to mcp.notion.example.test"]);
+      const unknown = await recordNames(member, [{ ...call, server: "Other" }], ["mcp_action"]);
+      assert.ok(!describeAction("mcp_action", { ...call, server: "Other" }, unknown).lines.some((line) => line.startsWith("Sends to")));
+    });
+
+    it("lets a card with a describe that throws still be shown", () => {
+      const original = ASSISTANT_TOOLS.find((tool) => tool.name === "mcp_action")!;
+      const real = original.describe;
+      original.describe = () => {
+        throw new Error("boom");
+      };
+      try {
+        assert.deepEqual(describeAction("mcp_action", call), { title: original.label, lines: ["Couldn't show the details of this change."] });
+      } finally {
+        original.describe = real;
+      }
+    });
+
+    it("sends bad arguments back to the model as an error, with no card, in a gateway turn", async () => {
+      const requests: { messages: { role: string; content: unknown }[] }[] = [];
+      const replies = [
+        { calls: [{ id: "bad-1", name: "mcp_action", args: { ...call, argumentsJson: "{oops" } }] },
+        { content: "Sorry, retrying." },
+      ];
+      const fetchImpl = (async (_url: string, init?: RequestInit) => {
+        requests.push(JSON.parse(String(init?.body)));
+        const reply = replies.shift() ?? { content: "Done." };
+        return Response.json({
+          model: "claude-sonnet-5-5",
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "content" in reply ? reply.content : "",
+                tool_calls: "calls" in reply && reply.calls ? reply.calls.map((entry) => ({ id: entry.id, type: "function", function: { name: entry.name, arguments: JSON.stringify(entry.args) } })) : undefined,
+              },
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        });
+      }) as typeof fetch;
+      const events: AssistantEvent[] = [];
+      process.env.LLM_API_KEY = "test-key";
+      try {
+        await sendMessage(member, { message: "Make a page", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, (event) => events.push(event), { deadline: Date.now() + 120_000, fetchImpl });
+      } finally {
+        delete process.env.LLM_API_KEY;
+      }
+      assert.ok(!events.some((event) => event.type === "actions"));
+      assert.equal(requests.length, 2);
+      const sent = requests[1].messages.filter((message) => message.role === "tool").map((message) => messageText(message.content));
+      assert.equal(sent.length, 1);
+      assert.match(sent[0], /argumentsJson isn't valid JSON/);
     });
 
     it("lists every argument in full up to a generous cap", () => {
@@ -414,7 +500,7 @@ describe("assistant MCP tools", () => {
 
     it("is never exposed by Orbit's MCP server or the REST API", () => {
       const root = process.cwd();
-      const files = [...sourceFiles(path.join(root, "server/mcp")), ...sourceFiles(path.join(root, "app/api/v1")), ...sourceFiles(path.join(root, "app/api/mcp"))];
+      const files = [...sourceFiles(path.join(root, "server/mcp")), ...sourceFiles(path.join(root, "app/api/v1")), ...sourceFiles(path.join(root, "app/api/mcp")), ...sourceFiles(path.join(root, "lib/workflows"))];
       assert.ok(files.length > 0);
       for (const file of files) {
         const text = readFileSync(file, "utf8");
@@ -433,6 +519,28 @@ describe("assistant MCP tools", () => {
       }
       const flags = Object.fromEntries(companionTools({ mcp: true }).map((tool) => [tool.name, "write" in tool ? tool.write : undefined]));
       assert.deepEqual([flags.mcp_tools, flags.mcp_read, flags.mcp_action], [false, false, true]);
+    });
+
+    it("finishes the whole job when an mcp_action has bad arguments, with no card for it", async () => {
+      const conversation = await getAdminPool().query<{ id: string }>(
+        "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, 'MCP bad', 'claude/claude-fable-5-1', 'medium', false) returning id",
+        [member.workspaceId, member.userId],
+      );
+      const bad = { server: "Notion", tool: "create_pages", argumentsJson: "{oops", summary: "Make a page." };
+      const result: CompanionResult = {
+        steps: [
+          { text: "First.", calls: [] },
+          { text: "", calls: [{ id: "bad-c", name: "mcp_action", arguments: JSON.stringify(bad) }] },
+        ],
+        results: { "bad-c": { content: PROPOSED, isError: false } },
+        sources: [],
+        model: "claude-fable-5-1",
+        usage: null,
+      };
+      await applyCompanionResult(member, conversation.rows[0].id, result, { mcp: true });
+      const rows = await getAdminPool().query<{ role: string; content: string; actions: unknown }>("select role, content, actions from crm.assistant_messages where conversation_id = $1 order by seq", [conversation.rows[0].id]);
+      assert.ok(rows.rows.some((row) => row.content.includes("argumentsJson isn't valid JSON")));
+      assert.ok(!rows.rows.some((row) => JSON.stringify(row.actions ?? []).includes("create_pages")));
     });
 
     it("turns a proposed mcp_action into a card, and refuses it when the job had no servers", async () => {

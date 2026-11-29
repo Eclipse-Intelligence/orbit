@@ -31,6 +31,7 @@ import {
   toolLabel,
   WORKSPACE_READ_TOOLS,
   hiddenToolRefusal,
+  toolRefusal,
   type ToolOptions,
   type ToolSwitches,
 } from "@/lib/assistant/tools";
@@ -750,6 +751,11 @@ async function refusedWrites(actor: UserActor, writes: ToolCall[], switches?: To
     const repeatRefusal = timing ? await taskRepeatRefusalFor(actor, timing.name, timing.args) : null;
     if (repeatRefusal) {
       refused.set(call.id, repeatRefusal);
+      continue;
+    }
+    const unusable = toolRefusal(call.function.name, parseArgs(call.function.arguments));
+    if (unusable) {
+      refused.set(call.id, { error: unusable, field: null });
       continue;
     }
     const reason = await crossWorkspaceRefusal(actor, call.function.name, parseArgs(call.function.arguments)).catch(() => null);
