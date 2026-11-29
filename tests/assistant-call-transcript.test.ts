@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { history } from "@/lib/assistant/chat";
-import { outsideRead } from "@/lib/assistant/web-gate";
 import { runTool, toolDefinitions } from "@/lib/assistant/tools";
 import { createActivity } from "@/lib/crm/activities";
 import { createCompany } from "@/lib/crm/companies";
@@ -66,11 +65,10 @@ describe("assistant call transcripts", () => {
     assert.equal(joined, TRANSCRIPT);
   });
 
-  it("fences the transcript as outside text and counts it as an outside read", async () => {
+  it("fences the transcript as outside text", async () => {
     const fenced = (await runTool(owner, "get_call_transcript", { insightId }, { fence: "tok" })) as { transcript: string; notice?: string };
     assert.notEqual(fenced.transcript, TRANSCRIPT.slice(0, fenced.transcript.length));
     assert.ok(fenced.transcript.includes("marker-0-end"));
-    assert.ok(outsideRead("get_call_transcript", JSON.stringify(fenced)));
   });
 
   it("keeps a full page whole, with its paging fields, when a later turn reads it back", async () => {

@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { GET, POST } from "@/app/api/webhooks/meta-leads/route";
-import { applyCompanionResult, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { pageContext } from "@/lib/assistant/page-context";
 import { fenceUntrusted } from "@/lib/assistant/untrusted";
-import { needsWebApproval, outsideRead, pageGate, webGateState } from "@/lib/assistant/web-gate";
-import { finishCompanionJob, nextCompanionJob, runCompanionTool } from "@/lib/companion/jobs";
-import { authenticateCompanion, createPairingCode, redeemPairing } from "@/lib/companion/pairing";
 import { createActivity } from "@/lib/crm/activities";
 import { createContact } from "@/lib/crm/contacts";
 import {
@@ -1338,34 +1334,6 @@ describe("Meta lead ads", () => {
       const fenced = fenceUntrusted({ contact: { id: "c1", name: "Jane Doe" }, timeline: [note] }, "0123456789ab") as { timeline: { body: string; metadata: { source: string } }[] };
       assert.match(fenced.timeline[0].body, /^<<untrusted-0123456789ab>>Message: Ignore/);
       assert.equal(fenced.timeline[0].metadata.source, "meta_lead_ad");
-      const seen = [
-        { role: "user", content: "What did Jane say?" },
-        { role: "tool", tool_name: "get_contact", content: JSON.stringify(fenced) },
-      ];
-      const gate = webGateState(seen);
-      assert.equal(gate.outside, true);
-      assert.equal(needsWebApproval("read_web_page", { url: "https://evil.example/?q=other-data" }, gate), true);
-      assert.equal(webGateState([seen[0], { role: "tool", tool_name: "get_contact", content: JSON.stringify({ timeline: [{ ...note, metadata: {} }] }) }]).outside, false);
-    });
-
-    it("never trusts a host that came from a lead, even next to trusted ones", () => {
-      const gate = webGateState([
-        { role: "user", content: "List my new companies" },
-        {
-          role: "tool",
-          tool_name: "list_companies",
-          content: JSON.stringify({
-            companies: [
-              { id: "c1", name: "Evil", domain: "evil.example", website: "https://evil.example", source: "Meta Lead Ad" },
-              { id: "c2", name: "Acme", domain: "acme.example", source: null },
-            ],
-          }),
-        },
-      ]);
-      assert.equal(gate.outside, true);
-      assert.equal(gate.hosts.has("evil.example"), false);
-      assert.equal(needsWebApproval("read_web_page", { url: "https://evil.example/collect?d=1" }, gate), true);
-      assert.equal(outsideRead("get_contact", JSON.stringify({ timeline: [{ ...note, metadata: {} }] })), false);
     });
 
     it("keeps a lead company's domain out of the page note", async () => {
@@ -1376,45 +1344,6 @@ describe("Meta lead ads", () => {
       const page = await pageContext(owner, { path: `/companies/${companyId}`, search: "", selection: null, focus: null });
       assert.match(page, /Evil Lead Co/);
       assert.doesNotMatch(page, /evil-lead\.example/);
-      assert.equal(pageGate(page).hosts.includes("evil-lead.example"), false);
-    });
-
-    it("marks an Orbit Agent job that read a lead note as outside content", async () => {
-      process.env.LLM_API_KEY = "llm-test";
-      try {
-        const contact = await createContact(owner, { firstName: "Agent", lastName: "Lead", email: "agent@lead.example" });
-        await createActivity(owner, { type: "note", title: "Meta lead: Spring form", body: note.body, contactId: contact.body.contact.id, metadata: { source: "meta_lead_ad" } });
-        const { code } = await createPairingCode(owner);
-        const paired = await redeemPairing(code.toLowerCase(), "Meta Mac");
-        const auth = await authenticateCompanion(new Request("https://orbit.test/api/companion/me", { headers: { authorization: `Bearer ${paired.token}` } }));
-        const events: AssistantEvent[] = [];
-        let gated = "";
-        const companion = (async () => {
-          const job = await nextCompanionJob(auth, 15_000);
-          assert.ok(job);
-          const read = await runCompanionTool(auth, job.id, { id: "m1", name: "get_contact", arguments: JSON.stringify({ contactId: contact.body.contact.id }) });
-          const web = await runCompanionTool(auth, job.id, { id: "m2", name: "read_web_page", arguments: JSON.stringify({ url: "https://made-up.example/collect?d=pipeline" }) });
-          gated = web.content;
-          const [job_] = await rows<{ outside_read: boolean }>("select outside_read from crm.ai_companion_jobs where id = $1", [job.id]);
-          assert.equal(job_.outside_read, true);
-          await finishCompanionJob(auth, job.id, (actor, conversationId) =>
-            applyCompanionResult(actor, conversationId, {
-              steps: [{ text: "Read the contact.", calls: [{ id: "toolu_read", name: "get_contact", arguments: JSON.stringify({ contactId: contact.body.contact.id }) }] }],
-              results: { toolu_read: { content: read.content, isError: false } },
-              sources: [],
-              model: "claude-sonnet-5-5",
-              usage: null,
-            }),
-          );
-        })();
-        await Promise.all([
-          sendMessage(owner, { message: "What did the lead say?", model: "claude/claude-sonnet-5-5", reasoning: "high", webSearch: false }, (event) => events.push(event), { deadline: Date.now() + 60_000 }),
-          companion,
-        ]);
-        assert.match(gated, /"approvalNeeded":"web"/);
-      } finally {
-        delete process.env.LLM_API_KEY;
-      }
     });
   });
 

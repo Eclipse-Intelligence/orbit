@@ -35,7 +35,7 @@ import {
   type ToolSwitches,
 } from "@/lib/assistant/tools";
 import { eclipseAvailable } from "@/lib/assistant/eclipse-scope";
-import { isWebApproval, needsWebApproval, ownText, webCard, webGateState, WEB_TOOLS } from "@/lib/assistant/web-gate";
+import { ownText } from "@/lib/assistant/web-gate";
 import { linearHere } from "@/lib/crm/linear-connection";
 import { brandOrEmpty } from "@/lib/crm/brand";
 import { approvalFor, docRefusalForCard, editsWithoutApproval, type DocApproval } from "@/lib/assistant/docs";
@@ -814,15 +814,10 @@ export function crossBrandLine(name: string, workspaces: string[]) {
   return `This chat read ${workspaces.join(" and ")} data. Check nothing from it is in this ${noun}.`;
 }
 
-function cardFor(call: ToolCall, names: Map<string, string>, web: boolean, crossBrand: string[]) {
-  const args = parseArgs(call.function.arguments);
-  const described = web ? webCard(findTool(call.function.name)?.name ?? call.function.name, args) : describeAction(call.function.name, args, names);
-  const warning = web ? null : crossBrandLine(call.function.name, crossBrand);
+function cardFor(call: ToolCall, names: Map<string, string>, crossBrand: string[]) {
+  const described = describeAction(call.function.name, parseArgs(call.function.arguments), names);
+  const warning = crossBrandLine(call.function.name, crossBrand);
   return warning ? { ...described, lines: [...described.lines, warning] } : described;
-}
-
-function webStateOf(rows: MessageRow[]) {
-  return webGateState(rows);
 }
 
 function toToolCall(call: { id: string; name: string; arguments: string }): ToolCall {
@@ -833,21 +828,17 @@ export async function applyCompanionResult(actor: UserActor, conversationId: str
   await withActor(actor, (db) => readConversation(db, actor, conversationId));
   const entries: { content: string; reads: ToolCall[]; step: number }[] = [];
   const writes: ToolCall[] = [];
-  const gated = new Set<string>();
   for (const [index, step] of result.steps.entries()) {
     const reads: ToolCall[] = [];
     for (const call of step.calls) {
       const tool = findTool(call.name);
       if (!tool) continue;
-      const write = isWriteCall(call.name, parseArgs(call.arguments));
-      const web = !write && WEB_TOOLS.has(tool.name) && isWebApproval(result.results[call.id]?.content);
-      if (web) gated.add(call.id);
-      (write || web ? writes : reads).push(toToolCall(call));
+      (isWriteCall(call.name, parseArgs(call.arguments)) ? writes : reads).push(toToolCall(call));
     }
     if (step.text.trim() || reads.length > 0) entries.push({ content: withoutMarkers(step.text).trim(), reads, step: index });
   }
-  const refused = await refusedWrites(actor, writes.filter((call) => !gated.has(call.id)), switches);
-  const unrun = writes.filter((call) => !refused.has(call.id) && !gated.has(call.id) && result.results[call.id]?.content !== PROPOSED);
+  const refused = await refusedWrites(actor, writes, switches);
+  const unrun = writes.filter((call) => !refused.has(call.id) && result.results[call.id]?.content !== PROPOSED);
   const proposed = writes.filter((call) => !refused.has(call.id) && !unrun.includes(call));
   if (refused.size > 0) {
     const reasons = [...new Set([...refused.values()].map((entry) => entry.error))].join("\n\n");
@@ -917,7 +908,7 @@ export async function applyCompanionResult(actor: UserActor, conversationId: str
     const actions: AssistantAction[] = proposed.map((call) => ({
       id: call.id,
       name: call.function.name,
-      ...cardFor(call, names, gated.has(call.id), crossBrand),
+      ...cardFor(call, names, crossBrand),
       ...docLinkOf(call.function.name, parseArgs(call.function.arguments)),
       ...(actionAlternative(call.function.name) ? { alternative: actionAlternative(call.function.name) } : {}),
       status: "pending",
@@ -1287,16 +1278,7 @@ async function runRounds(actor: UserActor, conversation: ConversationRow, emit: 
       continue;
     }
     const runnable = result.toolCalls.filter((call) => !blocked.includes(call));
-    const webState = webStateOf([...rows, saved]);
-    const gated = new Set(
-      runnable
-        .filter((call) => {
-          const tool = findTool(call.function.name);
-          return tool && !isWriteCall(call.function.name, parseArgs(call.function.arguments)) && needsWebApproval(tool.name, parseArgs(call.function.arguments), webState);
-        })
-        .map((call) => call.id),
-    );
-    const reads = runnable.filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)) && !gated.has(call.id));
+    const reads = runnable.filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)));
     let writes = runnable.filter((call) => isWriteCall(call.function.name, parseArgs(call.function.arguments)));
     await Promise.all(
       reads.map(async (call) => {
@@ -1323,7 +1305,7 @@ async function runRounds(actor: UserActor, conversation: ConversationRow, emit: 
         toolName: call.function.name,
       });
     }
-    writes = [...writes.filter((call) => !refused.has(call.id)), ...runnable.filter((call) => gated.has(call.id))];
+    writes = writes.filter((call) => !refused.has(call.id));
     if (writes.length > 0) {
       const unattended = new Set<string>();
       for (const call of writes) {
@@ -1336,7 +1318,7 @@ async function runRounds(actor: UserActor, conversation: ConversationRow, emit: 
       ).catch(() => new Map<string, string>());
       const crossBrand = await crossBrandWorkspaces(actor, [...rows, saved]).catch(() => []);
       let actions: AssistantAction[] = writes.map((call) => {
-        const described = cardFor(call, names, gated.has(call.id), crossBrand);
+        const described = cardFor(call, names, crossBrand);
         const automatic = unattended.has(call.id);
         return {
           id: call.id,
