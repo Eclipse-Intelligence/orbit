@@ -204,7 +204,7 @@ export async function updateMcpServer(actor: UserActor, id: string, changes: Mcp
            status = case when $8::boolean then 'connected' else status end,
            last_error = case when $8::boolean then null else last_error end,
            checked_at = case when $8::boolean then now() else checked_at end
-         where id = $1 and user_id = $2 and url = $12 and token_cipher is not distinct from $13::text
+         where id = $1 and user_id = $2 and url = $12 and token_cipher is not distinct from $13::text and name = $14
          returning ${COLUMNS}`,
         [
           id,
@@ -220,6 +220,7 @@ export async function updateMcpServer(actor: UserActor, id: string, changes: Mcp
           !sameHost,
           row.url,
           row.token_cipher,
+          row.name,
         ],
       ),
     );

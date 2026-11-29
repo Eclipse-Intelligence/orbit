@@ -8,6 +8,7 @@ export const MCP_PROTOCOL_VERSION = "2025-06-18";
 export const MCP_RESULT_MAX = 200_000;
 export const MCP_TOOLS_MAX = 500;
 const PAGES_MAX = 20;
+const SCHEMA_DEPTH_MAX = 64;
 const REDIRECTS_MAX = 4;
 const RESPONSE_BYTES_MAX = 8_000_000;
 const CONNECT_TIMEOUT_MS = 25_000;
@@ -235,10 +236,13 @@ async function open(endpoint: McpEndpoint, stage: Stage) {
   return session;
 }
 
-function clean(value: unknown): unknown {
+function clean(value: unknown, depth = 0): unknown {
+  if (depth > SCHEMA_DEPTH_MAX) throw new McpClientError("Couldn't read this server's tools.");
   if (typeof value === "string") return value.replace(/\u0000/g, "");
-  if (Array.isArray(value)) return value.map(clean);
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [clean(key) as string, clean(item)]));
+  if (Array.isArray(value)) return value.map((item) => clean(item, depth + 1));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [clean(key, depth + 1) as string, clean(item, depth + 1)]));
+  }
   return value;
 }
 

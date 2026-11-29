@@ -575,6 +575,39 @@ describe("MCP servers store", () => {
     await deleteMcpServer(owner, racer.id);
   });
 
+  it("keeps a rename made while an address or token edit waited for the server", async () => {
+    const saved = await addMcpServer(owner, { name: "Before", url: "https://rename.example.test/mcp" }, { fetchImpl: fakeServer().fetchImpl });
+    const slow: typeof fetch = async (input, init) => {
+      const renamed = await updateMcpServer(owner, saved.id, { name: "After" });
+      assert.equal(renamed.name, "After");
+      return fakeServer().fetchImpl(input, init);
+    };
+    await assert.rejects(updateMcpServer(owner, saved.id, { url: "https://rename.example.test/v2/mcp" }, { fetchImpl: slow }), { code: "conflict", status: 409, message: "Couldn't save. Try again." });
+    const current = await getMcpServer(owner, saved.id);
+    assert.equal(current.name, "After");
+    assert.equal(current.url, "https://rename.example.test/mcp");
+    await deleteMcpServer(owner, saved.id);
+  });
+
+  it("records a check as failed when a tool schema is nested too deeply", async () => {
+    let schema: Record<string, unknown> = { type: "string" };
+    for (let level = 0; level < 500; level += 1) schema = { items: schema };
+    const deep: typeof fetch = async (input, init) => {
+      const body = init?.body ? (JSON.parse(String(init.body)) as { method?: string; id?: string }) : null;
+      if (body?.method !== "tools/list") return fakeServer().fetchImpl(input, init);
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "deep", inputSchema: schema }] } }), {
+        headers: { "content-type": "application/json", "mcp-session-id": "session-1" },
+      });
+    };
+    await assert.rejects(listMcpTools({ url: URL_A, fetchImpl: deep }), { message: "Couldn't read this server's tools." });
+    const saved = await addMcpServer(owner, { name: "Deep", url: "https://deep.example.test/mcp" }, { fetchImpl: fakeServer().fetchImpl });
+    const checked = await checkMcpServer(owner, saved.id, { fetchImpl: deep });
+    assert.equal(checked.status, "error");
+    assert.equal(checked.lastError, "Couldn't read this server's tools.");
+    assert.equal(checked.tools.length, 4);
+    await deleteMcpServer(owner, saved.id);
+  });
+
   it("keeps Off tools a check didn't list, and drops only Runs for tools that went", async () => {
     const saved = await addMcpServer(owner, { name: "Modes", url: "https://modes.example.test/mcp" }, { fetchImpl: fakeServer().fetchImpl });
     await setMcpToolModes(owner, saved.id, { search_pages: "run", delete_page: "off", create_pages: "off" });
