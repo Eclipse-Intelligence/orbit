@@ -10,7 +10,8 @@ export const MCP_TOOLS_MAX = 500;
 const PAGES_MAX = 20;
 const REDIRECTS_MAX = 4;
 const RESPONSE_BYTES_MAX = 8_000_000;
-const CONNECT_TIMEOUT_MS = 20_000;
+const CONNECT_TIMEOUT_MS = 25_000;
+const TOOL_NAME = /^[A-Za-z0-9_.\-/]{1,128}$/;
 const CALL_TIMEOUT_MS = 60_000;
 
 export const TOKEN_REFUSED = "Couldn't connect. The token was refused.";
@@ -134,13 +135,13 @@ function parseMessages(text: string, contentType: string): RpcMessage[] {
   return messages;
 }
 
-type Session = { id: string | null; idOrigin: string | null; protocol: string; url: URL | null };
+type Session = { id: string | null; idOrigin: string | null; protocol: string; url: URL | null; signal: AbortSignal };
 
 async function post(endpoint: McpEndpoint, session: Session, body: unknown, stage: Stage) {
   const fetchImpl = endpoint.fetchImpl ?? publicFetch;
   const origin = validateMcpUrl(endpoint.url).origin;
   let target = session.url ?? validateMcpUrl(endpoint.url);
-  const signal = AbortSignal.timeout(endpoint.timeoutMs ?? (stage === "connect" ? CONNECT_TIMEOUT_MS : CALL_TIMEOUT_MS));
+  const signal = session.signal;
   for (let hop = 0; hop <= REDIRECTS_MAX; hop += 1) {
     const headers: Record<string, string> = {
       "content-type": "application/json",
@@ -211,8 +212,12 @@ async function request(endpoint: McpEndpoint, session: Session, method: string, 
   return answer(endpoint, response, id, stage);
 }
 
+function deadline(endpoint: McpEndpoint, stage: Stage) {
+  return AbortSignal.timeout(endpoint.timeoutMs ?? (stage === "connect" ? CONNECT_TIMEOUT_MS : CALL_TIMEOUT_MS));
+}
+
 async function open(endpoint: McpEndpoint, stage: Stage) {
-  const session: Session = { id: null, idOrigin: null, protocol: MCP_PROTOCOL_VERSION, url: null };
+  const session: Session = { id: null, idOrigin: null, protocol: MCP_PROTOCOL_VERSION, url: null, signal: deadline(endpoint, stage) };
   const init = (await request(
     endpoint,
     session,
@@ -230,18 +235,29 @@ async function open(endpoint: McpEndpoint, stage: Stage) {
   return session;
 }
 
+function clean(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(/\u0000/g, "");
+  if (Array.isArray(value)) return value.map(clean);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [clean(key) as string, clean(item)]));
+  return value;
+}
+
+function text(value: unknown) {
+  return typeof value === "string" ? (clean(value) as string).trim() || null : null;
+}
+
 function toolFrom(value: unknown): McpTool | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
-  if (typeof item.name !== "string" || !item.name.trim()) return null;
+  if (typeof item.name !== "string" || !TOOL_NAME.test(item.name)) return null;
   const annotations = item.annotations && typeof item.annotations === "object" ? (item.annotations as Record<string, unknown>) : {};
-  const schema = item.inputSchema && typeof item.inputSchema === "object" && !Array.isArray(item.inputSchema) ? (item.inputSchema as Record<string, unknown>) : { type: "object" };
-  const named = typeof item.title === "string" && item.title.trim() ? item.title.trim() : null;
-  const annotated = typeof annotations.title === "string" && annotations.title.trim() ? annotations.title.trim() : null;
+  const schema = item.inputSchema && typeof item.inputSchema === "object" && !Array.isArray(item.inputSchema) ? (clean(item.inputSchema) as Record<string, unknown>) : { type: "object" };
+  const named = text(item.title);
+  const annotated = text(annotations.title);
   return {
     name: item.name,
     title: named ?? annotated,
-    description: typeof item.description === "string" ? item.description : "",
+    description: typeof item.description === "string" ? (clean(item.description) as string) : "",
     inputSchema: schema,
     readOnly: annotations.readOnlyHint === true,
   };

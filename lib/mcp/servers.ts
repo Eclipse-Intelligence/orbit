@@ -47,13 +47,21 @@ type Row = {
 
 const COLUMNS = "id, name, url, token_cipher, token_hint, status, last_error, checked_at, tools, tool_modes, created_at, updated_at";
 const NOT_FOUND = "That server isn't in your list.";
+const SAVE_CONFLICT = "Couldn't save. Try again.";
 const TOKEN_UNREADABLE = "Couldn't read the saved token. Enter it again in Settings › Connections.";
 
-function toServer(row: Row): McpServer {
-  const modes: Record<string, "run" | "off"> = {};
-  for (const [tool, mode] of Object.entries(row.tool_modes ?? {})) {
-    if (mode === "run" || mode === "off") modes[tool] = mode;
+function modesOf(value: unknown) {
+  const modes: Record<string, "run" | "off"> = Object.create(null);
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [tool, mode] of Object.entries(value)) {
+      if (mode === "run" || mode === "off") modes[tool] = mode;
+    }
   }
+  return modes;
+}
+
+function toServer(row: Row): McpServer {
+  const modes = modesOf(row.tool_modes);
   return {
     id: row.id,
     name: row.name,
@@ -71,7 +79,7 @@ function toServer(row: Row): McpServer {
 }
 
 export function toolMode(server: Pick<McpServer, "toolModes">, tool: string): McpToolMode {
-  return server.toolModes[tool] ?? "ask";
+  return Object.hasOwn(server.toolModes, tool) ? server.toolModes[tool] : "ask";
 }
 
 function cleanName(value: unknown) {
@@ -192,11 +200,11 @@ export async function updateMcpServer(actor: UserActor, id: string, changes: Mcp
            token_cipher = case when $5::boolean then $6::text else token_cipher end,
            token_hint = case when $5::boolean then $7::text else token_hint end,
            tools = case when $8::boolean then $9::jsonb else tools end,
-           tool_modes = case when $11::boolean then '{}'::jsonb when $8::boolean then coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where key = any($10::text[])), '{}'::jsonb) else tool_modes end,
+           tool_modes = case when $11::boolean then '{}'::jsonb when $8::boolean then coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where value = '"off"'::jsonb or key = any($10::text[])), '{}'::jsonb) else tool_modes end,
            status = case when $8::boolean then 'connected' else status end,
            last_error = case when $8::boolean then null else last_error end,
            checked_at = case when $8::boolean then now() else checked_at end
-         where id = $1 and user_id = $2
+         where id = $1 and user_id = $2 and url = $12 and token_cipher is not distinct from $13::text
          returning ${COLUMNS}`,
         [
           id,
@@ -210,10 +218,15 @@ export async function updateMcpServer(actor: UserActor, id: string, changes: Mcp
           JSON.stringify(tools ?? []),
           (tools ?? []).map((tool) => tool.name),
           !sameHost,
+          row.url,
+          row.token_cipher,
         ],
       ),
     );
-    if (!saved.rows[0]) throw new CrmError("not_found", NOT_FOUND, 404);
+    if (!saved.rows[0]) {
+      await readRow(actor, id);
+      throw new CrmError("conflict", SAVE_CONFLICT, 409);
+    }
     return toServer(saved.rows[0]);
   } catch (error) {
     throw duplicate(error, name) ?? error;
@@ -226,7 +239,7 @@ export async function checkMcpServer(actor: UserActor, id: string, options: Opti
   try {
     token = savedToken(row);
   } catch (error) {
-    if (error instanceof CrmError) return recordFailure(actor, id, error.message);
+    if (error instanceof CrmError) return recordFailure(actor, row, error.message);
     throw error;
   }
   try {
@@ -234,45 +247,44 @@ export async function checkMcpServer(actor: UserActor, id: string, options: Opti
     const saved = await withActor(actor, (db) =>
       db.query<Row>(
         `update crm.mcp_servers
-         set tools = $3::jsonb, tool_modes = coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where key = any($4::text[])), '{}'::jsonb), status = 'connected', last_error = null, checked_at = now()
-         where id = $1 and user_id = $2
+         set tools = $3::jsonb, tool_modes = coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where value = '"off"'::jsonb or key = any($4::text[])), '{}'::jsonb), status = 'connected', last_error = null, checked_at = now()
+         where id = $1 and user_id = $2 and url = $5 and token_cipher is not distinct from $6::text
          returning ${COLUMNS}`,
-        [id, actor.userId, JSON.stringify(tools), tools.map((tool) => tool.name)],
+        [id, actor.userId, JSON.stringify(tools), tools.map((tool) => tool.name), row.url, row.token_cipher],
       ),
     );
-    if (!saved.rows[0]) throw new CrmError("not_found", NOT_FOUND, 404);
-    return toServer(saved.rows[0]);
+    return saved.rows[0] ? toServer(saved.rows[0]) : getMcpServer(actor, id);
   } catch (error) {
-    if (error instanceof ShownError && !(error instanceof CrmError && error.code === "not_found")) return recordFailure(actor, id, error.message);
+    if (error instanceof ShownError && !(error instanceof CrmError && error.code === "not_found")) return recordFailure(actor, row, error.message);
     throw error;
   }
 }
 
-async function recordFailure(actor: UserActor, id: string, message: string) {
+async function recordFailure(actor: UserActor, row: Row, message: string) {
   const saved = await withActor(actor, (db) =>
     db.query<Row>(
       `update crm.mcp_servers set status = 'error', last_error = $3, checked_at = now()
-       where id = $1 and user_id = $2
+       where id = $1 and user_id = $2 and url = $4 and token_cipher is not distinct from $5::text
        returning ${COLUMNS}`,
-      [id, actor.userId, message.slice(0, 500)],
+      [row.id, actor.userId, message.replace(/\u0000/g, "").slice(0, 500), row.url, row.token_cipher],
     ),
   );
-  if (!saved.rows[0]) throw new CrmError("not_found", NOT_FOUND, 404);
-  return toServer(saved.rows[0]);
+  return saved.rows[0] ? toServer(saved.rows[0]) : getMcpServer(actor, row.id);
 }
 
-async function changeModes(actor: UserActor, id: string, change: (row: Row, modes: Record<string, string>) => Record<string, string>) {
+async function changeModes(actor: UserActor, id: string, change: (row: Row, modes: Record<string, "run" | "off">) => Record<string, "run" | "off">) {
   return withActor(actor, async (db) => {
     const found = await db.query<Row>(`select ${COLUMNS} from crm.mcp_servers where id = $1 and user_id = $2 for update`, [id, actor.userId]);
     const row = found.rows[0];
     if (!row) throw new CrmError("not_found", NOT_FOUND, 404);
-    const modes = change(row, { ...(row.tool_modes ?? {}) });
+    const before = modesOf(row.tool_modes);
+    const modes = change(row, modesOf(row.tool_modes));
     const saved = await db.query<Row>(`update crm.mcp_servers set tool_modes = $3::jsonb where id = $1 and user_id = $2 returning ${COLUMNS}`, [
       id,
       actor.userId,
       JSON.stringify(modes),
     ]);
-    return { server: toServer(saved.rows[0]), before: row.tool_modes ?? {}, after: modes };
+    return { server: toServer(saved.rows[0]), before, after: modes };
   });
 }
 
@@ -293,7 +305,7 @@ export async function setMcpToolModes(actor: UserActor, id: string, modes: Recor
 export async function allowReadOnlyTools(actor: UserActor, id: string) {
   const result = await changeModes(actor, id, (row, current) => {
     for (const tool of Array.isArray(row.tools) ? row.tools : []) {
-      if (tool.readOnly && current[tool.name] === undefined) current[tool.name] = "run";
+      if (tool.readOnly && !Object.hasOwn(current, tool.name)) current[tool.name] = "run";
     }
     return current;
   });
