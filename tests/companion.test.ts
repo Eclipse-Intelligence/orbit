@@ -36,7 +36,7 @@ import { listTasks } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { shapeFor } from "@/companion/src/schema";
-import { launchPath, launchPlist } from "@/companion/src/launch";
+import { launchPath, launchPlist, strayAgents } from "@/companion/src/launch";
 import { keepSessions, sessionFileExists } from "@/companion/src/config";
 import { imageBlock } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
@@ -1276,6 +1276,22 @@ describe("Orbit Agent session runner", () => {
     assert.ok(plist.includes("<key>KeepAlive</key>\n  <true/>"));
     assert.ok(!plist.includes("--pair"));
     assert.ok(launchPath("/opt/homebrew/bin/npx").split(":").includes("/opt/homebrew/bin"));
+  });
+
+  it("stops every other Orbit Agent when installing, but never the installer or the npx that started it", () => {
+    const listing = [
+      "  1     0 /sbin/launchd",
+      "  400   1 node /Users/m/.npm/_npx/aa/node_modules/.bin/orbit-agent --url https://orbit.geteclipse.co",
+      "  500 300 node /Users/m/.npm/_npx/bb/node_modules/.bin/orbit-agent",
+      "  300 200 npm exec orbit-agent",
+      "  900 800 node /Users/m/.npm/_npx/cc/node_modules/.bin/orbit-agent --install",
+      "  800 700 npm exec --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.0.1.tgz orbit-agent --install",
+      "  700 650 -zsh",
+      "  650   1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+      "  950 900 /bin/ps -Ao pid=,ppid=,command=",
+      "  600   1 /Applications/Safari.app/Contents/MacOS/Safari",
+    ].join("\n");
+    assert.deepEqual(strayAgents(listing, 900).sort((first, second) => first - second), [300, 400, 500]);
   });
 });
 

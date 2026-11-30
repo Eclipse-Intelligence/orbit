@@ -69,6 +69,36 @@ function launchctl(args: string[]) {
   }
 }
 
+export function strayAgents(listing: string, self: number) {
+  const parents = new Map<number, number>();
+  const commands = new Map<number, string>();
+  for (const line of listing.split("\n")) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+    if (!match) continue;
+    parents.set(Number(match[1]), Number(match[2]));
+    commands.set(Number(match[1]), match[3]);
+  }
+  const keep = new Set<number>();
+  for (let pid: number | undefined = self; pid && !keep.has(pid); pid = parents.get(pid)) keep.add(pid);
+  return [...commands].flatMap(([pid, command]) => (!keep.has(pid) && command.includes("orbit-agent") ? [pid] : []));
+}
+
+function stopStrayAgents() {
+  let listing = "";
+  try {
+    listing = execFileSync("/bin/ps", ["-Ao", "pid=,ppid=,command="], { encoding: "utf8" });
+  } catch {
+    return;
+  }
+  for (const pid of strayAgents(listing, process.pid)) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      continue;
+    }
+  }
+}
+
 export async function installLaunchAgent(url: string) {
   if (process.platform !== "darwin") throw new Error("Starting at login is only set up on a Mac. Run orbit-agent in a terminal on other computers.");
   const npx = findOnPath("npx");
@@ -78,6 +108,7 @@ export async function installLaunchAgent(url: string) {
   await writeFile(PLIST, launchPlist({ npx, url, path: launchPath(npx), log: LOG_FILE }), { mode: 0o644 });
   const domain = `gui/${userInfo().uid}`;
   launchctl(["bootout", domain, PLIST]);
+  stopStrayAgents();
   if (!launchctl(["bootstrap", domain, PLIST]) && !launchctl(["load", "-w", PLIST])) {
     throw new Error(`macOS didn't start Orbit Agent. The setup file is at ${PLIST}.`);
   }
