@@ -234,30 +234,38 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
     assert.equal(terminal.spawned.length, 0);
   });
 
-  it("keeps trying to start the service while macOS finishes stopping the old one", async () => {
+  it("keeps trying to start the service until launchd lists it", async () => {
+    const service = `gui/501/${LABEL}`;
     const calls: string[][] = [];
     const waits: number[] = [];
-    let bootstraps = 0;
+    let prints = 0;
     const flaky = (args: string[]) => {
       calls.push(args);
-      if (args[0] === "bootstrap") bootstraps += 1;
-      return args[0] === "bootstrap" && bootstraps === 3;
+      if (args[0] === "bootstrap") return false;
+      if (args[0] === "load") return true;
+      prints += 1;
+      return prints === 3;
     };
-    assert.equal(await startService(flaky, "gui/501", "/p.plist", async (ms) => void waits.push(ms)), true);
-    assert.deepEqual(calls, [
+    await startService(flaky, "gui/501", "/p.plist", async (ms) => void waits.push(ms));
+    const attempt = [
       ["bootstrap", "gui/501", "/p.plist"],
       ["load", "-w", "/p.plist"],
-      ["bootstrap", "gui/501", "/p.plist"],
-      ["load", "-w", "/p.plist"],
-      ["bootstrap", "gui/501", "/p.plist"],
-    ]);
+      ["print", service],
+    ];
+    assert.deepEqual(calls, [...attempt, ...attempt, ...attempt]);
     assert.deepEqual(waits, [START_GAP_MS, START_GAP_MS]);
 
-    const broken: string[][] = [];
-    const brokenWaits: number[] = [];
-    assert.equal(await startService((args) => (broken.push(args), false), "gui/501", "/p.plist", async (ms) => void brokenWaits.push(ms)), false);
-    assert.equal(broken.length, START_TRIES * 2);
-    assert.equal(brokenWaits.length, START_TRIES - 1);
+    const bootstrapped: string[][] = [];
+    await startService((args) => (bootstrapped.push(args), true), "gui/501", "/p.plist", async () => undefined);
+    assert.deepEqual(bootstrapped, [["bootstrap", "gui/501", "/p.plist"], ["print", service]]);
+
+    const never: string[][] = [];
+    const neverWaits: number[] = [];
+    const loadSaysYes = (args: string[]) => (never.push(args), args[0] === "load");
+    await assert.rejects(startService(loadSaysYes, "gui/501", "/p.plist", async (ms) => void neverWaits.push(ms)), { message: "macOS didn't start Orbit Agent. The setup file is at /p.plist." });
+    assert.equal(never.filter((args) => args[0] === "print").length, START_TRIES);
+    assert.equal(never.filter((args) => args[0] === "bootstrap").length, START_TRIES);
+    assert.equal(neverWaits.length, START_TRIES - 1);
     assert.ok(START_TRIES * START_GAP_MS >= 5_000);
   });
 
