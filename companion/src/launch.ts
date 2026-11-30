@@ -69,6 +69,8 @@ function launchctl(args: string[]) {
   }
 }
 
+const AGENT_COMMAND = /(?:^|[\s/])orbit-agent(?:\.mjs)?(?:\s|$)|--package=\S*orbit-agent(?:-[\d.]+)?\.tgz/;
+
 export function strayAgents(listing: string, self: number) {
   const parents = new Map<number, number>();
   const commands = new Map<number, string>();
@@ -80,13 +82,13 @@ export function strayAgents(listing: string, self: number) {
   }
   const keep = new Set<number>();
   for (let pid: number | undefined = self; pid && !keep.has(pid); pid = parents.get(pid)) keep.add(pid);
-  return [...commands].flatMap(([pid, command]) => (!keep.has(pid) && command.includes("orbit-agent") ? [pid] : []));
+  return [...commands].flatMap(([pid, command]) => (!keep.has(pid) && AGENT_COMMAND.test(command) ? [pid] : []));
 }
 
 function stopStrayAgents() {
   let listing = "";
   try {
-    listing = execFileSync("/bin/ps", ["-Ao", "pid=,ppid=,command="], { encoding: "utf8" });
+    listing = execFileSync("/bin/ps", ["-Aww", "-o", "pid=,ppid=,command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 * 1024 * 1024 });
   } catch {
     return;
   }
