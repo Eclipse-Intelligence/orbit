@@ -196,8 +196,9 @@ describe("resumed turns and what each workspace is offered", () => {
       const names = work.job.request.tools.map((tool) => tool.name);
       assert.ok(names.includes("eclipse_docs"));
       assert.ok(!names.some((name) => name.startsWith("linear_") || name === "eclipse_read" || name === "move_records_to_workspace"));
-      const hidden = await runCompanionTool(auth, work.job.id, { id: "m1", name: "move_records_to_workspace", arguments: "{}" });
+      const hidden = await runCompanionTool(auth, work.job.id, { id: "m1", name: "linear_search_issues", arguments: JSON.stringify({ query: "booking page" }) });
       assert.equal(hidden.isError, true);
+      assert.match(hidden.content, /Linear isn't connected in this workspace\./);
       await work.open(false);
       await work.post({ kind: "step", key: "l1", text: "Filing it.", calls: [{ id: "toolu_linear", name: "mcp__orbit__linear_create_issue", input: { title: "Fix it" } }] });
       const { decision } = await work.ask({ toolUseId: "toolu_linear", toolName: "mcp__orbit__linear_create_issue", input: { title: "Fix it" } });

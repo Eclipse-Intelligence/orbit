@@ -40,6 +40,8 @@ import {
   assistantModel,
   availableModels,
   settingsFor,
+  signInLine,
+  sourceOf,
   startingSettings,
   type ModelSource,
   type ReasoningLevel,
@@ -1181,13 +1183,13 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
           if (!result.working) resumeOnLoad(result.messages, result.conversation.id);
           const kept = result.conversation.agentProvider ?? agentProvider(result.conversation.model);
           if (!linked && kept && agentProvider(saved.model) !== kept) {
-            const settings = settingsFor(result.conversation.model, result.conversation.reasoning);
+            const settings = settingsFor(result.conversation.model, result.conversation.reasoning, undefined, sourceOf(kept));
             modelChosen.current = true;
             setModel(settings.model);
             setReasoning(settings.reasoning);
           }
           if (linked) {
-            const settings = settingsFor(result.conversation.model, result.conversation.reasoning);
+            const settings = settingsFor(result.conversation.model, result.conversation.reasoning, undefined, sourceOf(kept));
             setModel(settings.model);
             setReasoning(settings.reasoning);
             setWebSearch(result.conversation.webSearch);
@@ -1321,7 +1323,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       recovering.current += 1;
       resumeWaiting(result.messages, result.conversation.id);
     }
-    const settings = settingsFor(result.conversation.model, result.conversation.reasoning);
+    const settings = settingsFor(result.conversation.model, result.conversation.reasoning, undefined, sourceOf(result.conversation.agentProvider ?? agentProvider(result.conversation.model)));
     modelChosen.current = true;
     setModel(settings.model);
     setReasoning(settings.reasoning);
@@ -1377,17 +1379,15 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     if (conversation?.id === id) newChat();
   }
 
-  const active = connected ? settingsFor(model, reasoning, connected) : { model, reasoning };
+  const chatSource = conversation ? sourceOf(conversation.agentProvider ?? agentProvider(conversation.model)) : null;
+  const active = connected ? settingsFor(model, reasoning, connected, chatSource) : { model, reasoning };
   const chosen = assistantModel(active.model) ?? ASSISTANT_MODELS[0];
-  const keptProvider = conversation ? (conversation.agentProvider ?? agentProvider(conversation.model)) : null;
-  const chatSource = keptProvider === "claude" ? "claude" : keptProvider === "codex" ? "chatgpt" : null;
-  const offered = availableModels(connected ?? [chosen.source]).filter(
-    (option) => !chatSource || !agentProvider(option.id) || option.source === chatSource,
-  );
+  const offered = availableModels(connected ?? [chosen.source]).filter((option) => !chatSource || option.source === chatSource);
   const groups = MODEL_SOURCES.map((source) => ({ ...source, models: offered.filter((option) => option.source === source.id) })).filter(
     (group) => group.models.length > 0,
   );
   const noAgent = connected !== null && connected.length === 0;
+  const signedOut = !noAgent && connected !== null && chatSource !== null && !connected.includes(chatSource) ? signInLine(chatSource) : null;
   const position = {
     "--assistant-lift": `${lift}px`,
   } as CSSProperties;
@@ -1624,6 +1624,11 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
         <form onSubmit={submit} className="shrink-0 px-5 pt-1 pb-3">
           <div className="flex flex-col gap-2">
+            {signedOut && (
+              <p role="status" className="caption-style text-soft">
+                {signedOut}
+              </p>
+            )}
             <AttachmentList items={files.items} onRemove={files.remove} />
             <label htmlFor="assistant-input" className="sr-only">
               Message Orbit
@@ -1641,7 +1646,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
               placeholder="Ask Orbit… @ to tag"
             />
             <div className="flex items-center gap-1.5">
-              {!noAgent && (
+              {!noAgent && groups.length > 0 && (
                 <>
                   <Select
                     value={active.model}

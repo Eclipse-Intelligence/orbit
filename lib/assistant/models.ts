@@ -54,8 +54,21 @@ export function assistantModel(id: unknown) {
 export type AgentProvider = "claude" | "codex";
 
 export function agentProvider(model: unknown): AgentProvider | null {
-  const source = assistantModel(model)?.source;
+  return providerOf(assistantModel(model)?.source);
+}
+
+export function providerOf(source: ModelSource | null | undefined): AgentProvider | null {
   return source === "claude" ? "claude" : source === "chatgpt" ? "codex" : null;
+}
+
+export function sourceOf(provider: AgentProvider | null | undefined): ModelSource | null {
+  return provider === "claude" ? "claude" : provider === "codex" ? "chatgpt" : null;
+}
+
+export function signInLine(source: ModelSource) {
+  return source === "claude"
+    ? "To use your Claude account, sign in to Claude on Orbit Agent. See Settings › Connections."
+    : "To use your ChatGPT account, sign in to ChatGPT on Orbit Agent. See Settings › Connections.";
 }
 
 export function availableModels(connected: readonly ModelSource[]) {
@@ -67,14 +80,16 @@ export function modelUsable(model: unknown, connected?: readonly ModelSource[]) 
   return Boolean(known && (!connected || connected.includes(known.source)));
 }
 
-function fallbackModel(connected?: readonly ModelSource[]) {
-  const preferred = assistantModel(DEFAULT_MODEL)!;
+function fallbackModel(connected?: readonly ModelSource[], within?: ModelSource | null) {
+  const pool = ASSISTANT_MODELS.filter((model) => !within || model.source === within);
+  const preferred = pool.find((model) => model.id === DEFAULT_MODEL) ?? pool[0];
   if (!connected || connected.includes(preferred.source)) return preferred;
-  return ASSISTANT_MODELS.find((model) => connected.includes(model.source)) ?? preferred;
+  return pool.find((model) => connected.includes(model.source)) ?? preferred;
 }
 
-export function settingsFor(model: unknown, reasoning: unknown, connected?: readonly ModelSource[]) {
-  const chosen = modelUsable(model, connected) ? assistantModel(model)! : fallbackModel(connected);
+export function settingsFor(model: unknown, reasoning: unknown, connected?: readonly ModelSource[], within?: ModelSource | null) {
+  const usable = modelUsable(model, connected) && (!within || assistantModel(model)!.source === within);
+  const chosen = usable ? assistantModel(model)! : fallbackModel(connected, within);
   const wanted = REASONING_LEVELS.indexOf(reasoning as ReasoningLevel);
   if (wanted < 0) {
     const level = chosen.reasoning.includes(DEFAULT_REASONING) ? DEFAULT_REASONING : chosen.reasoning[0];

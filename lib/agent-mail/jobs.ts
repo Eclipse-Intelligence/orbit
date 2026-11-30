@@ -4,14 +4,14 @@ import { agentMailboxFor, mailboxOrigin, noteMailboxError, type AgentMailboxRow 
 import type { IncomingAttachment } from "@/lib/agent-mail/receive";
 import { emailHtml, emailText } from "@/lib/agent-mail/email-format";
 import { recordOutbound } from "@/lib/agent-mail/store";
-import { decideActions, sendMessage, type AssistantAction, type AssistantEvent, type HeadlessTurn } from "@/lib/assistant/chat";
+import { chatProvider, decideActions, sendMessage, type AssistantAction, type AssistantEvent, type HeadlessTurn } from "@/lib/assistant/chat";
 import { docIdsIn, needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { discardChatFiles, importChatFile, type ChatFile } from "@/lib/assistant/files";
 import { AssistantError, type ToolCall } from "@/lib/assistant/types";
-import { ASSISTANT_MODELS, DEFAULT_REASONING, PAIR_FIRST, agentProvider } from "@/lib/assistant/models";
+import { DEFAULT_REASONING, PAIR_FIRST, settingsFor, type AgentProvider } from "@/lib/assistant/models";
 import { EXTERNAL_NOTICE, resolveToolCall } from "@/lib/assistant/tools";
 import { expireStaleJobs, failureReply } from "@/lib/companion/jobs";
-import { actorFor, listCompanions } from "@/lib/companion/pairing";
+import { actorFor } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
 import { megabytes } from "@/lib/crm/email-attachments";
 import { CrmError } from "@/lib/crm/errors";
@@ -28,6 +28,7 @@ import { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX } from "@/lib/agent-mail/limits";
 
 export { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX };
 export const REPLY_ATTEMPTS = 3;
+export const EMAIL_MODEL = "claude/claude-opus-5-5";
 export const OFFLINE_NOTICE = "Got it. Orbit Agent isn't running on your Mac, so I'll start as soon as it is.";
 export const CONFIRM_PROMPT = "Reply yes to go ahead, or tell me what to change.";
 export const ROUNDS_NOTE = `I stop after ${EMAIL_ROUNDS_MAX} rounds per email. The rest need your OK.`;
@@ -239,13 +240,14 @@ async function setStatus(actor: UserActor, mailId: string, status: string, extra
 async function threadConversation(actor: UserActor, row: MailRow) {
   if (!row.thread_id) return null;
   return withActor(actor, async (db) => {
-    const result = await db.query<{ conversation_id: string }>(
-      `select t.conversation_id from crm.agent_mail_threads t
+    const result = await db.query<{ conversation_id: string; model: string; agent_provider: AgentProvider | null }>(
+      `select t.conversation_id, c.model, c.agent_provider from crm.agent_mail_threads t
        join crm.assistant_conversations c on c.id = t.conversation_id and c.archived_at is null
        where t.mailbox_id = $1 and t.thread_id = $2 and t.user_id = $3`,
       [row.mailbox_id, row.thread_id, actor.userId],
     );
-    return result.rows[0]?.conversation_id ?? null;
+    const found = result.rows[0];
+    return found && chatProvider(found) !== "codex" ? found.conversation_id : null;
   });
 }
 
@@ -384,20 +386,13 @@ async function ownedDocs(actor: UserActor, ids: string[]) {
 }
 
 async function emailSettings(actor: UserActor, conversationId: string | null) {
-  const fallback = ASSISTANT_MODELS.find((model) => model.source === "claude")!;
-  const codex = (await listCompanions(actor)).some((companion) => companion.accounts.codex);
-  const row = await withActor(actor, async (db) => {
-    const result = await db.query<{ model: string; reasoning: string; web_search: boolean }>(
-      `select model, reasoning, web_search from crm.assistant_conversations
-       where user_id = $1 and workspace_id = $2 and archived_at is null
-         and (model like 'claude/%' or (model like 'chatgpt/%' and ($4 or id = $3::uuid)))
-       order by (id = $3::uuid) is true desc, updated_at desc limit 1`,
-      [actor.userId, actor.workspaceId, conversationId, codex],
-    );
-    return result.rows[0] ?? null;
-  });
-  const chosen = row && agentProvider(row.model) ? row : null;
-  return { model: chosen?.model ?? fallback.id, reasoning: chosen?.reasoning ?? DEFAULT_REASONING, webSearch: chosen?.web_search ?? false };
+  const row = conversationId
+    ? await withActor(actor, async (db) => {
+        const result = await db.query<{ reasoning: string; web_search: boolean }>("select reasoning, web_search from crm.assistant_conversations where id = $1", [conversationId]);
+        return result.rows[0] ?? null;
+      })
+    : null;
+  return { model: EMAIL_MODEL, reasoning: settingsFor(EMAIL_MODEL, row?.reasoning ?? DEFAULT_REASONING).reasoning, webSearch: row?.web_search ?? false };
 }
 
 function nameFor(attachment: IncomingAttachment) {
@@ -672,7 +667,7 @@ async function yesTarget(actor: UserActor, conversationId: string, exceptId: str
     ]);
     const actions = message.rows[0]?.actions ?? [];
     const listed = target.confirm_action_ids.map((id) => actions.find((action) => action.id === id));
-    if (listed.some((action) => !action)) return null;
+    if (listed.some((action) => !action?.agent)) return null;
     const statuses = listed.map((action) => action!.status);
     const titles = listed.map((action) => action!.title);
     if (statuses.every((status) => status === "pending")) return { state: "pending" as const, ids: target.confirm_action_ids, titles };
@@ -769,7 +764,6 @@ export async function processAgentMail(actor: UserActor, mailId: string, options
               reasoning: settings.reasoning,
               webSearch: settings.webSearch,
               title: `Email: ${row.subject?.trim() || "(no subject)"}`,
-              keepPending: true,
             },
             (event) => events.push(event),
             { deadline, fetchImpl: options.fetchImpl, headless },

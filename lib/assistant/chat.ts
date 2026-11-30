@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { AssistantError, type Source, type ToolCall } from "@/lib/assistant/types";
-import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
+import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, signInLine, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
 import { chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
@@ -1058,7 +1058,6 @@ export async function sendMessage(
     webSearch: unknown;
     files?: unknown;
     title?: string;
-    keepPending?: boolean;
     page?: unknown;
     steer?: boolean;
   },
@@ -1098,9 +1097,7 @@ export async function sendMessage(
     throw new AssistantError(
       !paired
         ? PAIR_FIRST
-        : picked.source === "claude"
-          ? "To use your Claude account, sign in to Claude on Orbit Agent. See Settings › Connections."
-          : "To use your ChatGPT account, sign in to ChatGPT on Orbit Agent. See Settings › Connections.",
+        : signInLine(picked.source),
     );
   }
   const conversation = await openConversation(actor, {
@@ -1113,7 +1110,7 @@ export async function sendMessage(
   emit({ type: "conversation", conversation: summary(conversation) });
   const rows = await withActor(actor, (db) => readMessages(db, conversation.id));
   await settleStuckActions(actor, rows);
-  if (!input.keepPending) await declinePending(actor, conversation.id, rows, "The user moved on without confirming this action.");
+  await declinePending(actor, conversation.id, rows, "The user moved on without confirming this action.");
   const page = await readPage(actor, input.page, message);
   if (!options.headless) {
     const earlier = (await takeWaiting(actor, conversation.id, null)) ?? [];

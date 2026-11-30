@@ -15,7 +15,7 @@ import type { CompanionCall, CompanionInput, CompanionJob, CompanionPermission, 
 import type { SessionApi } from "@/companion/src/turn";
 import { INSTRUCTIONS_CHANGED, applyCompanionPosts, cleanGranted, companionInput, readCompanionPermission, requestCompanionPermission, waitCompanionPermission } from "@/lib/assistant/agent";
 import { agentToolLabel, agentToolLines } from "@/lib/assistant/agent-labels";
-import { KEEPS_CLAUDE, answerCard, companionSteers, connectedSources, getConversation, promptFor, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
+import { KEEPS_CHATGPT, KEEPS_CLAUDE, answerCard, companionSteers, connectedSources, getConversation, promptFor, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
 import { NEEDS_APPROVAL, finishCompanionJob, nextCompanionJob, runCompanionTool, startCompanion } from "@/lib/companion/jobs";
 import { fitRules, listCompanions, removeAgentRule, ruleRemovals, saveAgentAccounts, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { requireCompanion } from "@/lib/companion/http";
@@ -1520,6 +1520,21 @@ describe("ChatGPT chats on Orbit Agent", () => {
       sendMessage(owner, { conversationId: job.conversationId, message: "To ChatGPT", model: "chatgpt/gpt-6.1-sol", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 30_000 }),
       /This chat uses Claude\. Start a new chat to use ChatGPT\./,
     );
+  });
+
+  it("keeps a ChatGPT chat stored on one of Orbit's old model ids on ChatGPT, refusing a send that would move it to Claude and queuing nothing", async () => {
+    const conversationId = (
+      await getAdminPool().query<{ id: string }>(
+        "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search, agent_provider) values ($1, $2, 'Old ChatGPT', 'gpt-6.1-sol', 'high', false, 'codex') returning id",
+        [owner.workspaceId, owner.userId],
+      )
+    ).rows[0].id;
+    await assert.rejects(
+      sendMessage(owner, { conversationId, message: "Still there?", model: "gpt-6.1-sol", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 30_000 }),
+      (error: Error) => error.message === KEEPS_CHATGPT,
+    );
+    assert.equal((await getAdminPool().query("select 1 from crm.ai_companion_jobs where conversation_id = $1", [conversationId])).rowCount, 0);
+    assert.equal((await getAdminPool().query("select 1 from crm.assistant_messages where conversation_id = $1", [conversationId])).rowCount, 0);
   });
 
   it("refuses Orbit Agent 2.0.1 with the update command, accepts 2.1.0, and refuses the accounts route without a token", async () => {

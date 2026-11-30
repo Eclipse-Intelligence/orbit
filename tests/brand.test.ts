@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { after, afterEach, before, describe, it } from "node:test";
 import { companionTools, getConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { COLD_EMAIL_PLAYBOOK, ECLIPSE_OUTREACH_BRIEF, playbookFor } from "@/lib/assistant/cold-email";
-import { ECLIPSE_CONTEXT, ECLIPSE_IDEAL_CUSTOMER, ECLIPSE_WEBSITE } from "@/lib/assistant/eclipse";
+import { ECLIPSE_CONTEXT, ECLIPSE_IDEAL_CUSTOMER, ECLIPSE_WEBSITE } from "./eclipse-brand";
 import { systemPrompt, UNBRANDED } from "@/lib/assistant/prompt";
 import { runTool, TOOL_DOMAINS, toolLabel } from "@/lib/assistant/tools";
 import { brandOrEmpty, draftBrandFromWebsite, getBrand, saveBrandPlaybook, saveBrandProfile } from "@/lib/crm/brand";

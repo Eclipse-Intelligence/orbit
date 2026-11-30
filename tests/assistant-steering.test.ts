@@ -269,6 +269,37 @@ describe("steering safeguards", () => {
     assert.equal((await rowsOf(conversationId)).at(-1)!.content, "Answered.");
   });
 
+  it("never picks a message up for a run that doesn't hold the lease, and answers it once the lease is free", async () => {
+    const conversationId = await finished("Hello lease holder");
+    await getAdminPool().query("update crm.assistant_conversations set turn_runner = gen_random_uuid(), turn_until = now() + interval '5 minutes' where id = $1", [conversationId]);
+    await steer(owner, conversationId, "Only the London ones");
+    await resumeConversation(owner, conversationId, () => undefined, { deadline: deadline(), detach: true });
+    assert.equal((await rowsOf(conversationId)).find((row) => row.content === "Only the London ones")!.steering, "waiting");
+    assert.deepEqual(await jobsOf(conversationId, "queued"), []);
+    await getAdminPool().query("update crm.assistant_conversations set turn_until = now() - interval '1 minute' where id = $1", [conversationId]);
+    await resumeConversation(owner, conversationId, () => undefined, { deadline: deadline(), detach: true });
+    assert.equal((await jobsOf(conversationId, "queued")).length, 1);
+    const { input } = await answerWith(auth, "Two in London.");
+    assert.deepEqual(input.messages.filter((message) => !message.composed).map((message) => message.text), ["Only the London ones"]);
+    assert.equal((await rowsOf(conversationId)).find((row) => row.content === "Only the London ones")!.steering, null);
+  });
+
+  it("leaves a message for the dock to resume when the turn is nearly out of time", async () => {
+    const turn = sendMessage(owner, { message: "Quick one", model: "claude/claude-sonnet-5-5", reasoning: "low", webSearch: false }, () => undefined, { deadline: Date.now() + 45_000 });
+    const work = await claimJob(auth);
+    const opened = await work.open(false);
+    await work.post({ kind: "session", sessionId: `sess-${work.job.conversationId}`, through: opened.through }, { kind: "step", key: "quick", text: "Quick answer." });
+    await steer(owner, work.job.conversationId, "Only London");
+    await work.complete();
+    await turn;
+    assert.equal((await rowsOf(work.job.conversationId)).find((row) => row.content === "Only London")!.steering, "waiting");
+    assert.deepEqual(await jobsOf(work.job.conversationId, "queued"), []);
+    await resumeConversation(owner, work.job.conversationId, () => undefined, { deadline: deadline(), detach: true });
+    const { input } = await answerWith(auth, "Now the London ones.");
+    assert.equal(input.messages.at(-1)!.text, "Only London");
+    assert.equal((await rowsOf(work.job.conversationId)).at(-1)!.content, "Now the London ones.");
+  });
+
   it("answers messages nothing else is answering from the cron sweep", async () => {
     const conversationId = await finished("Hello sweep");
     await getAdminPool().query(

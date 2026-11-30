@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { answerCard, chatDefaults, getConversation, lastChatSettings, listConversations, MESSAGE_MAX, openBrief, sendMessage } from "@/lib/assistant/chat";
+import { RETIRED_MODEL, answerCard, chatDefaults, decideActions, getConversation, lastChatSettings, listConversations, MESSAGE_MAX, openBrief, resumeConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { ASSISTANT_MODELS, DEFAULT_MODEL, availableModels, settingsFor, startingSettings } from "@/lib/assistant/models";
-import { ECLIPSE_CONTEXT, ECLIPSE_IDEAL_CUSTOMER, ECLIPSE_WEBSITE } from "@/lib/assistant/eclipse";
+import { ECLIPSE_CONTEXT, ECLIPSE_IDEAL_CUSTOMER, ECLIPSE_WEBSITE } from "./eclipse-brand";
 import { stablePrompt, systemPrompt, turnContext } from "@/lib/assistant/prompt";
 import { londonTime, runTool, toolJson } from "@/lib/assistant/tools";
 import { DECLINED, EXPIRED } from "@/companion/src/protocol";
 import { parseBlocks } from "@/components/assistant/markdown";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { failureReply } from "@/lib/companion/jobs";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
 import { createOpportunity, listPipeline } from "@/lib/crm/opportunities";
@@ -301,6 +302,78 @@ describe("assistant conversations", () => {
     assert.equal((await play(turn.work, next.rest)).waiting, null);
     assert.ok((await getTask(owner, chase)).completedAt);
     assert.ok((await getTask(owner, stale)).archivedAt);
+  });
+
+  async function oldChat(model: string, rows: { role: string; content: string; tool_calls?: unknown; tool_call_id?: string; tool_name?: string; actions?: unknown; steering?: string }[]) {
+    const admin = getAdminPool();
+    const id = (await admin.query<{ id: string }>(
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, 'Old chat', $3, 'medium', false) returning id",
+      [owner.workspaceId, owner.userId, model],
+    )).rows[0].id;
+    for (const row of rows) {
+      await admin.query(
+        "insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, tool_calls, tool_call_id, tool_name, actions, steering) values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10)",
+        [id, owner.workspaceId, owner.userId, row.role, row.content, row.tool_calls ? JSON.stringify(row.tool_calls) : null, row.tool_call_id ?? null, row.tool_name ?? null, row.actions ? JSON.stringify(row.actions) : null, row.steering ?? null],
+      );
+    }
+    return id;
+  }
+
+  it("shows a card from before Orbit Agent as expired, refuses it everywhere and declines it with the next message", async () => {
+    const args = { title: "Legacy task", sendToClickUp: false };
+    const conversationId = await oldChat("claude-sonnet-5-5", [
+      { role: "user", content: "Add a legacy task" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "legacy_card", type: "function", function: { name: "create_task", arguments: JSON.stringify(args) } }],
+        actions: [{ id: "legacy_card", name: "create_task", title: "Create task: Legacy task", lines: [], status: "pending" }],
+      },
+    ]);
+    const shown = async () => (await getConversation(owner, conversationId)).messages.flatMap((message) => message.actions).find((action) => action.id === "legacy_card")!;
+    assert.equal((await shown()).status, "expired");
+    await assert.rejects(decideActions(owner, { conversationId, decisions: [{ id: "legacy_card", approve: true }] }, () => undefined, {}), /no longer available/);
+    await assert.rejects(answerCard(owner, { conversationId, id: "legacy_card", approve: true }), /no longer available/);
+    assert.equal((await listTasks(owner, { query: "Legacy task" })).data.length, 0);
+
+    const turn = await chatTurn(owner, mac, { conversationId, message: "Never mind that" }, [{ text: "Fine." }]);
+    assert.equal((await shown()).status, "declined");
+    const declined = await getAdminPool().query<{ content: string }>("select content from crm.assistant_messages where conversation_id = $1 and role = 'tool' and tool_call_id = 'legacy_card'", [conversationId]);
+    assert.match(declined.rows[0].content, /without confirming/);
+    assert.equal(turn.waiting, null);
+    assert.equal((await listTasks(owner, { query: "Legacy task" })).data.length, 0);
+  });
+
+  it("moves a chat on one of Orbit's old models to Opus 5.5 on the next message, and catches the session up over an old find_tools call", async () => {
+    const conversationId = await oldChat("claude-sonnet-5-5", [
+      { role: "user", content: "Show me proposals" },
+      { role: "assistant", content: "", tool_calls: [{ id: "call_find", type: "function", function: { name: "find_tools", arguments: JSON.stringify({ domains: ["proposals"] }) } }] },
+      { role: "tool", content: JSON.stringify({ loaded: [{ domain: "proposals" }] }), tool_call_id: "call_find", tool_name: "find_tools" },
+      { role: "assistant", content: "There are none yet." },
+    ]);
+    const before = await getConversation(owner, conversationId);
+    assert.deepEqual(before.messages[1].tools.map((tool) => tool.label), ["Loading tools"]);
+    const turn = await chatTurn(owner, mac, { conversationId, message: "Carry on", model: "claude-sonnet-5-5" }, [{ text: "Carrying on." }]);
+    assert.equal(turn.work.job.request.model, "claude-opus-5-5");
+    assert.equal((await getConversation(owner, conversationId)).conversation.model, "claude/claude-opus-5-5");
+    assert.equal(turn.input.fresh, true);
+    const caughtUp = turn.input.messages.at(-1)!.text;
+    assert.match(caughtUp, /<tool_call id="call_find" name="find_tools">/);
+    assert.match(caughtUp, /<assistant>\nThere are none yet\.\n<\/assistant>/);
+    assert.match(caughtUp, /The user's latest message:\nCarry on/);
+  });
+
+  it("answers a follow-on on a chat still on one of Orbit's old models with a notice, and queues nothing", async () => {
+    const conversationId = await oldChat("gpt-6-astra", [
+      { role: "user", content: "Hello" },
+      { role: "assistant", content: "Hi." },
+      { role: "user", content: "One more thing", steering: "waiting" },
+    ]);
+    const events: AssistantEvent[] = [];
+    await resumeConversation(owner, conversationId, (event) => events.push(event), { deadline: deadline() });
+    assert.ok(events.some((event) => event.type === "message" && event.message.content === failureReply(RETIRED_MODEL)));
+    assert.equal((await getAdminPool().query("select 1 from crm.ai_companion_jobs where conversation_id = $1", [conversationId])).rowCount, 0);
+    assert.ok((await getConversation(owner, conversationId)).messages.every((message) => !message.waiting));
   });
 
   it("falls back to supported account models and reasoning levels", () => {

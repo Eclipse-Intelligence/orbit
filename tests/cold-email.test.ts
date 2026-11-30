@@ -6,7 +6,7 @@ import { systemPrompt } from "@/lib/assistant/prompt";
 import { assistantTools, findTool } from "@/lib/assistant/tools";
 import { companionTools } from "@/lib/assistant/chat";
 import { coldEmailGuide, GUIDE_TOPICS } from "@/lib/assistant/guides";
-import { ECLIPSE_CONTEXT } from "@/lib/assistant/eclipse";
+import { ECLIPSE_CONTEXT } from "./eclipse-brand";
 import type { UserActor } from "@/lib/crm/types";
 
 const ARTICLE = "https://geteclipse.co/articles/why-your-ai-visibility-platform-needs-repeated-prompt-tests/";
