@@ -14,7 +14,7 @@ export function turnFence(rows: readonly { role: string; id: string; steering?: 
   return messageFence(user?.id ?? fallbackId);
 }
 
-const FORGED_MARKER = /<<\s*\/?\s*untrusted\b[^>]*>>/gi;
+const FORGED_MARKER = /<<\s*(?:\/\s*)?untrusted\b[^>]*>>/gi;
 const OUR_MARKER = /<<\/?untrusted-[0-9a-f]{12}>>/g;
 const TEXT_KEYS = new Set([
   "text",
@@ -87,7 +87,16 @@ const NAME_KEYS = new Set([
 const ORBIT_KEYS = new Set(["notice", "note", "error", "warning", "hint", "href", "url", "link", "id", "type", "kind", "status", "role", "scope", "field", "source", "workspace"]);
 const ORBIT_SUFFIX = /(?:Id|Ids|Url|Href|At|Note|Notice)$/;
 const LONG_TEXT = 160;
-const PLAIN_VALUE = /^(?:https?:\/\/\S+|[^\s@]+@[^\s@]+\.[^\s@]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[\d\s.,:+\-/%£$€]*)$/i;
+const PLAIN_VALUE = /^(?:https?:\/\/\S+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[\d\s.,:+\-/%£$€]*)$/i;
+const ADDRESS_MAX = 320;
+
+function plainValue(text: string) {
+  if (PLAIN_VALUE.test(text)) return true;
+  if (text.length > ADDRESS_MAX || /\s/.test(text)) return false;
+  const at = text.indexOf("@");
+  const dot = text.indexOf(".", at + 2);
+  return at > 0 && at === text.lastIndexOf("@") && dot !== -1 && dot < text.length - 1;
+}
 
 export function fenceText(text: string, token: string) {
   return `<<untrusted-${token}>>${text.replace(FORGED_MARKER, "[marker removed]")}<</untrusted-${token}>>`;
@@ -106,7 +115,7 @@ function orbitKey(key: string | null) {
 
 function fenced(value: string, key: string | null) {
   const trimmed = value.trim();
-  if (!trimmed || orbitKey(key) || PLAIN_VALUE.test(trimmed)) return false;
+  if (!trimmed || orbitKey(key) || plainValue(trimmed)) return false;
   if (key !== null && NAME_KEYS.has(key)) return true;
   if (!/\s/.test(trimmed)) return false;
   return (key !== null && TEXT_KEYS.has(key)) || value.length >= LONG_TEXT;

@@ -40,8 +40,14 @@ function decodeEntities(text: string) {
     .replace(/&amp;/g, "&");
 }
 
+function decodeText(bytes: Uint8Array) {
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
+  return new TextDecoder(encoding, { fatal: false }).decode(bytes);
+}
+
 function tidy(text: string, limit: number) {
   return text
+    .replace(/\u0000/g, "")
     .replace(/\r\n?/g, "\n")
     .replace(/[ \u00a0]+/g, " ")
     .replace(/\t+/g, "\t")
@@ -194,8 +200,8 @@ export async function readAttachmentText(bytes: Uint8Array, name: string, conten
   if (!kind) return null;
   let text = "";
   if (kind === "pdf") text = await pdfText(bytes, limit, options.timeoutMs ?? PDF_TIMEOUT_MS);
-  else if (kind === "text") text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-  else if (kind === "html") text = htmlText(new TextDecoder("utf-8", { fatal: false }).decode(bytes));
+  else if (kind === "text") text = decodeText(bytes);
+  else if (kind === "html") text = htmlText(decodeText(bytes));
   else {
     const files = unzipSync(bytes, { filter: neededInZip(kind) });
     text = kind === "docx" ? docxText(files) : kind === "pptx" ? pptxText(files, limit) : xlsxText(files, limit);

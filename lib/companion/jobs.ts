@@ -12,6 +12,7 @@ const POLL_MS = 1_500;
 const QUEUE_EXPIRY = "20 minutes";
 export const EMAIL_QUEUE_EXPIRY = "24 hours";
 const SILENT_LIMIT = "3 minutes";
+const UNOPENED_AFTER = "30 seconds";
 const WIND_DOWN = "45 seconds";
 const KEEP_FINISHED = "1 day";
 export const CUT_OFF_REPLY = "The answer was cut off. Ask me to continue.";
@@ -131,6 +132,24 @@ export async function expireStaleJobs(actor: UserActor) {
   answerLater(actor, await withActor(actor, (db) => expireStale(db, actor)));
 }
 
+export async function expireStaleConversationJobs(actor: UserActor, conversationId: string) {
+  const stale = await withActor(actor, async (db) => {
+    const result = await db.query<{ stale: boolean }>(
+      `select exists (
+         select 1 from crm.ai_companion_jobs j
+         where j.user_id = $1 and j.conversation_id = $2 and j.finished_at is null
+           and (
+             (j.status = 'queued' and j.created_at < now() - (case when j.agent_mail_id is null then interval '${QUEUE_EXPIRY}' else interval '${EMAIL_QUEUE_EXPIRY}' end))
+             or (j.status = 'running' and j.updated_at < now() - interval '${SILENT_LIMIT}' and not ${WAITING_ON_CARD})
+           )
+       ) as stale`,
+      [actor.userId, conversationId],
+    );
+    return result.rows[0]?.stale === true;
+  });
+  if (stale) await expireStaleJobs(actor);
+}
+
 export type JobSwitches = { multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean };
 
 const NO_SWITCHES: JobSwitches = { multiWorkspace: false, eclipse: false, linear: false, mcp: false };
@@ -232,10 +251,18 @@ async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null>
     const result = await db.query<{ id: string; conversation_id: string; request: Omit<CompanionRequest, "granted">; session_id: string | null; session_pending: boolean; granted: unknown; clears: boolean }>(
       `with claimed as (
          update crm.ai_companion_jobs set status = 'running', companion_id = $2, claimed_at = now()
-         where id = (
-           select id from crm.ai_companion_jobs
-           where user_id = $1 and status = 'queued'
-           order by created_at limit 1 for update skip locked
+         where id = coalesce(
+           (
+             select id from crm.ai_companion_jobs
+             where user_id = $1 and companion_id = $2 and status = 'running' and finished_at is null and post_seq = 0
+               and updated_at = claimed_at and claimed_at < now() - interval '${UNOPENED_AFTER}'
+             order by claimed_at limit 1 for update skip locked
+           ),
+           (
+             select id from crm.ai_companion_jobs
+             where user_id = $1 and status = 'queued'
+             order by created_at limit 1 for update skip locked
+           )
          )
          returning id, conversation_id, request - 'switches' as request, agent_mail_id
        )

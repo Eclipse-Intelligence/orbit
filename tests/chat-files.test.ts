@@ -240,6 +240,62 @@ describe("chat files", () => {
     assert.ok(!env.objects.has(`email-attachments/chat/${unsent}`));
   });
 
+  it("never forgets a file whose stored copy couldn't be removed: every clean-up removes storage first and keeps the row for the sweep", async () => {
+    const env = storage();
+    let storageDown = true;
+    const flaky: typeof fetch = async (input, init) => {
+      if (storageDown && (init?.method ?? "GET") === "DELETE") return Response.json({ message: "Storage is down" }, { status: 503 });
+      return env.fetchImpl(input, init);
+    };
+    const stale = await upload(env, "Stale.txt", new TextEncoder().encode("Stale."), "text/plain");
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = $1", [stale]);
+    const attachment = (
+      await getAdminPool().query<{ id: string }>(
+        "insert into crm.email_attachments (workspace_id, user_id, name, size, created_at) values ($1, $2, 'Old.pdf', 10, now() - interval '3 days') returning id",
+        [owner.workspaceId, owner.userId],
+      )
+    ).rows[0].id;
+    env.objects.set(`email-attachments/${attachment}`, new Uint8Array([1]));
+    await assert.rejects(sweepChatFiles(flaky));
+    await assert.rejects(sweepEmailAttachments(flaky));
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = $1", [stale])).rowCount, 1, "a failed sweep keeps the chat file row");
+    assert.equal((await getAdminPool().query("select 1 from crm.email_attachments where id = $1", [attachment])).rowCount, 1, "a failed sweep keeps the attachment row");
+
+    const discarded = await upload(env, "Discard.txt", new TextEncoder().encode("Discard."), "text/plain");
+    await discardChatFiles(owner, [discarded], flaky);
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = $1", [discarded])).rowCount, 1, "a failed discard keeps the row");
+
+    const sent = await upload(env, "Sent.txt", new TextEncoder().encode("Sent."), "text/plain");
+    const { conversation } = await sendWith(owner, "With a file", [sent], env.fetchImpl);
+    await deleteConversation(owner, conversation.id, flaky);
+    assert.equal((await getAdminPool().query("select 1 from crm.assistant_conversations where id = $1", [conversation.id])).rowCount, 0, "the chat is still deleted");
+    const orphan = (await getAdminPool().query("select conversation_id, message_id from crm.chat_files where id = $1", [sent])).rows[0];
+    assert.deepEqual(orphan, { conversation_id: null, message_id: null }, "its file waits for the sweep");
+
+    storageDown = false;
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = any($1::uuid[])", [[discarded, sent]]);
+    for (let swept = 1; swept > 0; ) swept = await sweepChatFiles(flaky);
+    assert.ok((await sweepEmailAttachments(flaky)) >= 1);
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = any($1::uuid[])", [[stale, discarded, sent]])).rowCount, 0);
+    assert.equal((await getAdminPool().query("select 1 from crm.email_attachments where id = $1", [attachment])).rowCount, 0);
+    for (const id of [stale, discarded, sent]) assert.ok(!env.objects.has(`email-attachments/chat/${id}`));
+    assert.ok(!env.objects.has(`email-attachments/${attachment}`));
+  });
+
+  it("reads text files saved as UTF-16 and text with null characters in it", async () => {
+    const env = storage();
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Quarterly plan: three markets.", "utf16le")]);
+    const id = await upload(env, "Export.txt", new Uint8Array(utf16), "text/plain");
+    const read = await readChatFile(owner, id, 0, env.fetchImpl);
+    assert.equal(read.text, "Quarterly plan: three markets.");
+    const nulls = await upload(env, "Nulls.csv", new TextEncoder().encode("name,amount\u0000\nAcme,40\u0000"), "text/csv");
+    const again = await readChatFile(owner, nulls, 0, env.fetchImpl);
+    assert.ok(!again.text!.includes("\u0000"));
+    assert.match(again.text!, /Acme,40/);
+    const stored = (await getAdminPool().query<{ content: string }>("select content from crm.chat_files where id = $1", [nulls])).rows[0];
+    assert.equal(stored.content, again.text);
+  });
+
   it("deletes a conversation's files with it, and the sweep catches files whose conversation went another way", async () => {
     const env = storage();
     const first = await upload(env, "One.txt", new TextEncoder().encode("One."), "text/plain");

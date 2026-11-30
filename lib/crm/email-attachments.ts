@@ -216,8 +216,10 @@ export async function discardAttachments(actor: UserActor, ids: unknown, fetchIm
 
 export async function sweepEmailAttachments(fetchImpl: typeof fetch = fetch) {
   if (!storageConfigured()) return 0;
-  const stale = await query<{ id: string }>("select * from private.claim_stale_email_attachments($1)", [200]);
+  const stale = await query<{ id: string }>("select * from private.stale_email_attachments($1)", [200]);
   const ids = stale.rows.map((row) => row.id);
+  if (ids.length === 0) return 0;
   await removeObjects(ids, fetchImpl);
-  return ids.length;
+  const dropped = await query<{ id: string }>("select * from private.drop_stale_email_attachments($1::uuid[])", [ids]);
+  return dropped.rows.length;
 }

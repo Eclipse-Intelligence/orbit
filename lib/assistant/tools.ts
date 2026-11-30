@@ -7168,13 +7168,14 @@ export async function runTool(
   if (!resolved) return { error: Object.hasOwn(RETIRED_TOOLS, name) ? RETIRED_TOOLS[name].error : `There is no tool called ${name}.` };
   const { tool } = resolved;
   const write = writes(tool, resolved.args);
-  const { workspace: requestedWorkspace, ...cleaned } = dropStrayNulls(write ? withoutMarkers(resolved.args) : resolved.args, tool.parameters) as Args;
+  const executed = write ? withoutMarkers(resolved.args) : resolved.args;
+  const { workspace: requestedWorkspace, ...cleaned } = dropStrayNulls(executed, tool.parameters) as Args;
   let scope: { targets: UserActor[]; all: boolean } | null = null;
   try {
     if (write) {
-      const timing = await taskTimingRefusalFor(actor, tool.name, resolved.args);
+      const timing = await taskTimingRefusalFor(actor, tool.name, executed);
       if (timing) return timing;
-      const refusal = await crossWorkspaceRefusal(actor, tool.name, resolved.args);
+      const refusal = await crossWorkspaceRefusal(actor, tool.name, executed);
       if (refusal) return { error: refusal, field: "workspace" };
     } else if (WORKSPACE_READ_TOOLS.has(tool.name)) {
       if (!readsOneTask(tool.name, cleaned)) scope = await workspaceTargets(actor, requestedWorkspace);

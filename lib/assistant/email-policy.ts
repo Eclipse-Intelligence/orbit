@@ -1,3 +1,4 @@
+import { withoutMarkers } from "@/lib/assistant/untrusted";
 import { blockLinks } from "@/lib/proposals/agent";
 
 type Args = Record<string, unknown>;
@@ -44,7 +45,7 @@ function docNeedsConfirm(args: Args, context: EmailPolicyContext) {
   const action = text(args.action);
   if (DOC_ACTIONS_TO_CONFIRM.has(action)) return true;
   if (action === "append_daily") return false;
-  if (action === "create") return args.shared === true;
+  if (action === "create") return args.shared === true || text(args.folderId).length > 0;
   if (action === "move" && args.allowVisibilityChange === true) return true;
   return !context.ownedDocs?.has(text(args.docId));
 }
@@ -127,12 +128,15 @@ export function needsEmailConfirm(name: string, args: Args, context: EmailPolicy
   if (rule === "confirm") return true;
   if (rule === "auto") return false;
   try {
-    return rule(args, context) !== false;
+    return rule(withoutMarkers(args), context) !== false;
   } catch {
     return true;
   }
 }
 
 export function docIdsIn(calls: { name: string; args: Args }[]) {
-  return calls.flatMap((call) => (call.name === "save_doc" && text(call.args.docId) ? [text(call.args.docId)] : []));
+  return calls.flatMap((call) => {
+    const docId = text(withoutMarkers(call.args.docId));
+    return call.name === "save_doc" && docId ? [docId] : [];
+  });
 }

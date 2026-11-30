@@ -595,7 +595,7 @@ export async function pageContext(actor: UserActor, input: PageInput | null, opt
   if (!input && tagged.length === 0) return "";
   const lines = input ? await withActor(actor, (db) => pageLines(db, actor, input)) : [];
   const focus = focusedTaskId(input);
-  if (focus && !tagged.includes(focus)) lines.push(...(await focusedTask(actor, focus)));
+  if (focus && !tagged.slice(0, TAGGED_TASKS_SHOWN).includes(focus)) lines.push(...(await focusedTask(actor, focus)));
   lines.push(...(await focusedChatThread(actor, chatThreadId(input))));
   lines.push(...(await taggedTasks(actor, tagged)));
   if (lines.length === 0) return "";

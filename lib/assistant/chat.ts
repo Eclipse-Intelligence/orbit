@@ -46,6 +46,7 @@ import {
   companionWorking,
   enqueueCompanionJob,
   expireAgentCards,
+  expireStaleConversationJobs,
   failureReply,
   readCompanionJob,
 } from "@/lib/companion/jobs";
@@ -365,6 +366,7 @@ export async function getConversation(actor: UserActor, id: string) {
     await readConversation(db, actor, id);
     return readMessages(db, id);
   });
+  await expireStaleConversationJobs(actor, id);
   await settleStuckActions(actor, before);
   return withActor(actor, async (db) => {
     const conversation = await readConversation(db, actor, id);
@@ -393,11 +395,14 @@ export async function getConversation(actor: UserActor, id: string) {
 export async function deleteConversation(actor: UserActor, id: string, fetchImpl: typeof fetch = fetch) {
   const files = await withActor(actor, async (db) => {
     await readConversation(db, actor, id);
-    const removed = await db.query<{ id: string }>("delete from crm.chat_files where conversation_id = $1 returning id", [id]);
-    await db.query("delete from crm.assistant_conversations where id = $1", [id]);
-    return removed.rows.map((row) => row.id);
+    const found = await db.query<{ id: string }>("select id from crm.chat_files where conversation_id = $1", [id]);
+    return found.rows.map((row) => row.id);
   });
-  await removeChatObjects(files, fetchImpl);
+  const removed = await removeChatObjects(files, fetchImpl);
+  await withActor(actor, async (db) => {
+    if (removed) await db.query("delete from crm.chat_files where id = any($1::uuid[])", [files]);
+    await db.query("delete from crm.assistant_conversations where id = $1", [id]);
+  });
 }
 
 export const KEEPS_CLAUDE = "This chat uses Claude. Start a new chat to use ChatGPT.";
@@ -618,7 +623,8 @@ export async function refusedWrites(actor: UserActor, writes: ToolCall[], switch
       refused.set(call.id, { error: hidden, field: null });
       continue;
     }
-    const timing = resolveToolCall(call.function.name, parseArgs(call.function.arguments));
+    const args = withoutMarkers(parseArgs(call.function.arguments));
+    const timing = resolveToolCall(call.function.name, args);
     const timingRefusal = timing ? await taskTimingRefusalFor(actor, timing.name, timing.args) : null;
     if (timingRefusal) {
       refused.set(call.id, timingRefusal);
@@ -634,12 +640,12 @@ export async function refusedWrites(actor: UserActor, writes: ToolCall[], switch
       refused.set(call.id, repeatRefusal);
       continue;
     }
-    const unusable = toolRefusal(call.function.name, parseArgs(call.function.arguments));
+    const unusable = toolRefusal(call.function.name, args);
     if (unusable) {
       refused.set(call.id, { error: unusable, field: null });
       continue;
     }
-    const reason = await crossWorkspaceRefusal(actor, call.function.name, parseArgs(call.function.arguments)).catch(() => null);
+    const reason = await crossWorkspaceRefusal(actor, call.function.name, args).catch(() => null);
     if (reason) refused.set(call.id, { error: reason, field: "workspace" });
   }
   return refused;
@@ -998,7 +1004,7 @@ export async function chatDefaults(actor: UserActor) {
 export async function stopConversation(actor: UserActor, id: string) {
   await withActor(actor, async (db) => {
     await readConversation(db, actor, id);
-    await db.query("update crm.assistant_conversations set stopped_at = now() where id = $1", [id]);
+    await db.query("update crm.assistant_conversations set stopped_at = now(), turn_runner = null, turn_until = null where id = $1", [id]);
     await cancelConversationJobs(db, id);
     await expireAgentCards(db, { conversationId: id });
     await moveWaiting(db, id, null);
