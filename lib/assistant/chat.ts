@@ -936,12 +936,18 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
     workspaceActors(actor)
       .then((list) => list.map((item) => ({ id: item.workspaceId, name: item.workspaceName })))
       .catch(fallback([])),
-    eclipseAvailable(actor, { fetchImpl: options.fetchImpl }),
+    eclipseAvailable(actor, {
+      fetchImpl: options.fetchImpl,
+      onFallback: () => {
+        steady = false;
+      },
+    }),
     linearHere(actor).catch(fallback(false)),
     listMcpServers(actor)
       .then((list) => list.map((server) => server.name))
       .catch(fallback<string[]>([])),
   ]);
+  if (brand.unread) steady = false;
   const learned = await memoryBriefing(actor, { focus }).catch(() => "");
   const shown = options.headless ? [] : workspaces;
   return {

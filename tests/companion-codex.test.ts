@@ -15,7 +15,7 @@ import type { CompanionCall, CompanionInput, CompanionJob, CompanionPermission, 
 import type { SessionApi } from "@/companion/src/turn";
 import { INSTRUCTIONS_CHANGED, applyCompanionPosts, cleanGranted, companionInput, readCompanionPermission, requestCompanionPermission, waitCompanionPermission } from "@/lib/assistant/agent";
 import { agentToolLabel, agentToolLines } from "@/lib/assistant/agent-labels";
-import { KEEPS_CLAUDE, answerCard, companionSteers, connectedSources, getConversation, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
+import { KEEPS_CLAUDE, answerCard, companionSteers, connectedSources, getConversation, promptFor, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
 import { NEEDS_APPROVAL, finishCompanionJob, nextCompanionJob, runCompanionTool, startCompanion } from "@/lib/companion/jobs";
 import { fitRules, listCompanions, removeAgentRule, ruleRemovals, saveAgentAccounts, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { requireCompanion } from "@/lib/companion/http";
@@ -1671,5 +1671,65 @@ describe("ChatGPT chats on Orbit Agent", () => {
     assert.deepEqual(await ruleRemovals(repaired.auth), []);
     auth = repaired.auth;
     token = repaired.token;
+  });
+
+  it("marks the instructions unsteady when the brand or Eclipse lookup falls back", async () => {
+    const first = await chatGptTurn("Hello lookups", said("Hi."));
+    await finish(first);
+    const conversation = { ...(await getConversation(owner, first.job.conversationId)).conversation, id: first.job.conversationId } as unknown as Parameters<typeof promptFor>[1];
+    assert.equal((await promptFor(owner, conversation)).steady, true);
+
+    process.env.ECLIPSE_MCP_TOKEN = "ecl_pat_test";
+    try {
+      const failing = (async () => {
+        throw new Error("Eclipse is down");
+      }) as typeof fetch;
+      assert.equal((await promptFor(owner, conversation, { fetchImpl: failing })).steady, false);
+    } finally {
+      delete process.env.ECLIPSE_MCP_TOKEN;
+    }
+
+    await getAdminPool().query("revoke select on crm.workspace_brands from authenticated");
+    try {
+      assert.equal((await promptFor(owner, conversation)).steady, false);
+    } finally {
+      await getAdminPool().query("grant select on crm.workspace_brands to authenticated");
+    }
+    assert.equal((await promptFor(owner, conversation)).steady, true);
+  });
+
+  it("doesn't resend instructions to the fresh thread after a /clear built on a failed lookup", async () => {
+    const first = await chatGptTurn("Before shaky clear", said("Ok."));
+    await finish(first);
+    const conversationId = first.job.conversationId;
+    await saveAgentAccounts(auth, { claude: true, codex: true });
+    const turn = sendMessage(owner, { conversationId, message: "/clear", model: "chatgpt/gpt-6.1-sol", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000 });
+    const clear = await claim();
+    assert.equal(clear.clearsThread, true);
+    await getAdminPool().query("update crm.ai_companion_jobs set request = request || '{\"steady\": false}'::jsonb where id = $1", [clear.id]);
+    const codex = fakeCodex();
+    await finishCompanionJob(auth, clear.id, await runCodexSession({ ...clear, request: { ...clear.request, steady: false } }, { start: async () => codex.server, api: serverApi(clear.id), folder, retryMs: 10 }));
+    await turn;
+    const state = await getAdminPool().query<{ agent_session_pending: boolean; agent_prompt_hash: string | null }>("select agent_session_pending, agent_prompt_hash from crm.assistant_conversations where id = $1", [conversationId]);
+    assert.deepEqual(state.rows[0], { agent_session_pending: true, agent_prompt_hash: null });
+    const next = await chatGptTurn("After shaky clear", said("Fresh."), { conversationId });
+    await finish(next);
+    assert.ok(!inputText(next.codex).includes(INSTRUCTIONS_CHANGED));
+    const after = await getAdminPool().query<{ agent_prompt_hash: string }>("select agent_prompt_hash from crm.assistant_conversations where id = $1", [conversationId]);
+    assert.equal(after.rows[0].agent_prompt_hash, promptHash(next.job.request.system));
+  });
+
+  it("stores a rules report of many short parts within the column's limit, and counts the rules it left out", async () => {
+    const rules = Array.from({ length: 1_000 }, (_, index) => [String(index), ...Array(99).fill("a")]);
+    const accounts = await saveAgentAccounts(auth, { claude: true, codex: true, rules });
+    assert.deepEqual(accounts, { claude: true, codex: true });
+    const stored = await getAdminPool().query<{ size: number; count: number }>("select pg_column_size(codex_rules) as size, jsonb_array_length(codex_rules) as count from crm.ai_companions where id = $1", [auth.companionId]);
+    assert.ok(stored.rows[0].size <= 500_000, `stored ${stored.rows[0].size} bytes`);
+    const summary = (await listCompanions(owner)).find((companion) => companion.id === auth.companionId)!;
+    assert.equal(summary.rules.length, stored.rows[0].count);
+    assert.ok(summary.rules.length > 0 && summary.rules.length < rules.length);
+    assert.equal(summary.rulesOmitted, rules.length - summary.rules.length);
+    await saveAgentAccounts(auth, { rules: [["npm", "test"]] });
+    assert.equal((await listCompanions(owner)).find((companion) => companion.id === auth.companionId)!.rulesOmitted, 0);
   });
 });

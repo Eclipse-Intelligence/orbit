@@ -233,8 +233,8 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
   const conversation = await withActor(actor, (db) => readConversation(db, actor, job.conversation_id));
   const prompt = await promptFor(actor, conversation, { headless: Boolean(job.agent_mail_id), fetchImpl });
   return withActor(actor, async (db) => {
-    const state = await db.query<{ agent_watermark: string; agent_notes: string | null; agent_prompt_hash: string | null }>(
-      "select agent_watermark::text, agent_notes, agent_prompt_hash from crm.assistant_conversations where id = $1 for update",
+    const state = await db.query<{ agent_watermark: string; agent_notes: string | null; agent_prompt_hash: string | null; agent_session_pending: boolean }>(
+      "select agent_watermark::text, agent_notes, agent_prompt_hash, agent_session_pending from crm.assistant_conversations where id = $1 for update",
       [conversation.id],
     );
     if (!sessionFound) {
@@ -268,6 +268,7 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
       job.steady &&
       sessionFound &&
       !clears &&
+      !state.rows[0]?.agent_session_pending &&
       messages.some((message) => !typed(message)) &&
       state.rows[0]?.agent_prompt_hash !== promptHash(system);
     const instructions: CompanionMessage[] = changed ? [{ id: randomUUID(), text: instructionsChanged(system), images: [], composed: true, query: false }] : [];

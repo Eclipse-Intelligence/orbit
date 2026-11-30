@@ -102,7 +102,7 @@ function RuleList({ companion }: { companion: CompanionSummary }) {
     else router.refresh();
   }
 
-  if (companion.rules.length === 0) return null;
+  if (companion.rules.length === 0 && companion.rulesOmitted === 0) return null;
   return (
     <div className="flex flex-col gap-2">
       <span className="caption-style text-subtle leading-[1.4]">Commands Codex always runs on {companion.name}, in every chat and emailed job:</span>
@@ -123,6 +123,7 @@ function RuleList({ companion }: { companion: CompanionSummary }) {
           );
         })}
       </ul>
+      {companion.rulesOmitted > 0 && <span className="caption-style text-subtle leading-[1.4]">And {companion.rulesOmitted.toLocaleString("en-GB")} more.</span>}
       {error && <p role="alert" className="caption-style text-danger leading-[1.4]">{error}</p>}
     </div>
   );
@@ -136,7 +137,7 @@ function ChatGptRow({ companions }: { companions: CompanionSummary[] }) {
   );
   const signedIn = companions.find((companion) => companion.accounts.codex && companion.online) ?? companions.find((companion) => companion.accounts.codex);
   const apiKey = !signedIn ? companions.find((companion) => companion.accounts.codexApiKey) : undefined;
-  const withRules = companions.filter((companion) => companion.rules.length > 0);
+  const withRules = companions.filter((companion) => companion.rules.length > 0 || companion.rulesOmitted > 0);
 
   return (
     <Row

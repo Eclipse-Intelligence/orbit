@@ -23,6 +23,7 @@ export type CompanionSummary = {
   outdated: boolean;
   accounts: AgentAccounts;
   rules: SavedRule[];
+  rulesOmitted: number;
 };
 
 export type SavedRule = { command: string[]; removing: boolean };
@@ -41,7 +42,8 @@ type CompanionRow = {
 };
 
 const RULES_MAX = 1_000;
-const RULES_BYTES = 400_000;
+const RULES_BYTES = 250_000;
+const JSONB_ENTRY_BYTES = 8;
 const RULE_PARTS_MAX = 100;
 const RULE_PART_CHARS = 2_000;
 
@@ -55,9 +57,9 @@ const ruleKey = (rule: string[]) => JSON.stringify(rule);
 
 export function fitRules(rules: string[][]) {
   const kept: string[][] = [];
-  let bytes = 2;
+  let bytes = JSONB_ENTRY_BYTES;
   for (const rule of rules) {
-    const size = Buffer.byteLength(JSON.stringify(rule)) + 1;
+    const size = rule.reduce((sum, part) => sum + Buffer.byteLength(part) + JSONB_ENTRY_BYTES, JSONB_ENTRY_BYTES * 2);
     if (bytes + size > RULES_BYTES) break;
     kept.push(rule);
     bytes += size;
@@ -88,6 +90,7 @@ function summary(row: CompanionRow, now = Date.now()): CompanionSummary {
     online: Boolean(lastSeen && now - new Date(lastSeen).getTime() < ONLINE_WINDOW_MS),
     outdated: versionBefore(row.version, MINIMUM_AGENT_VERSION),
     accounts: reportedAccounts(row.accounts ?? {}),
+    rulesOmitted: typeof row.accounts?.rulesOmitted === "number" && row.accounts.rulesOmitted > 0 ? row.accounts.rulesOmitted : 0,
     rules: (() => {
       const removed = new Set(cleanRules(row.rule_removals).map(ruleKey));
       return cleanRules(row.codex_rules).map((command) => ({ command, removing: removed.has(ruleKey(command)) }));
@@ -130,8 +133,9 @@ export async function companionOutdated(actor: UserActor) {
 }
 
 export async function saveAgentAccounts(auth: AuthenticatedCompanion, body: Record<string, unknown>) {
-  const patch = Object.fromEntries((["claude", "codex", "codexApiKey"] as const).flatMap((key) => (typeof body[key] === "boolean" ? [[key, body[key]]] : [])));
+  const patch: Record<string, boolean | number> = Object.fromEntries((["claude", "codex", "codexApiKey"] as const).flatMap((key) => (typeof body[key] === "boolean" ? [[key, body[key]]] : [])));
   const rules = Array.isArray(body.rules) ? fitRules(cleanRules(body.rules)) : null;
+  if (rules && Array.isArray(body.rules)) patch.rulesOmitted = Math.max(0, body.rules.length - rules.length);
   return withActor(auth.actor, async (db) => {
     const result = await db.query<{ accounts: Record<string, unknown>; rule_removals: unknown }>(
       `update crm.ai_companions set accounts = accounts || $2::jsonb, codex_rules = coalesce($3::jsonb, codex_rules)
