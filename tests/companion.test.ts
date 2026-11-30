@@ -174,9 +174,9 @@ describe("Orbit Agent turns", () => {
     const input = await work.open(false);
     assert.equal(input.fresh, true);
     assert.equal(input.messages.length, 2);
-    assert.deepEqual([input.messages[0].text, input.messages[0].composed], ["Add a task to call Acme", false]);
-    assert.equal(input.messages[1].composed, true);
-    assert.match(input.messages[1].text, /^<orbit_context>\nNow: .+\(Europe\/London\)\.\nWeb search is off/);
+    assert.deepEqual([input.messages[0].composed, input.messages[0].query], [true, false]);
+    assert.match(input.messages[0].text, /^<orbit_context>\nNow: .+\(Europe\/London\)\.\nWeb search is off/);
+    assert.deepEqual([input.messages[1].text, input.messages[1].composed, input.messages[1].query], ["Add a task to call Acme", false, undefined]);
     await work.post({ kind: "session", sessionId: "sess-acme", through: input.through });
     await work.post({ kind: "step", key: "m1", text: "Looking up Acme.", calls: [{ id: "toolu_read", name: "mcp__orbit__search_records", input: { query: "Acme" } }] });
     await until(() => events.some((event) => event.type === "message" && event.message.content === "Looking up Acme."), "the first step to show");
@@ -500,8 +500,8 @@ describe("What Orbit sends: everything after the watermark", () => {
     const next = await second.work.open(true);
     assert.equal(next.fresh, false);
     assert.equal(next.messages.length, 2);
-    assert.deepEqual([next.messages[0].text, next.messages[0].composed], ["Second question", false]);
-    assert.match(next.messages[1].text, /^<orbit_context>/);
+    assert.match(next.messages[0].text, /^<orbit_context>/);
+    assert.deepEqual([next.messages[1].text, next.messages[1].composed], ["Second question", false]);
     assert.ok(!next.messages.some((message) => message.text.includes("First")));
     await second.work.post({ kind: "session", sessionId: "sess-water", through: next.through });
     await second.work.complete();
@@ -562,11 +562,11 @@ describe("What Orbit sends: everything after the watermark", () => {
     const command = await ask(conversationId, "/compact");
     const input = await command.work.open(false);
     assert.deepEqual(
-      input.messages.map((message) => [message.text.split("\n")[0], message.composed]),
+      input.messages.map((message) => [message.text.split("\n")[0], message.composed, message.query]),
       [
-        ["Hello", false],
-        ["<orbit_context>", true],
-        ["/compact", false],
+        ["<orbit_context>", true, false],
+        ["Hello", false, undefined],
+        ["/compact", false, undefined],
       ],
     );
     await command.work.complete();
@@ -1415,7 +1415,7 @@ describe("Round one review rules", () => {
     await say(conversationId, "user", "Next question");
     const third = await runningJob(auth, conversationId);
     const next = await third.open(true);
-    assert.deepEqual(next.messages.map((message) => message.text.split("\n")[0]), ["Next question", "<orbit_context>"]);
+    assert.deepEqual(next.messages.map((message) => message.text.split("\n")[0]), ["<orbit_context>", "Next question"]);
     for (const left of [CUT_OFF_REPLY, LOST_MESSAGE, "Total cost", "Still waiting"]) assert.ok(!next.messages.some((message) => message.text.includes(left)), left);
     await end(third.job.id);
   });
@@ -1792,12 +1792,13 @@ describe("Round two review rules", () => {
     const work = await runningJob(auth, conversationId);
     const input = await work.open(false);
     assert.equal(input.messages.length, 2);
-    assert.deepEqual([input.messages[0].text, input.messages[0].composed], ["Look at @Typed Co please", false]);
-    assert.equal(input.messages[1].composed, true);
-    assert.ok(input.messages[1].text.includes("@/etc/passwd"));
-    assert.ok(input.messages[1].text.includes(`Typed Co [company id ${id}]`));
-    assert.match(input.messages[1].text, /<orbit_context>/);
-    assert.ok(!input.messages[0].text.includes("/etc/passwd") && !input.messages[0].text.includes(id));
+    const [block, typed] = input.messages;
+    assert.deepEqual([block.composed, block.query], [true, false], "Orbit's block goes first, composed, and starts no turn of its own");
+    assert.ok(block.text.includes("@/etc/passwd"));
+    assert.ok(block.text.includes(`Typed Co [company id ${id}]`));
+    assert.match(block.text, /<orbit_context>/);
+    assert.deepEqual([typed.text, typed.composed, typed.query], ["Look at @Typed Co please", false, undefined], "then what Mark typed, as typed, which starts the turn");
+    assert.ok(!typed.text.includes("/etc/passwd") && !typed.text.includes(id));
     await end(work.job.id);
   });
 
@@ -1820,7 +1821,7 @@ describe("Round two review rules", () => {
     const next = await runningJob(auth, conversationId);
     const resumed = await next.open(true);
     assert.equal(resumed.fresh, false);
-    assert.deepEqual(resumed.messages[0], { ...resumed.messages[0], text: "What word?", composed: false });
+    assert.deepEqual(resumed.messages.at(-1), { ...resumed.messages.at(-1)!, text: "What word?", composed: false });
     assert.ok(!resumed.messages.some((message) => message.text.includes("KIWI")));
     await end(next.job.id);
   });
@@ -1883,5 +1884,84 @@ describe("Steering signals from Claude Code", () => {
       api.posts.map((post) => post.kind === "session" && post.sessionId),
       ["sess-old", "sess-new"],
     );
+  });
+});
+
+describe("Round three review rules", () => {
+  let owner: UserActor;
+  let auth: AuthenticatedCompanion;
+
+  before(async () => {
+    owner = await createUser("agent-round-three@orbit.test", "Mark Ridgeon");
+    auth = (await pairMac(owner, "Round three Mac")).auth;
+  });
+
+  useServerlessPool();
+
+  it("still pairs and returns the token when closing a replaced agent's jobs fails", async () => {
+    const person = await createUser("agent-pair-close@orbit.test", "Mark Ridgeon");
+    const { code } = await createPairingCode(person);
+    const paired = await redeemPairing(code, "Close fails", {
+      closeReplaced: async () => {
+        throw new Error("The database went away.");
+      },
+    });
+    assert.match(paired.token, /^oa_/);
+    const signedIn = await authenticateCompanion(bearer(paired.token));
+    assert.equal(signedIn.actor.userId, person.userId);
+  });
+
+  it("never deadlocks when steps, card requests, waits and answers for one job run at once", async () => {
+    const created = await getAdminPool().query<{ id: string }>(
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Locks', 'claude/claude-opus-5-5') returning id",
+      [owner.workspaceId, owner.userId],
+    );
+    const conversationId = created.rows[0].id;
+    const work = await runningJob(auth, conversationId);
+    const ids = Array.from({ length: 6 }, (_, index) => `lock_${index}`);
+    for (const id of ids) await work.ask({ toolUseId: id, toolName: "Bash", input: { command: `echo ${id}` }, subagent: true });
+    const outcomes = await Promise.allSettled([
+      ...ids.map((id, index) => answerCard(owner, { conversationId, id, approve: index % 2 === 0 })),
+      ...ids.map((id) => work.wait(id, 3_000)),
+      ...ids.map((id) => work.ask({ toolUseId: id, toolName: "Bash", input: { command: "again" }, subagent: true })),
+      ...ids.map((id, index) => work.post({ kind: "step", key: `lock-step-${index}`, text: id })),
+    ]);
+    const failed = outcomes.flatMap((outcome) => (outcome.status === "rejected" ? [String((outcome.reason as Error).message)] : []));
+    assert.deepEqual(failed, []);
+    for (const id of ids) assert.ok((await work.wait(id)).decision, id);
+    await getAdminPool().query("update crm.ai_companion_jobs set status = 'cancelled', finished_at = now() where id = $1", [work.job.id]);
+  });
+});
+
+describe("One turn for a typed message and Orbit's block", () => {
+  it("sends Orbit's block without starting a turn, and keeps listening until Claude Code has answered both", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "orbit-agent-merge-"));
+    const api = fakeApi({
+      messages: [
+        { id: "block", text: "<orbit_context>\nThe page says TEAL\n</orbit_context>", images: [], composed: true, query: false },
+        { id: "typed", text: "What colour?", images: [], composed: false },
+      ],
+      through: 2,
+      fresh: true,
+    });
+    let served = false;
+    api.steers = async () => {
+      if (served) return [];
+      served = true;
+      return [{ id: "steer-late", text: "In capitals", images: [], composed: true }];
+    };
+    const { sdk, sessionExists, seen } = fakeSdk(async function* () {
+      const [block, typed] = await drain(seen.prompt, 2);
+      assert.deepEqual([block.shouldQuery, block.client_composed], [false, true]);
+      assert.deepEqual([typed.shouldQuery, typed.client_composed], [undefined, undefined]);
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {}, user_message_uuids: ["block"], queued_turn_count: 0 });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const [steer] = await drain(seen.prompt, 1);
+      assert.equal(steer?.uuid, "steer-late", "the input is still open after the block's own result");
+      yield frame({ type: "assistant", user_message_uuids: ["typed"], message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "text", text: "TEAL" }] } });
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "TEAL", usage: {}, user_message_uuids: ["typed", "steer-late"], queued_turn_count: 0 });
+    });
+    await runSession(job(), { sdk, sessionExists, api, folder, env: {}, steerEveryMs: 10 });
+    assert.deepEqual(api.posts.filter((post) => post.kind === "step").map((post) => post.kind === "step" && post.text), ["TEAL"]);
   });
 });

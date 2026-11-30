@@ -394,9 +394,9 @@ describe("steering Orbit Agent", () => {
     const followUp = await claimJob(auth);
     assert.equal(followUp.job.sessionId, "sess-follow");
     const next = await followUp.open(true);
-    assert.deepEqual(next.messages.map((message) => [message.text.split("\n")[0], message.composed]), [
-      ["Only London, please", false],
-      ["<orbit_context>", true],
+    assert.deepEqual(next.messages.map((message) => [message.text.split("\n")[0], message.composed, message.query]), [
+      ["<orbit_context>", true, false],
+      ["Only London, please", false, undefined],
     ]);
     await followUp.post({ kind: "step", key: "f2", text: "Two in London." });
     await followUp.complete();

@@ -174,6 +174,7 @@ async function userMessage(message: CompanionMessage, folder: string, deps: Pick
     parent_tool_use_id: null,
     uuid: message.id as SDKUserMessage["uuid"],
     ...(message.composed ? { client_composed: true as const } : {}),
+    ...(message.query === false ? { shouldQuery: false } : {}),
   };
 }
 
@@ -324,6 +325,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const sources = new Map<string, CompanionSource>();
   const pushed = new Set<string>();
   const folded = new Set<string>(input.messages.map((message) => message.id));
+  const unanswered = new Set<string>(input.messages.map((message) => message.id));
   let sessionId: string | null = null;
   let model: string | null = null;
   let usage: Record<string, unknown> | null = null;
@@ -422,8 +424,11 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         if (message.subtype !== "success") failure = message.errors.join(" ") || "Claude Code stopped before finishing.";
         else if (message.is_error && !cutOff) failure = message.result || "Claude Code couldn't answer.";
         else lastResult = message.result || null;
+        const answered = echoedIds(message);
+        if (answered.length === 0) unanswered.clear();
+        for (const id of answered) unanswered.delete(id);
         const queued = (message as { queued_turn_count?: unknown }).queued_turn_count;
-        if (!(typeof queued === "number" && queued > 0)) queue.close();
+        if (!(typeof queued === "number" && queued > 0) && unanswered.size === 0) queue.close();
       }
     }
   } catch (error) {

@@ -191,18 +191,20 @@ export async function buildAgentInput(
     const lastText = (row: MessageRow) => [agentUserContent(row), row === anchor ? block : ""].filter(Boolean).join("\n\n");
     let text: string;
     if (earlier.length === 0 && !context.email) {
-      for (const row of latest) {
-        const typed = plainMentions(row.content).trim();
-        if (typed) messages.push({ id: row.id, text: typed, images: await imagesOf([row], fetchImpl), composed: false });
-      }
       const notes = latest.flatMap((row) => {
         const tagged = expandMentions(row.content) !== row.content ? `[Orbit note: the records tagged in "${plainMentions(row.content).trim()}": ${expandMentions(row.content).trim()}]` : "";
         return [tagged, chatFileNote(row.files ?? [], { seesImages: true }), row.page_context ?? "", row === anchor ? block : ""].filter(Boolean);
       });
       const untyped = latest.filter((row) => !plainMentions(row.content).trim());
+      const turn: CompanionMessage[] = [];
       if (notes.length > 0 || untyped.length > 0) {
-        messages.push({ id: randomUUID(), text: notes.join("\n\n"), images: await imagesOf(untyped, fetchImpl), composed: true });
+        turn.push({ id: randomUUID(), text: notes.join("\n\n"), images: await imagesOf(untyped, fetchImpl), composed: true });
       }
+      for (const row of latest) {
+        const typed = plainMentions(row.content).trim();
+        if (typed) turn.push({ id: row.id, text: typed, images: await imagesOf([row], fetchImpl), composed: false });
+      }
+      messages.push(...turn.map((message, index) => (index < turn.length - 1 ? { ...message, query: false as const } : message)));
     } else if (earlier.length === 0) {
       text = latest.map(lastText).join("\n\n");
       messages.push({ id: body.at(-1)!.id, text, images: await imagesOf(latest, fetchImpl), composed: true });
@@ -697,6 +699,7 @@ export async function waitCompanionPermission(auth: AuthenticatedCompanion, jobI
   for (;;) {
     const job = await jobOf(auth, jobId);
     const decision = await withActor(auth.actor, async (db) => {
+      await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [jobId]);
       const found = await db.query<{ id: string; actions: AssistantAction[] }>(
         "select id, actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1 for update",
         [job.conversation_id, JSON.stringify([{ id: toolUseId }])],
@@ -737,6 +740,12 @@ export async function answerAgentCard(
 ) {
   const claimed = await withActor(actor, async (db): Promise<Claimed> => {
     await readConversation(db, actor, input.conversationId);
+    const owner = await db.query<{ job_id: string | null }>(
+      `select card -> 'agent' ->> 'jobId' as job_id from crm.assistant_messages m cross join lateral jsonb_array_elements(m.actions) card
+       where m.conversation_id = $1 and m.actions @> $2::jsonb and card ->> 'id' = $3 limit 1`,
+      [input.conversationId, JSON.stringify([{ id: input.id }]), input.id],
+    );
+    if (owner.rows[0]?.job_id && isUuid(owner.rows[0].job_id)) await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [owner.rows[0].job_id]);
     const found = await db.query<{ id: string; actions: AssistantAction[] }>(
       "select id, actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1 for update",
       [input.conversationId, JSON.stringify([{ id: input.id }])],

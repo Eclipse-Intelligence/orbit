@@ -31,7 +31,7 @@ export type CompanionJob = { id: string; conversationId: string; sessionId: stri
 
 export type CompanionImage = { fileId: string; name: string; mediaType: string; url: string };
 
-export type CompanionMessage = { id: string; text: string; images: CompanionImage[]; composed: boolean };
+export type CompanionMessage = { id: string; text: string; images: CompanionImage[]; composed: boolean; query?: false };
 
 export type CompanionInput = { messages: CompanionMessage[]; through: number; fresh: boolean };
 

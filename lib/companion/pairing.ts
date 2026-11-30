@@ -114,7 +114,7 @@ export async function actorFor(userId: string, workspaceId: string): Promise<Use
   };
 }
 
-export async function redeemPairing(code: unknown, name: unknown) {
+export async function redeemPairing(code: unknown, name: unknown, options: { closeReplaced?: (actor: UserActor) => Promise<void> } = {}) {
   const clean = typeof code === "string" ? normaliseCode(code) : "";
   if (clean.length !== 8) throw new CrmError("invalid_input", "Enter the 8-character code from Orbit.", 400);
   const token = `oa_${randomBytes(32).toString("base64url")}`;
@@ -125,7 +125,11 @@ export async function redeemPairing(code: unknown, name: unknown) {
   const row = result.rows[0];
   if (!row) throw new CrmError("invalid_input", "Code expired or used. Make a new one in Orbit.", 400);
   const actor = await actorFor(row.user_id, row.workspace_id);
-  if (actor) await closeReplaced(actor);
+  if (actor) {
+    await (options.closeReplaced ?? closeReplaced)(actor).catch((error: unknown) =>
+      console.error("Couldn't close the jobs of a replaced Orbit Agent", error instanceof Error ? error.message : error),
+    );
+  }
   return { token, companionId: row.companion_id, email: actor?.email ?? null, workspace: actor?.workspaceName ?? null };
 }
 

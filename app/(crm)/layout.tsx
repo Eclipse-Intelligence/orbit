@@ -28,6 +28,7 @@ import { enrichmentAvailability } from "@/lib/enrichment/settings";
 import { visitDue } from "@/lib/visit-throttle";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 async function renderStamp() {
   return Date.now();
