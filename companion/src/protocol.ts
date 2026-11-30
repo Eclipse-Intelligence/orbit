@@ -2,7 +2,11 @@ export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export const AGENT_VERSION_HEADER = "x-orbit-agent-version";
 
-export const SESSIONS_FROM_VERSION = "2.0.0";
+export const MINIMUM_AGENT_VERSION = "2.1.0";
+
+export type AgentProvider = "claude" | "codex";
+
+export type AgentAccounts = { claude: boolean; codex: boolean };
 
 export type CompanionTool = {
   name: string;
@@ -13,12 +17,21 @@ export type CompanionTool = {
 
 export type PermissionRule = { toolName: string; ruleContent?: string };
 
-export type GrantedPermission =
+export type ClaudeGrant =
   | { type: "addRules"; rules: PermissionRule[]; behavior: "allow" }
   | { type: "addDirectories"; directories: string[] }
   | { type: "setMode"; mode: "acceptEdits" };
 
+export type CodexGrant = { type: "codexRule"; command: string[] } | { type: "codexSession" };
+
+export type GrantedPermission = ClaudeGrant | CodexGrant;
+
+export function claudeGrants(granted: GrantedPermission[]): ClaudeGrant[] {
+  return granted.filter((entry): entry is ClaudeGrant => entry.type === "addRules" || entry.type === "addDirectories" || entry.type === "setMode");
+}
+
 export type CompanionRequest = {
+  provider?: AgentProvider;
   model: string;
   effort: Effort;
   webSearch: boolean;
@@ -85,3 +98,5 @@ export const DECLINED_FOR_MESSAGE = "The user declined this and sent a new messa
 export const EXPIRED = "Expired. Ask again.";
 
 export const MAX_POSTS = 500;
+
+export const QUESTION_TOOLS = ["AskUserQuestion", "request_user_input"];

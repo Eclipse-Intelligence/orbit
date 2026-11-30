@@ -8,10 +8,10 @@ import { decideActions, sendMessage, type AssistantAction, type AssistantEvent, 
 import { docIdsIn, needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { discardChatFiles, importChatFile, type ChatFile } from "@/lib/assistant/files";
 import { AssistantError, type ToolCall } from "@/lib/assistant/gateway";
-import { ASSISTANT_MODELS, DEFAULT_REASONING, assistantModel } from "@/lib/assistant/models";
+import { ASSISTANT_MODELS, DEFAULT_REASONING, agentProvider } from "@/lib/assistant/models";
 import { EXTERNAL_NOTICE, resolveToolCall } from "@/lib/assistant/tools";
 import { expireStaleJobs, failureReply } from "@/lib/companion/jobs";
-import { actorFor } from "@/lib/companion/pairing";
+import { actorFor, listCompanions } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
 import { megabytes } from "@/lib/crm/email-attachments";
 import { CrmError } from "@/lib/crm/errors";
@@ -32,7 +32,7 @@ export const OFFLINE_NOTICE = "Got it. Orbit Agent isn't running on your Mac, so
 export const CONFIRM_PROMPT = "Reply yes to go ahead, or tell me what to change.";
 export const ROUNDS_NOTE = `I stop after ${EMAIL_ROUNDS_MAX} rounds per email. The rest need your OK.`;
 export const THREAD_ROUNDS_NOTE = `This email thread has used its ${THREAD_ROUNDS_MAX} rounds of changes. Start a new email to carry on.`;
-export const MODEL_MOVED = "This chat now uses a model that can't run by email. Switch it back to a Claude account model, or start a new email";
+export const MODEL_MOVED = "This chat now uses a model that can't run by email. Switch it back to a Claude or ChatGPT account model, or start a new email";
 const NO_ANSWER = "I didn't get an answer back.";
 const NOT_PAIRED = "Orbit Agent isn't paired with your Mac yet. Pair it in Settings › Connections, then email again";
 const UNCLEANED_NOTE =
@@ -375,11 +375,11 @@ async function takenOver(actor: UserActor, job: JobRow | null) {
   });
 }
 
-async function onClaude(actor: UserActor, conversationId: string) {
+async function onAgent(actor: UserActor, conversationId: string) {
   return withActor(actor, async (db) => {
     const result = await db.query<{ model: string }>("select model from crm.assistant_conversations where id = $1", [conversationId]);
     const model = result.rows[0]?.model;
-    return !model || assistantModel(model)?.source === "claude";
+    return !model || agentProvider(model) !== null;
   });
 }
 
@@ -398,16 +398,18 @@ async function ownedDocs(actor: UserActor, ids: string[]) {
 
 async function emailSettings(actor: UserActor, conversationId: string | null) {
   const fallback = ASSISTANT_MODELS.find((model) => model.source === "claude")!;
+  const codex = (await listCompanions(actor)).some((companion) => companion.accounts.codex);
   const row = await withActor(actor, async (db) => {
     const result = await db.query<{ model: string; reasoning: string; web_search: boolean }>(
       `select model, reasoning, web_search from crm.assistant_conversations
-       where user_id = $1 and workspace_id = $2 and archived_at is null and model like 'claude/%'
+       where user_id = $1 and workspace_id = $2 and archived_at is null
+         and (model like 'claude/%' or (model like 'chatgpt/%' and ($4 or id = $3::uuid)))
        order by (id = $3::uuid) is true desc, updated_at desc limit 1`,
-      [actor.userId, actor.workspaceId, conversationId],
+      [actor.userId, actor.workspaceId, conversationId, codex],
     );
     return result.rows[0] ?? null;
   });
-  const chosen = row && assistantModel(row.model)?.source === "claude" ? row : null;
+  const chosen = row && agentProvider(row.model) ? row : null;
   return { model: chosen?.model ?? fallback.id, reasoning: chosen?.reasoning ?? DEFAULT_REASONING, webSearch: chosen?.web_search ?? false };
 }
 
@@ -626,7 +628,7 @@ export async function advanceAgentMail(actor: UserActor, mailId: string, options
     }
     let pending = conversationId ? await ownPending(actor, row.id, conversationId) : null;
     let note: string | null = null;
-    if (conversationId && pending && !(await onClaude(actor, conversationId))) {
+    if (conversationId && pending && !(await onAgent(actor, conversationId))) {
       await failMail(actor, row, mailbox, MODEL_MOVED, options);
       return;
     }
@@ -728,7 +730,7 @@ export async function processAgentMail(actor: UserActor, mailId: string, options
       then = null;
       return;
     }
-    if (existing && !(await onClaude(actor, existing))) {
+    if (existing && !(await onAgent(actor, existing))) {
       await failMail(actor, row, mailbox, MODEL_MOVED, options);
       then = null;
       return;

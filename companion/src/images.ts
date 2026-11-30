@@ -23,37 +23,68 @@ function safeName(name: string) {
   return basename(name).replace(/[^\w.-]+/g, "_").slice(0, 120) || "image";
 }
 
+type Saved = { saved: string; bytes: Buffer; files: string };
+
+async function download(image: CompanionImage, folder: string, fetchImpl?: typeof fetch): Promise<Saved | null> {
+  const files = join(folder, "files");
+  await mkdir(files, { recursive: true, mode: 0o700 });
+  const saved = join(files, `${image.fileId}-${safeName(image.name)}`);
+  try {
+    const response = await (fetchImpl ?? fetch)(image.url, { signal: AbortSignal.timeout(120_000) });
+    if (!response.ok) throw new Error(String(response.status));
+    const bytes = Buffer.from(await response.arrayBuffer());
+    await writeFile(saved, bytes, { mode: 0o600 });
+    return { saved, bytes, files };
+  } catch {
+    return null;
+  }
+}
+
+function converter(convert: ConvertImage | null | undefined) {
+  return convert === undefined ? (process.platform === "darwin" ? sipsConvert : null) : convert;
+}
+
+async function asJpeg(image: CompanionImage, saved: Saved, convert: ConvertImage | null): Promise<{ path: string; bytes: Buffer } | null> {
+  if (!convert) return null;
+  const output = join(saved.files, `${image.fileId}-${safeName(image.name).replace(/\.[^.]*$/, "")}.jpg`);
+  try {
+    await convert(saved.saved, output);
+    return { path: output, bytes: await readFile(output) };
+  } catch {
+    await rm(output, { force: true });
+    return null;
+  }
+}
+
+const notDownloaded = (image: CompanionImage): TextBlock => ({ type: "text", text: `[Orbit note: the image ${image.name} couldn't be downloaded.]` });
+
 export async function imageBlock(
   image: CompanionImage,
   folder: string,
   deps: { fetchImpl?: typeof fetch; convert?: ConvertImage | null } = {},
 ): Promise<ImageBlock | TextBlock> {
-  const files = join(folder, "files");
-  await mkdir(files, { recursive: true, mode: 0o700 });
-  const saved = join(files, `${image.fileId}-${safeName(image.name)}`);
-  let bytes: Buffer;
-  try {
-    const response = await (deps.fetchImpl ?? fetch)(image.url, { signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) throw new Error(String(response.status));
-    bytes = Buffer.from(await response.arrayBuffer());
-    await writeFile(saved, bytes, { mode: 0o600 });
-  } catch {
-    return { type: "text", text: `[Orbit note: the image ${image.name} couldn't be downloaded.]` };
-  }
+  const saved = await download(image, folder, deps.fetchImpl);
+  if (!saved) return notDownloaded(image);
   const type = image.mediaType.toLowerCase();
-  if (SENDABLE.has(type) && bytes.byteLength <= IMAGE_MAX_BYTES) {
-    return { type: "image", source: { type: "base64", media_type: type as ImageBlock["source"]["media_type"], data: bytes.toString("base64") } };
+  if (SENDABLE.has(type) && saved.bytes.byteLength <= IMAGE_MAX_BYTES) {
+    return { type: "image", source: { type: "base64", media_type: type as ImageBlock["source"]["media_type"], data: saved.bytes.toString("base64") } };
   }
-  const convert = deps.convert === undefined ? (process.platform === "darwin" ? sipsConvert : null) : deps.convert;
-  if (convert) {
-    const output = join(files, `${image.fileId}-${safeName(image.name).replace(/\.[^.]*$/, "")}.jpg`);
-    try {
-      await convert(saved, output);
-      const converted = await readFile(output);
-      if (converted.byteLength <= IMAGE_MAX_BYTES) return { type: "image", source: { type: "base64", media_type: "image/jpeg", data: converted.toString("base64") } };
-    } catch {
-      await rm(output, { force: true });
-    }
-  }
-  return { type: "text", text: `[Orbit note: the image ${image.name} is saved at ${saved}. Open it with the Read tool to see it.]` };
+  const converted = await asJpeg(image, saved, converter(deps.convert));
+  if (converted && converted.bytes.byteLength <= IMAGE_MAX_BYTES) return { type: "image", source: { type: "base64", media_type: "image/jpeg", data: converted.bytes.toString("base64") } };
+  return { type: "text", text: `[Orbit note: the image ${image.name} is saved at ${saved.saved}. Open it with the Read tool to see it.]` };
+}
+
+export type LocalImage = { type: "localImage"; path: string };
+
+export async function imageFile(
+  image: CompanionImage,
+  folder: string,
+  deps: { fetchImpl?: typeof fetch; convert?: ConvertImage | null } = {},
+): Promise<LocalImage | TextBlock> {
+  const saved = await download(image, folder, deps.fetchImpl);
+  if (!saved) return notDownloaded(image);
+  if (SENDABLE.has(image.mediaType.toLowerCase())) return { type: "localImage", path: saved.saved };
+  const converted = await asJpeg(image, saved, converter(deps.convert));
+  if (converted) return { type: "localImage", path: converted.path };
+  return { type: "text", text: `[Orbit note: the image ${image.name} is saved at ${saved.saved}.]` };
 }

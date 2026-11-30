@@ -1,7 +1,7 @@
 {
   "name": "orbit-agent",
-  "version": "2.0.1",
-  "description": "Runs Claude Code sessions with your own Claude login for the Orbit assistant.",
+  "version": "2.1.0",
+  "description": "Runs Claude Code and Codex sessions with your own Claude and ChatGPT logins for the Orbit assistant.",
   "type": "module",
   "bin": {
     "orbit-agent": "dist/orbit-agent.mjs"

@@ -7,7 +7,7 @@ import { scopesForRole } from "@/lib/crm/scopes";
 import { hashToken } from "@/lib/crm/tokens";
 import type { UserActor } from "@/lib/crm/types";
 import { query } from "@/lib/db/pool";
-import { AGENT_VERSION_HEADER, SESSIONS_FROM_VERSION } from "@/companion/src/protocol";
+import { AGENT_VERSION_HEADER, MINIMUM_AGENT_VERSION, type AgentAccounts } from "@/companion/src/protocol";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -21,11 +21,12 @@ export type CompanionSummary = {
   lastSeenAt: string | null;
   online: boolean;
   outdated: boolean;
+  accounts: AgentAccounts;
 };
 
 export type AuthenticatedCompanion = { companionId: string; name: string; actor: UserActor; version: string | null };
 
-type CompanionRow = { id: string; name: string; created_at: Date | string; last_seen_at: Date | string | null; version: string | null };
+type CompanionRow = { id: string; name: string; created_at: Date | string; last_seen_at: Date | string | null; version: string | null; accounts: Record<string, unknown> | null };
 
 function normaliseCode(code: string) {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -44,7 +45,8 @@ function summary(row: CompanionRow, now = Date.now()): CompanionSummary {
     createdAt: iso(row.created_at) ?? new Date(now).toISOString(),
     lastSeenAt: lastSeen,
     online: Boolean(lastSeen && now - new Date(lastSeen).getTime() < ONLINE_WINDOW_MS),
-    outdated: versionBefore(row.version, SESSIONS_FROM_VERSION),
+    outdated: versionBefore(row.version, MINIMUM_AGENT_VERSION),
+    accounts: { claude: row.accounts?.claude === true, codex: row.accounts?.codex === true },
   };
 }
 
@@ -64,7 +66,7 @@ export async function createPairingCode(actor: UserActor) {
 export async function listCompanions(actor: UserActor): Promise<CompanionSummary[]> {
   return withActor(actor, async (db) => {
     const result = await db.query<CompanionRow>(
-      `select id, name, created_at, last_seen_at, version from crm.ai_companions
+      `select id, name, created_at, last_seen_at, version, accounts from crm.ai_companions
        where user_id = $1 and revoked_at is null order by created_at`,
       [actor.userId],
     );
@@ -80,6 +82,14 @@ export async function companionOnline(actor: UserActor) {
 export async function companionOutdated(actor: UserActor) {
   const companions = await listCompanions(actor);
   return companions.length > 0 && companions.every((companion) => companion.outdated);
+}
+
+export async function saveAgentAccounts(auth: AuthenticatedCompanion, body: Record<string, unknown>) {
+  const accounts: AgentAccounts = { claude: body.claude === true, codex: body.codex === true };
+  await withActor(auth.actor, (db) =>
+    db.query("update crm.ai_companions set accounts = $2::jsonb where id = $1 and user_id = $3 and revoked_at is null", [auth.companionId, JSON.stringify(accounts), auth.actor.userId]),
+  );
+  return accounts;
 }
 
 export async function revokeCompanion(actor: UserActor, id: unknown) {
@@ -163,7 +173,7 @@ function sinceText(iso: string, now: number) {
 export async function companionOfflineMessage(actor: UserActor, now = Date.now()) {
   const companions = await listCompanions(actor);
   if (companions.length === 0) {
-    return "Pair your Mac in Settings › Connections to use your Claude account.";
+    return "Pair your Mac in Settings › Connections to use your Claude or ChatGPT account.";
   }
   const latest = companions
     .filter((companion) => companion.lastSeenAt)

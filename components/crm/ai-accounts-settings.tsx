@@ -1,18 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import Button, { buttonVariants } from "@/components/_ui/button";
+import Button from "@/components/_ui/button";
 import { SettingsCard } from "@/components/crm/settings-ui";
-import {
-  createPairingCodeAction,
-  disconnectAiAccountAction,
-  listCompanionsAction,
-  pollChatGptAction,
-  revokeCompanionAction,
-  startChatGptAction,
-} from "@/app/(crm)/settings/ai-accounts";
-import type { AiAccountSummary } from "@/lib/ai-accounts/store";
+import { createPairingCodeAction, listCompanionsAction, revokeCompanionAction } from "@/app/(crm)/settings/ai-accounts";
 import type { CompanionSummary } from "@/lib/companion/pairing";
 import { formatWhen } from "@/lib/companies";
 import { cn, GENERIC_ERROR } from "@/lib/utils";
@@ -62,117 +54,6 @@ function Row({
   );
 }
 
-function ChatGptRow({ account }: { account: AiAccountSummary }) {
-  const router = useRouter();
-  const [code, setCode] = useState<{ userCode: string; url: string; intervalMs: number } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const live = useRef(0);
-
-  useEffect(() => {
-    if (!code) return;
-    const run = ++live.current;
-    let timer = 0;
-    const tick = async () => {
-      const result = await pollChatGptAction().catch(() => ({ status: "pending" as const }));
-      if (run !== live.current) return;
-      if (result.status === "connected") {
-        setCode(null);
-        router.refresh();
-        return;
-      }
-      if (result.status === "failed") {
-        setCode(null);
-        setError("error" in result && result.error ? result.error : "ChatGPT sign-in failed.");
-        return;
-      }
-      timer = window.setTimeout(tick, code.intervalMs);
-    };
-    timer = window.setTimeout(tick, code.intervalMs);
-    return () => {
-      live.current += 1;
-      window.clearTimeout(timer);
-    };
-  }, [code, router]);
-
-  async function start() {
-    setBusy(true);
-    setError(null);
-    const result = await startChatGptAction().catch(() => ({ error: GENERIC_ERROR }));
-    setBusy(false);
-    if ("error" in result) setError(result.error);
-    else setCode(result);
-  }
-
-  async function disconnect() {
-    setBusy(true);
-    const result = await disconnectAiAccountAction("chatgpt").catch(() => ({ error: GENERIC_ERROR }));
-    setBusy(false);
-    if (result.error) setError(result.error);
-    else router.refresh();
-  }
-
-  async function copy() {
-    if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code.userCode);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {}
-  }
-
-  return (
-    <Row
-      title="ChatGPT"
-      on={account.connected}
-      status={account.connected ? `Connected${account.label ? ` as ${account.label}` : ""}` : "Not connected"}
-      action={
-        code ? (
-          <Button variant="ghost" size="sm" onClick={() => setCode(null)}>
-            Cancel
-          </Button>
-        ) : account.connected ? (
-          <Button variant="secondary" size="sm" disabled={busy} onClick={disconnect}>
-            Disconnect
-          </Button>
-        ) : (
-          <Button variant="primary" size="sm" disabled={busy} onClick={start}>
-            Connect
-          </Button>
-        )
-      }
-    >
-      {code && (
-        <div className="flex flex-col gap-3 rounded-lg bg-white/[0.03] p-3.5">
-          <p className="caption-style text-subtle leading-[1.4]">
-            Sign in to ChatGPT and enter this code.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={copy}
-              className="text-foreground rounded-lg bg-white/[0.06] px-3 py-1.5 font-mono text-[16px] tracking-[0.12em] transition-colors duration-150 hover:bg-white/[0.1]"
-              aria-label={`Copy code ${code.userCode}`}
-            >
-              {code.userCode}
-            </button>
-            <span className="caption-style text-subtle">{copied ? "Copied" : "Copy"}</span>
-          </div>
-          <div className="flex items-center gap-3">
-            <a href={code.url} target="_blank" rel="noreferrer" className={buttonVariants({ variant: "primary", size: "sm" })}>
-              Open ChatGPT sign-in
-            </a>
-            <span className="caption-style text-subtle">Waiting for approval…</span>
-          </div>
-        </div>
-      )}
-      {account.lastError && account.connected && <p className="caption-style text-danger leading-[1.4]">{account.lastError}</p>}
-      {error && <p className="caption-style text-danger leading-[1.4]">{error}</p>}
-    </Row>
-  );
-}
-
 function CopyLine({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
 
@@ -198,6 +79,48 @@ function agentCommand(origin: string, code?: string) {
   const base = `npx -y --package=${agentPackageUrl(origin)} orbit-agent`;
   const pair = code ? ` --pair ${code}` : "";
   return `${base}${pair}${origin === PRODUCTION_URL ? "" : ` --url ${origin}`} --install`;
+}
+
+const noSubscription = () => () => undefined;
+
+function codexLogin(origin: string) {
+  return `npx -y --package=${agentPackageUrl(origin)} orbit-agent --login codex`;
+}
+
+function ChatGptRow({ companions }: { companions: CompanionSummary[] }) {
+  const origin = useSyncExternalStore(
+    noSubscription,
+    () => window.location.origin,
+    () => PRODUCTION_URL,
+  );
+  const signedIn = companions.find((companion) => companion.accounts.codex && companion.online) ?? companions.find((companion) => companion.accounts.codex);
+
+  return (
+    <Row
+      id="chatgpt"
+      title="ChatGPT"
+      on={Boolean(signedIn?.online)}
+      status={
+        signedIn
+          ? signedIn.online
+            ? `Signed in on ${signedIn.name}`
+            : `Signed in on ${signedIn.name}, not running`
+          : companions.length > 0
+            ? "Not signed in on Orbit Agent"
+            : "Not connected"
+      }
+      detail="Through Codex on your Mac"
+      action={null}
+    >
+      {!signedIn && companions.length === 0 && <span className="caption-style text-subtle leading-[1.4]">Pair a Mac above first.</span>}
+      {!signedIn && companions.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <span className="caption-style text-subtle leading-[1.4]">Install Codex on your Mac, then run this in Terminal:</span>
+          <CopyLine text={codexLogin(origin)} />
+        </div>
+      )}
+    </Row>
+  );
 }
 
 function AgentRow({ companions }: { companions: CompanionSummary[] }) {
@@ -328,8 +251,7 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
   );
 }
 
-export default function AiAccountsSettings({ accounts, companions }: { accounts: AiAccountSummary[]; companions: CompanionSummary[] }) {
-  const chatgpt = accounts.find((account) => account.provider === "chatgpt");
+export default function AiAccountsSettings({ companions }: { companions: CompanionSummary[] }) {
   return (
     <SettingsCard
       id="ai-accounts"
@@ -338,7 +260,7 @@ export default function AiAccountsSettings({ accounts, companions }: { accounts:
     >
       <div className="flex flex-col gap-5">
         <AgentRow companions={companions} />
-        {chatgpt && <ChatGptRow account={chatgpt} />}
+        <ChatGptRow companions={companions} />
       </div>
     </SettingsCard>
   );

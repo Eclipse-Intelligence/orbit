@@ -2,6 +2,8 @@ import {
   DECLINED,
   EXPIRED,
   MAX_POSTS,
+  QUESTION_TOOLS,
+  claudeGrants,
   type CompanionDecision,
   type CompanionImage,
   type CompanionInput,
@@ -91,7 +93,7 @@ function args(raw: string) {
 }
 
 export function cutMarker(cut: number) {
-  return `\n[Cut ${cut.toLocaleString("en-GB")} characters from Orbit's copy. Claude received all of it.]`;
+  return `\n[Cut ${cut.toLocaleString("en-GB")} characters from Orbit's copy. The model received all of it.]`;
 }
 
 export function kept(text: string, total = text.length) {
@@ -406,8 +408,18 @@ export function cleanGranted(value: unknown): GrantedPermission[] {
       return directories.length > 0 ? [{ type: "addDirectories", directories }] : [];
     }
     if (entry.type === "setMode" && entry.mode === "acceptEdits") return [{ type: "setMode", mode: "acceptEdits" }];
+    if (entry.type === "codexSession") return [{ type: "codexSession" }];
+    if (entry.type === "codexRule" && Array.isArray(entry.command) && entry.command.length > 0 && entry.command.every((part) => typeof part === "string")) {
+      return [{ type: "codexRule", command: (entry.command as string[]).slice(0, 100).map((part) => part.slice(0, 2_000)) }];
+    }
     return [];
   });
+}
+
+export function grantLine(granted: GrantedPermission[]) {
+  const rule = granted.find((entry): entry is Extract<GrantedPermission, { type: "codexRule" }> => entry.type === "codexRule");
+  if (rule) return `Always allow: any command starting with "${rule.command.join(" ")}", in every chat.`;
+  return null;
 }
 
 export function readCompanionPermission(body: Record<string, unknown>): CompanionPermission | null {
@@ -429,10 +441,10 @@ export function readCompanionPermission(body: Record<string, unknown>): Companio
 }
 
 function questionsOf(input: Record<string, unknown>): AgentQuestion[] {
-  return (Array.isArray(input.questions) ? input.questions : []).slice(0, 4).flatMap((raw) => {
+  return (Array.isArray(input.questions) ? input.questions : []).flatMap((raw) => {
     const question = record(raw);
     if (typeof question.question !== "string") return [];
-    const options = (Array.isArray(question.options) ? question.options : []).slice(0, 6).flatMap((entry) => {
+    const options = (Array.isArray(question.options) ? question.options : []).flatMap((entry) => {
       const option = record(entry);
       return typeof option.label === "string" ? [{ label: option.label, description: typeof option.description === "string" ? option.description : "" }] : [];
     });
@@ -595,8 +607,9 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
 
   if (permission.toolName.startsWith(ORBIT_PREFIX)) return orbitPermission(auth, jobId, job, permission, permission.toolName.slice(ORBIT_PREFIX.length));
 
-  if (permission.toolName === "AskUserQuestion" && email) return { decision: { behavior: "deny", message: EMAIL_QUESTION } };
-  const kind: AgentCardKind = permission.toolName === "AskUserQuestion" ? "question" : permission.toolName === "ExitPlanMode" ? "plan" : "tool";
+  const asks = QUESTION_TOOLS.includes(permission.toolName);
+  if (asks && email) return { decision: { behavior: "deny", message: EMAIL_QUESTION } };
+  const kind: AgentCardKind = asks ? "question" : permission.toolName === "ExitPlanMode" ? "plan" : "tool";
   const questions = kind === "question" ? questionsOf(permission.input) : undefined;
   const plan = kind === "plan" && typeof permission.input.plan === "string" ? permission.input.plan : undefined;
   const card: AssistantAction = {
@@ -605,9 +618,13 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
     title: kind === "question" ? questions?.[0]?.header || "Question" : kind === "plan" ? "Plan" : permission.title || permission.displayName || agentToolLabel(permission.toolName, permission.input),
     lines:
       kind === "tool"
-        ? [permission.description, ...agentToolLines(permission.toolName, permission.input), permission.decisionReason, permission.blockedPath ? `Path: ${permission.blockedPath}` : undefined].filter(
-            (line): line is string => Boolean(line),
-          )
+        ? [
+            permission.description,
+            ...agentToolLines(permission.toolName, permission.input),
+            permission.decisionReason,
+            permission.blockedPath ? `Path: ${permission.blockedPath}` : undefined,
+            grantLine(permission.granted),
+          ].filter((line): line is string => Boolean(line))
         : [],
     status: "pending",
     agent: {
@@ -789,8 +806,9 @@ export async function answerAgentCard(
       patch = { status: "done", startedAt: new Date().toISOString(), agent: { decision } };
     }
     if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [agent.jobId, options.agentMailId]);
-    if (decision.behavior === "allow" && decision.granted && decision.granted.length > 0) {
-      await db.query("update crm.assistant_conversations set agent_rules = agent_rules || $2::jsonb where id = $1", [input.conversationId, JSON.stringify(decision.granted)]);
+    const kept = decision.behavior === "allow" ? claudeGrants(decision.granted ?? []) : [];
+    if (kept.length > 0) {
+      await db.query("update crm.assistant_conversations set agent_rules = agent_rules || $2::jsonb where id = $1", [input.conversationId, JSON.stringify(kept)]);
     }
     return { state: "settled", actions: await patchCard(db, row.id, card.id, patch) };
   });

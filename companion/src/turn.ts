@@ -18,6 +18,7 @@ import type {
   GrantedPermission,
   StepCall,
 } from "./protocol";
+import { claudeGrants } from "./protocol";
 import { shapeFor } from "./schema";
 
 export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool">;
@@ -87,7 +88,7 @@ function text(content: unknown): string {
     .join("");
 }
 
-function collectSources(value: unknown, into: Map<string, CompanionSource>, depth = 0) {
+export function collectSources(value: unknown, into: Map<string, CompanionSource>, depth = 0) {
   if (!value || typeof value !== "object" || depth > 6 || into.size >= 30) return;
   if (Array.isArray(value)) {
     for (const item of value) collectSources(item, into, depth + 1);
@@ -121,7 +122,7 @@ export function grantedFromSuggestions(suggestions: PermissionUpdate[] | undefin
 }
 
 function sdkUpdates(granted: GrantedPermission[]): PermissionUpdate[] {
-  return granted.map((entry): PermissionUpdate => {
+  return claudeGrants(granted).map((entry): PermissionUpdate => {
     if (entry.type === "addRules") return { type: "addRules", rules: entry.rules, behavior: "allow", destination: "session" };
     if (entry.type === "addDirectories") return { type: "addDirectories", directories: entry.directories, destination: "session" };
     return { type: "setMode", mode: entry.mode, destination: "session" };
@@ -297,7 +298,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     }
   };
 
-  const granted = request.granted ?? [];
+  const granted = claudeGrants(request.granted ?? []);
   const web = request.webSearch ? [] : ["WebSearch"];
   const options: Options = {
     model: request.model,

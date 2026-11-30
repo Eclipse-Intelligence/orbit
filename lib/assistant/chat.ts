@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { AssistantError, StoppedError, complete, type ChatMessage, type ProviderState, type Source, type ToolCall } from "@/lib/assistant/gateway";
-import { assistantModel, settingsFor, startingSettings, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
+import { agentProvider, assistantModel, settingsFor, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
 import { chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
-import { connectedProviders } from "@/lib/ai-accounts/store";
 import { approvalNote, systemPrompt, turnContext } from "@/lib/assistant/prompt";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
 import { docLinkOf } from "@/lib/assistant/doc-link";
@@ -465,13 +464,19 @@ export async function deleteConversation(actor: UserActor, id: string, fetchImpl
   await removeChatObjects(files, fetchImpl);
 }
 
+export const KEEPS_CLAUDE = "This chat uses Claude. Start a new chat to use ChatGPT.";
+export const KEEPS_CHATGPT = "This chat uses ChatGPT. Start a new chat to use Claude.";
+
 async function openConversation(
   actor: UserActor,
   input: { conversationId?: string | null; model: string; reasoning: ReasoningLevel; webSearch: boolean; title?: string },
 ) {
   return withActor(actor, async (db) => {
     if (input.conversationId) {
-      await readConversation(db, actor, input.conversationId);
+      const current = await readConversation(db, actor, input.conversationId);
+      const was = agentProvider(current.model);
+      const now = agentProvider(input.model);
+      if (was && now && was !== now) throw new AssistantError(was === "claude" ? KEEPS_CLAUDE : KEEPS_CHATGPT);
       const result = await db.query<ConversationRow>(
         `update crm.assistant_conversations set model = $2, reasoning = $3, web_search = $4, updated_at = now()
          where id = $1 returning ${CONVERSATION_COLUMNS}`,
@@ -987,6 +992,7 @@ async function newestSeq(actor: UserActor, conversationId: string) {
 async function runCompanionTurn(
   actor: UserActor,
   conversation: ConversationRow,
+  provider: AgentProvider,
   apiModel: string,
   emit: Emit,
   deadline: number,
@@ -1006,6 +1012,7 @@ async function runCompanionTurn(
     actor,
     conversation.id,
     {
+      provider,
       model: apiModel,
       effort: conversation.reasoning as Effort,
       webSearch: conversation.web_search,
@@ -1094,7 +1101,7 @@ export type HeadlessTurn = { agentMailId: string; queued?: (job: { jobId: string
 
 type TurnOptions = { deadline: number; fetchImpl?: typeof fetch; signal?: AbortSignal; headless?: HeadlessTurn; detach?: boolean; runner?: string };
 
-export const HEADLESS_MODEL_ERROR = "Email jobs only run on Orbit Agent, so they need a Claude account model.";
+export const HEADLESS_MODEL_ERROR = "Email jobs only run on Orbit Agent, so they need a Claude or ChatGPT account model.";
 
 async function turnMarker(actor: UserActor, conversationId: string) {
   return withActor(actor, async (db) => {
@@ -1110,8 +1117,8 @@ async function turnMarker(actor: UserActor, conversationId: string) {
 }
 
 export async function connectedSources(actor: UserActor): Promise<ModelSource[]> {
-  const [providers, companions] = await Promise.all([connectedProviders(actor), listCompanions(actor)]);
-  return [...providers, ...(companions.length > 0 ? (["claude"] as const) : [])];
+  const companions = await listCompanions(actor);
+  return [...(companions.length > 0 ? (["claude"] as const) : []), ...(companions.some((companion) => companion.accounts.codex) ? (["chatgpt"] as const) : [])];
 }
 
 export async function lastChatSettings(actor: UserActor): Promise<{ model: string; reasoning: string } | null> {
@@ -1169,7 +1176,7 @@ async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Em
     const failed = await insertMessage(actor, conversation.id, {
       role: "assistant",
       content: failureReply(error.message),
-      ...(assistantModel(conversation.model)?.source === "claude" ? { model: ORBIT_NOTICE_MODEL } : {}),
+      ...(agentProvider(conversation.model) ? { model: ORBIT_NOTICE_MODEL } : {}),
     });
     emit({ type: "message", message: display(failed) });
     return true;
@@ -1200,9 +1207,10 @@ async function runRounds(actor: UserActor, conversation: ConversationRow, emit: 
     if (ids.length > 0) emit({ type: "steered", ids });
     return true;
   };
-  if (chosen?.source === "claude") {
+  const provider = agentProvider(conversation.model);
+  if (chosen && provider) {
     if (!(await pickUp())) return;
-    return runCompanionTurn(actor, conversation, chosen.apiModel, emit, deadline, signal, options.headless, fetchImpl, options.detach);
+    return runCompanionTurn(actor, conversation, provider, chosen.apiModel, emit, deadline, signal, options.headless, fetchImpl, options.detach);
   }
   if (options.headless) throw new AssistantError(HEADLESS_MODEL_ERROR);
   const prompt = await promptFor(actor, conversation, { fetchImpl });
@@ -1403,7 +1411,7 @@ export async function sendMessage(
       throw new AssistantError(
         picked.source === "claude"
           ? "To use your Claude account, pair your Mac in Settings › Connections, or pick one of Orbit's models."
-          : "To use your ChatGPT account, connect it in Settings › Connections, or pick one of Orbit's models.",
+          : "To use your ChatGPT account, sign in to ChatGPT on Orbit Agent. See Settings › Connections.",
       );
     }
   }
@@ -1423,7 +1431,7 @@ export async function sendMessage(
     const earlier = (await takeWaiting(actor, conversation.id, null)) ?? [];
     if (earlier.length > 0) emit({ type: "steered", ids: earlier });
   }
-  if (assistantModel(conversation.model)?.source === "claude") await withActor(actor, (db) => cancelConversationJobs(db, conversation.id));
+  if (agentProvider(conversation.model)) await withActor(actor, (db) => cancelConversationJobs(db, conversation.id));
   const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, pageContext: page });
   emit({ type: "user", message: display(user) });
   await runTurns(actor, conversation, emit, options, "turn");
@@ -1457,12 +1465,12 @@ async function stoppedTurn(actor: UserActor, conversation: ConversationRow) {
   });
 }
 
-async function answerWaiting(actor: UserActor, conversationId: string, deadline: number, onlyClaude: boolean, fetchImpl?: typeof fetch) {
+async function answerWaiting(actor: UserActor, conversationId: string, deadline: number, onlyAgent: boolean, fetchImpl?: typeof fetch) {
   const conversation = await withActor(actor, (db) => readConversation(db, actor, conversationId));
-  const claude = assistantModel(conversation.model)?.source === "claude";
-  if ((onlyClaude && !claude) || conversation.email) return false;
+  const onAgent = agentProvider(conversation.model) !== null;
+  if ((onlyAgent && !onAgent) || conversation.email) return false;
   if (!(await steersReady(actor, conversationId))) return false;
-  return runTurns(actor, conversation, () => undefined, { deadline, detach: claude, fetchImpl }, "steers");
+  return runTurns(actor, conversation, () => undefined, { deadline, detach: onAgent, fetchImpl }, "steers");
 }
 
 const SWEEP_TURN_MS = 240_000;

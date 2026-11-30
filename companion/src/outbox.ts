@@ -8,9 +8,9 @@ type NewPost = Unnumbered | Omit<ResultPost, "seq" | "part" | "parts" | "length"
 
 export const PART_CHARS = 500_000;
 export const BATCH_BYTES = 3_000_000;
-export const UNSAVED_STEP = "[Orbit couldn't save this step. Claude received it.]";
-export const UNSAVED_RESULT = "[Orbit couldn't save this result. Claude received it.]";
-export const UNSAVED_PART = "\n[Orbit couldn't save part of this result. Claude received all of it.]";
+export const UNSAVED_STEP = "[Orbit couldn't save this step. The model received it.]";
+export const UNSAVED_RESULT = "[Orbit couldn't save this result. The model received it.]";
+export const UNSAVED_PART = "\n[Orbit couldn't save part of this result. The model received all of it.]";
 const RETRY_FIRST_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 

@@ -813,7 +813,7 @@ The model picker groups models by where they run:
 | --- | --- | --- |
 | Orbit | Sonnet 5.5 (default), Opus 5.5, Haiku 5.5, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, Grok 4.7, Gemini 4 Argon | The llmapi.ai gateway (OpenAI-compatible chat completions) with `LLM_API_KEY` |
 | Claude account | Fable 5.2, Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5 | Orbit Agent on your Mac, on your Claude plan (below) |
-| ChatGPT account | GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Astra, GPT-6 Luna | Your ChatGPT sign-in (below) |
+| ChatGPT account | GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Astra, GPT-6 Luna | Codex on your Mac through Orbit Agent (below) |
 
 The account groups only appear once the account is connected. Reasoning is Low, Medium (default), High, Extra high or Max. Each model offers only the levels it supports: Gemini goes up to High, and Grok and ChatGPT models go up to Extra high. A level a model doesn't support drops to the nearest lower one it does. A new chat starts on the model and reasoning of the last chat you sent a message in, on any device (email threads to Orbit Agent don't count), as long as that model's account is still connected; otherwise on the last choice in this browser, else Sonnet 5.5. The dock remembers web search in the browser.
 
@@ -905,13 +905,6 @@ The assistant does not read `LLM_MODEL`; that only sets the default for call sum
 
 Settings › Connections, AI accounts lets each person use their own Claude or ChatGPT plan in the assistant. Models from a connected account appear in the model picker, and usage counts against that plan. Accounts are per person: nobody else in the workspace can use or see yours.
 
-### ChatGPT
-
-1. Choose Connect next to ChatGPT. Orbit shows a code and an Open ChatGPT sign-in button (`https://auth.openai.com/codex/device`).
-2. Sign in there and enter the code. The Settings page checks every few seconds and shows Connected as <your email> once you approve. The code lasts 15 minutes.
-
-Orbit uses the device sign-in from OpenAI's Codex and needs a ChatGPT account attached to the sign-in. The access and refresh tokens are encrypted with `APP_SECRET`. A token is refreshed when it has less than two minutes left, or once when ChatGPT answers 401; if renewal fails, Settings shows the error and the assistant asks you to reconnect. Assistant turns on GPT-6.1 Sol, GPT-6 Astra or GPT-6 Luna go to ChatGPT's Codex Responses endpoint (`https://chatgpt.com/backend-api/codex/responses`) with `store: false`. Disconnect deletes the tokens.
-
 ### Claude (Orbit Agent)
 
 Claude account models run through Orbit Agent, a small command-line program on your Mac. It runs Claude Code with your own Claude login, so it only works while it is running. Each person has one Orbit Agent: pairing a new one unpairs the old one.
@@ -920,7 +913,7 @@ Claude account models run through Orbit Agent, a small command-line program on y
 2. In Settings › Connections, AI accounts, choose Pair a Mac. Orbit shows a command with a one-time code that works for 10 minutes:
 
    ```bash
-   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.0.1.tgz orbit-agent --pair ABCD-EFGH --install
+   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.1.0.tgz orbit-agent --pair ABCD-EFGH --install
    ```
 
    The version in the address is the one current when the command was shown. Every `/downloads/orbit-agent-<version>.tgz` address serves the current package (a rewrite in `next.config.ts`), so an older command or an installed agent never gets a 404. On any other Orbit address the command uses that address for the package and adds `--url <address>`.
@@ -934,14 +927,21 @@ The command ends with `--install`, which sets Orbit Agent up as a background ser
 | `--url URL` | Orbit address. Default `https://orbit.geteclipse.co`. |
 | `--name NAME` | How the Mac appears in Orbit. Default: the computer's host name. |
 | `--login` | Sign in to Claude for Orbit Agent. |
+| `--login codex` | Sign in to ChatGPT for Orbit Agent, through Codex. |
 | `--install` | Set Orbit Agent up as a background service (LaunchAgent) and start it. |
 | `--uninstall` | Stop the background service and remove it. |
 | `--logout` | Forget this Mac's pairing. |
 | `--help`, `--version` | Show help or the version. |
 
-On start it checks that Claude is signed in for Orbit Agent, and says so if Claude Code is using an API key rather than your plan. Settings lists each paired Mac as Running, or with when it was last seen, and says when it needs updating. Remove unpairs a Mac at once; the agent then stops and asks to be paired again. If no paired Mac is running, a Claude turn ends with "Start Orbit Agent on your Mac to use your Claude account." An Orbit Agent older than 2.0.0 gets no work: Orbit tells it, and the chat, to update.
+On start it checks whether Claude and ChatGPT are signed in for Orbit Agent (at least one must be), says so if either is using an API key rather than your plan, and tells Orbit which are signed in. It checks again every ten minutes and after `--login`. Settings lists each paired Mac as Running, or with when it was last seen, and says when it needs updating. Remove unpairs a Mac at once; the agent then stops and asks to be paired again. If no paired Mac is running, a Claude turn ends with "Start Orbit Agent on your Mac to use your Claude account." An Orbit Agent older than 2.1.0 gets no work: Orbit tells it, and the chat, to update.
 
 Claude in Orbit is Claude Code as it runs in a terminal. Each chat has its own Claude Code session and its own folder (`~/.config/orbit-agent/chats/<chat id>`), and the agent runs several chats at once. Orbit Agent keeps its own Claude Code settings folder, `~/.config/orbit-agent/claude` (`CLAUDE_CONFIG_DIR`), with your Claude login, your user settings and MCP servers, and `cleanupPeriodDays` set to 36,500 so sessions are kept. Claude Code uses its own system prompt with Orbit's instructions added, its built-in tools (Bash, file edits and the rest), Orbit's tools, and web search when it is on. Whenever Claude Code would ask permission in a terminal, Orbit shows the question as a card, and Orbit's own changes always ask. Orbit Agent removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY` from the environment it gives Claude Code, so Claude Code uses your Claude login. Bash runs as your user on the Mac, so cards are the only guard.
+
+### ChatGPT (Orbit Agent)
+
+ChatGPT account models also run through Orbit Agent, using Codex with your ChatGPT plan. Install Codex on the Mac (`npm install -g @openai/codex`), then run `orbit-agent --login codex` (Settings › Connections shows the full command). It signs Codex in to ChatGPT in Orbit Agent's own Codex folder, `~/.config/orbit-agent/codex` (`CODEX_HOME`), separate from any Codex you use in Terminal. ChatGPT models appear in the picker once Orbit Agent reports Codex signed in.
+
+ChatGPT in Orbit is Codex as it runs in a terminal: each chat is one Codex thread, resumed every message, with Codex's own prompt, tools, compaction and approval rules, Orbit's instructions added, and Orbit's tools through a local MCP server on the Mac. Whenever Codex would ask in a terminal, Orbit shows a card. Orbit Agent removes `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL` from Codex's environment, so it uses your ChatGPT login. A chat keeps its provider: start a new chat to move between Claude and ChatGPT.
 
 ### Assistant and Orbit Agent routes
 
@@ -962,7 +962,7 @@ Claude in Orbit is Claude Code as it runs in a terminal. Each chat has its own C
 | `POST` | `/api/companion/jobs/{id}/complete` | `Authorization: Bearer oa_…`, job claimed by this Mac | Ends the job |
 | `POST` | `/api/companion/jobs/{id}/fail` | `Authorization: Bearer oa_…`, job claimed by this Mac | Marks the job failed with a message |
 
-Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.0.0 (it sends its version in `x-orbit-agent-version`) with a 426 and the command to update.
+Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.1.0 (it sends its version in `x-orbit-agent-version`) with a 426 and the command to update.
 
 ### Agent mailbox (email Orbit)
 

@@ -30,7 +30,7 @@ import { HEADLESS_MODEL_ERROR, getConversation, listConversations, sendMessage, 
 import { EMAIL_POLICY, needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { ASSISTANT_TOOLS, runTool } from "@/lib/assistant/tools";
 import { EXPIRED_MESSAGE, expireStaleJobs } from "@/lib/companion/jobs";
-import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { saveAgentAccounts, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { decryptSecret } from "@/lib/crypto/secret";
 import { createCompany } from "@/lib/crm/companies";
 import { CrmError } from "@/lib/crm/errors";
@@ -1277,6 +1277,26 @@ describe("email jobs on Orbit Agent", () => {
       headless: { agentMailId: row.id },
     });
     assert.ok((await getConversation(owner, row.conversation_id!)).messages.at(-1)!.content.includes(HEADLESS_MODEL_ERROR));
+  });
+
+  it("runs a chat on a ChatGPT account model as a Codex job, and puts Codex's questions in the reply", async () => {
+    const email = await deliver(services, inbox, { subject: "Codex", text: "Hello." });
+    await runOnMac(mac, services, answer("Hi."));
+    const row = await mailRow(email.messageId);
+    await saveAgentAccounts(mac, { claude: true, codex: true });
+    await getAdminPool().query("update crm.assistant_conversations set model = 'chatgpt/gpt-6.1-sol', reasoning = 'high' where id = $1", [row.conversation_id]);
+    const next = await deliver(services, inbox, { subject: "Re: Codex", text: "Which one?", threadId: email.threadId });
+    assert.equal((await mailRow(next.messageId)).status, "working");
+    const work = await claimJob(mac, 5_000);
+    assert.equal(work.job.request.provider, "codex");
+    assert.equal(work.job.request.model, "gpt-6.1-sol");
+    await work.open(Boolean(work.job.sessionId));
+    const question = await work.ask({ toolUseId: "codex_q:1", toolName: "request_user_input", input: { questions: [{ id: "pick", question: "Which?", header: "Pick", options: [] }] } });
+    assert.deepEqual(question, { decision: { behavior: "deny", message: EMAIL_QUESTION } });
+    await work.post({ kind: "step", key: "codex-answer", text: "Which one do you mean?" });
+    await continueSession(work, services, mac, []);
+    assert.match(String(services.repliesTo(next.messageId)[0].body?.text), /Which one do you mean\?/);
+    await saveAgentAccounts(mac, { claude: true, codex: false });
   });
 
   it("gets no reply when stopped in Orbit", async () => {

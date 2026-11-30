@@ -5,6 +5,7 @@ import { join } from "node:path";
 const CONFIG_DIR = join(homedir(), ".config", "orbit-agent");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 export const CLAUDE_DIR = join(CONFIG_DIR, "claude");
+export const CODEX_DIR = join(CONFIG_DIR, "codex");
 const CHATS_DIR = join(CONFIG_DIR, "chats");
 const KEEP_SESSIONS_DAYS = 36_500;
 
@@ -46,6 +47,11 @@ export async function prepareClaude() {
   await keepSessions(join(CLAUDE_DIR, "settings.json"));
   process.env.CLAUDE_CONFIG_DIR = CLAUDE_DIR;
   return CLAUDE_DIR;
+}
+
+export async function prepareCodex() {
+  await mkdir(CODEX_DIR, { recursive: true, mode: 0o700 });
+  return CODEX_DIR;
 }
 
 export async function prepareChats() {
