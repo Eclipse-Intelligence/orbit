@@ -28,7 +28,7 @@ import {
   startCompanion,
 } from "@/lib/companion/jobs";
 import { OUTDATED_AGENT, readObject, requireCompanion } from "@/lib/companion/http";
-import { AGENT_UPDATE_MESSAGE, authenticateCompanion, companionOfflineMessage, createPairingCode, listCompanions, redeemPairing, revokeCompanion, type AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { AGENT_UPDATE_MESSAGE, authenticateCompanion, companionOutdated, companionOfflineMessage, createPairingCode, listCompanions, redeemPairing, revokeCompanion, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { buildPrompt } from "@/lib/companion/transcript";
 import { createCompany } from "@/lib/crm/companies";
 import { chatWorkSettled, createRoom, listMessages } from "@/lib/crm/chat";
@@ -94,6 +94,12 @@ describe("Orbit Agent pairing", () => {
     assert.equal(listed[0].online, true);
     assert.equal(listed[0].outdated, false);
 
+    const outdated = await authenticateCompanion(bearer(paired.token, "2.0.0"));
+    assert.equal(outdated.version, "2.0.0");
+    const afterOld = await listCompanions(owner);
+    assert.equal(afterOld[0].outdated, false);
+    assert.equal(await companionOutdated(owner), false);
+
     await revokeCompanion(owner, listed[0].id);
     await assert.rejects(authenticateCompanion(bearer(paired.token)), /removed from Orbit/);
     await assert.rejects(authenticateCompanion(bearer("oa_made-up")), /removed from Orbit/);
@@ -124,6 +130,7 @@ describe("Orbit Agent pairing", () => {
   it("tells an older Orbit Agent to update instead of handing it work", async () => {
     const person = await createUser("agent-old@orbit.test", "Mark Ridgeon");
     const { token } = await pairMac(person, "Old version");
+    await getAdminPool().query("update crm.ai_companions set version = null where user_id = $1", [person.userId]);
     await assert.rejects(requireCompanion(bearer(token, null)), (error: Error) => error.message === OUTDATED_AGENT);
     await assert.rejects(requireCompanion(bearer(token, "1.7.0")), (error: Error) => error.message === OUTDATED_AGENT);
     assert.equal((await listCompanions(person))[0].outdated, true);
