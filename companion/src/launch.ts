@@ -112,26 +112,43 @@ export async function installLaunchAgent(url: string) {
   await mkdir(dirname(LOG_FILE), { recursive: true });
   await writeFile(PLIST, launchPlist({ npx, url, path: launchPath(npx), log: LOG_FILE }), { mode: 0o644 });
   const domain = `gui/${userInfo().uid}`;
-  launchctl(["bootout", domain, PLIST]);
-  stopStrayAgents();
-  await startService(launchctl, domain, PLIST);
+  await replaceService(launchctl, domain, PLIST, stopStrayAgents);
 }
 
 export const START_TRIES = 10;
 export const START_GAP_MS = 500;
 
-export async function startService(
-  run: (args: string[]) => boolean,
-  domain: string,
-  plist: string,
-  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-) {
+type Launchctl = (args: string[]) => boolean;
+type Wait = (ms: number) => Promise<void>;
+
+const pause: Wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function notStarted(plist: string) {
+  return new Error(`macOS didn't start Orbit Agent. The setup file is at ${plist}.`);
+}
+
+export async function replaceService(run: Launchctl, domain: string, plist: string, stopStrays: () => void, wait: Wait = pause) {
+  const bootedOut = run(["bootout", domain, plist]);
+  stopStrays();
+  if (bootedOut) await serviceGone(run, domain, plist, wait);
+  await startService(run, domain, plist, wait);
+}
+
+export async function serviceGone(run: Launchctl, domain: string, plist: string, wait: Wait = pause) {
+  for (let attempt = 1; attempt <= START_TRIES; attempt += 1) {
+    if (!run(["print", `${domain}/${LABEL}`])) return;
+    if (attempt < START_TRIES) await wait(START_GAP_MS);
+  }
+  throw notStarted(plist);
+}
+
+export async function startService(run: Launchctl, domain: string, plist: string, wait: Wait = pause) {
   for (let attempt = 1; attempt <= START_TRIES; attempt += 1) {
     if (!run(["bootstrap", domain, plist])) run(["load", "-w", plist]);
     if (run(["print", `${domain}/${LABEL}`])) return;
     if (attempt < START_TRIES) await wait(START_GAP_MS);
   }
-  throw new Error(`macOS didn't start Orbit Agent. The setup file is at ${plist}.`);
+  throw notStarted(plist);
 }
 
 export async function uninstallLaunchAgent() {

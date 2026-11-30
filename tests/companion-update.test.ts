@@ -3,7 +3,7 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { after, before, describe, it } from "node:test";
 import { ApiError, createApi } from "@/companion/src/api";
-import { LABEL, REPLACES_ENV, START_GAP_MS, START_TRIES, startService, strayAgents } from "@/companion/src/launch";
+import { LABEL, REPLACES_ENV, START_GAP_MS, START_TRIES, replaceService, startService, strayAgents } from "@/companion/src/launch";
 import { MINIMUM_AGENT_VERSION } from "@/companion/src/protocol";
 import { AGENT_VERSION, agentPackageUrl, versionBefore } from "@/companion/src/release";
 import { UPDATE_EVERY_MS, afterOutdatedStart, installerArgs, runningAsService, trustedPackageUrl, updateWhenOutdated, type UpdateDeps } from "@/companion/src/update";
@@ -267,6 +267,59 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
     assert.equal(never.filter((args) => args[0] === "bootstrap").length, START_TRIES);
     assert.equal(neverWaits.length, START_TRIES - 1);
     assert.ok(START_TRIES * START_GAP_MS >= 5_000);
+  });
+
+  it("waits for the old service to go before starting the new one", async () => {
+    const service = `gui/501/${LABEL}`;
+    const calls: string[][] = [];
+    const waits: number[] = [];
+    let prints = 0;
+    let gone = false;
+    let strays = 0;
+    const lingering = (args: string[]) => {
+      calls.push(args);
+      if (args[0] === "bootout") return true;
+      if (args[0] === "print") {
+        prints += 1;
+        if (prints <= 2) return true;
+        if (!gone) {
+          gone = true;
+          return false;
+        }
+        return true;
+      }
+      if (args[0] === "bootstrap") return gone;
+      return true;
+    };
+    await replaceService(lingering, "gui/501", "/p.plist", () => void (strays += 1), async (ms) => void waits.push(ms));
+    assert.equal(strays, 1);
+    assert.deepEqual(calls, [
+      ["bootout", "gui/501", "/p.plist"],
+      ["print", service],
+      ["print", service],
+      ["print", service],
+      ["bootstrap", "gui/501", "/p.plist"],
+      ["print", service],
+    ]);
+    assert.deepEqual(waits, [START_GAP_MS, START_GAP_MS]);
+
+    const stuck: string[][] = [];
+    await assert.rejects(
+      replaceService((args) => (stuck.push(args), true), "gui/501", "/p.plist", () => undefined, async () => undefined),
+      { message: "macOS didn't start Orbit Agent. The setup file is at /p.plist." },
+    );
+    assert.equal(stuck.filter((args) => args[0] === "print").length, START_TRIES);
+    assert.equal(stuck.filter((args) => args[0] === "bootstrap").length, 0);
+
+    const first: string[][] = [];
+    const firstWaits: number[] = [];
+    await replaceService((args) => (first.push(args), args[0] !== "bootout"), "gui/501", "/p.plist", () => undefined, async (ms) => void firstWaits.push(ms));
+    assert.deepEqual(first, [
+      ["bootout", "gui/501", "/p.plist"],
+      ["bootstrap", "gui/501", "/p.plist"],
+      ["print", service],
+    ]);
+    assert.deepEqual(firstWaits, []);
   });
 
   it("lets the new installer stop the old service it replaces", () => {
