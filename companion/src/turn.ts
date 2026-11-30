@@ -234,12 +234,14 @@ function toPermissionResult(decision: CompanionDecision, input: Record<string, u
 export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<SessionEnding> {
   const { request } = job;
   const abort = new AbortController();
-  deps.signal?.addEventListener("abort", () => abort.abort(deps.signal?.reason), { once: true });
+  if (deps.signal?.aborted) abort.abort(deps.signal.reason);
+  else deps.signal?.addEventListener("abort", () => abort.abort(deps.signal?.reason), { once: true });
   const fatal = deps.fatal ?? (() => false);
   const retryMs = deps.retryMs ?? RETRY_MS;
   const guard = { signal: abort.signal, fatal, retryMs };
 
   const sessionFound = job.sessionId ? await deps.sessionExists(job.sessionId).catch(() => false) : false;
+  if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.");
   const input = await retrying(() => deps.api.open(sessionFound), guard);
   if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
 

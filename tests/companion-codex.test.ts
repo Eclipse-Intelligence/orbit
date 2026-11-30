@@ -13,11 +13,11 @@ import { promptHash } from "@/companion/src/prompt-hash";
 import { readRules, removeRules } from "@/companion/src/rules";
 import type { CompanionCall, CompanionInput, CompanionJob, CompanionPermission, CompanionPost, CompanionSteer } from "@/companion/src/protocol";
 import type { SessionApi } from "@/companion/src/turn";
-import { INSTRUCTIONS_CHANGED, applyCompanionPosts, companionInput, readCompanionPermission, requestCompanionPermission, waitCompanionPermission } from "@/lib/assistant/agent";
+import { INSTRUCTIONS_CHANGED, applyCompanionPosts, cleanGranted, companionInput, readCompanionPermission, requestCompanionPermission, waitCompanionPermission } from "@/lib/assistant/agent";
 import { agentToolLabel, agentToolLines } from "@/lib/assistant/agent-labels";
 import { KEEPS_CLAUDE, answerCard, companionSteers, connectedSources, getConversation, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
-import { NEEDS_APPROVAL, finishCompanionJob, nextCompanionJob, runCompanionTool } from "@/lib/companion/jobs";
-import { listCompanions, removeAgentRule, ruleRemovals, saveAgentAccounts, type AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { NEEDS_APPROVAL, finishCompanionJob, nextCompanionJob, runCompanionTool, startCompanion } from "@/lib/companion/jobs";
+import { fitRules, listCompanions, removeAgentRule, ruleRemovals, saveAgentAccounts, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { requireCompanion } from "@/lib/companion/http";
 import { CrmError } from "@/lib/crm/errors";
 import { POST as postAccounts } from "@/app/api/companion/accounts/route";
@@ -811,12 +811,17 @@ describe("Codex threads, cards and sub-agents: the general rules", () => {
 
   it("follows Codex's sub-agents: their steps, cards and Orbit reads work, and other threads are refused", async () => {
     const sub = randomUUID();
+    const second = randomUUID();
     const outcomes: Record<string, unknown> = {};
     const codex = fakeCodex({
       turns: [
         async (fake, turn) => {
           outcomes.before = await fake.callOrbit("call_early", "search_records", { query: "Acme" }, sub);
-          fake.item("started", { type: "collabAgentToolCall", id: "spawn1", tool: "spawnAgent", status: "inProgress", senderThreadId: fake.thread, receiverThreadIds: [sub], prompt: "Look up Acme", agentsStates: {} });
+          fake.item("started", { type: "collabAgentToolCall", id: "spawn1", tool: "spawnAgent", status: "inProgress", senderThreadId: fake.thread, receiverThreadIds: [], prompt: "Look up Acme", agentsStates: {} });
+          outcomes.beforeSpawned = await fake.callOrbit("call_early2", "search_records", { query: "Acme" }, sub);
+          fake.item("completed", { type: "collabAgentToolCall", id: "spawn1", tool: "spawnAgent", status: "completed", senderThreadId: fake.thread, receiverThreadIds: [sub], prompt: "Look up Acme", agentsStates: {} });
+          fake.item("started", { type: "subAgentActivity", id: "act1", kind: "started", agentThreadId: second, agentPath: "/root/1", model: null, reasoningEffort: null });
+          outcomes.second = await fake.callOrbit("call_second", "search_records", { query: "Beta" }, second);
           fake.notify("item/started", { threadId: sub, turnId: "sub-turn", item: { type: "commandExecution", id: "sub_sh", command: "ls", cwd: "/chat", status: "inProgress" } });
           outcomes.approval = await fake.ask("item/commandExecution/requestApproval", { threadId: sub, turnId: "sub-turn", itemId: "sub_sh", kind: "command", command: "ls", cwd: "/chat" });
           outcomes.read = await fake.callOrbit("call_sub", "search_records", { query: "Acme" }, sub);
@@ -834,13 +839,15 @@ describe("Codex threads, cards and sub-agents: the general rules", () => {
     const drafts: string[] = [];
     await run(codex, api, {}, { onDraft: (text) => drafts.push(text) });
     assert.deepEqual(outcomes.before, { text: WRONG_THREAD, isError: true });
+    assert.deepEqual(outcomes.beforeSpawned, { text: WRONG_THREAD, isError: true });
+    assert.deepEqual(outcomes.second, { text: "ran search_records for call_second", isError: false });
     assert.deepEqual(outcomes.approval, { decision: "accept" });
     assert.deepEqual(outcomes.read, { text: "ran search_records for call_sub", isError: false });
     assert.match(String(outcomes.stranger), /isn't part of this Orbit chat/);
     assert.equal(api.permissions[0].subagent, true);
     assert.deepEqual(
       api.posts.filter((post) => post.kind === "step").map((post) => (post as { key: string }).key),
-      ["spawn1", "sub_sh", "sub_msg"],
+      ["spawn1", "sub_sh"],
     );
     assert.deepEqual(drafts, []);
   });
@@ -864,6 +871,91 @@ describe("Codex threads, cards and sub-agents: the general rules", () => {
   it("puts the end of Codex's own error output in the failure", () => {
     assert.equal(withTail("Codex stopped (exit 1).", "\x1b[31mERROR\x1b[0m config.toml: unknown key\n"), "Codex stopped (exit 1). ERROR config.toml: unknown key");
     assert.equal(withTail("Codex stopped.", "  "), "Codex stopped.");
+  });
+});
+
+describe("Codex round two rules", () => {
+  it("stops before doing anything when Orbit stopped the job during start-up", async () => {
+    const early = new AbortController();
+    early.abort(new Error("Stopped in Orbit."));
+    const before = fakeCodex();
+    await assert.rejects(run(before, fakeApi(), {}, { signal: early.signal }), /Stopped in Orbit/);
+    assert.deepEqual(before.requests, []);
+
+    const during = new AbortController();
+    const starting = fakeCodex();
+    const api = fakeApi();
+    await assert.rejects(
+      runCodexSession(job(), {
+        start: async () => {
+          during.abort(new Error("A newer message replaced this one."));
+          return starting.server;
+        },
+        api,
+        folder,
+        signal: during.signal,
+      }),
+      /newer message/,
+    );
+    assert.ok(!starting.requests.some((request) => request.method === "turn/start" || request.method === "thread/start"));
+    assert.deepEqual(api.opened, []);
+  });
+
+  it("clears without resuming, so /clear works even when the old thread can't be loaded", async () => {
+    const codex = fakeCodex({ resume: () => new RpcError("Codex is busy loading plugins", -32603) });
+    const api = fakeApi({ messages: [{ id: "cmd", text: "/clear", images: [], composed: false }], through: 30, fresh: false });
+    await run(codex, api, { sessionId: oldThread(), clearsThread: true });
+    assert.deepEqual(api.opened, [true]);
+    assert.deepEqual(
+      codex.requests.map((request) => request.method),
+      ["thread/start"],
+    );
+    assert.deepEqual(api.posts, [{ seq: 1, kind: "session", sessionId: codex.thread, through: 30, pending: true, promptHash: promptHash("Be Orbit.") }]);
+  });
+
+  it("records no instructions hash for a bare /compact, a typed command or instructions built from a failed lookup", async () => {
+    const compacted = fakeCodex();
+    const compactApi = fakeApi({ messages: [{ id: "cmd", text: "/compact", images: [], composed: false }], through: 5, fresh: false });
+    await run(compacted, compactApi, { sessionId: oldThread() });
+    assert.equal((compactApi.posts.find((post) => post.kind === "session") as { promptHash?: string }).promptHash, undefined);
+
+    const typed = fakeCodex();
+    const typedApi = fakeApi({ messages: [{ id: "cmd", text: "/review", images: [], composed: false }], through: 5, fresh: false });
+    await run(typed, typedApi, { sessionId: oldThread() });
+    assert.equal((typedApi.posts.find((post) => post.kind === "session") as { promptHash?: string }).promptHash, undefined);
+
+    const shaky = fakeCodex();
+    const shakyApi = fakeApi();
+    await run(shaky, shakyApi, { request: { ...job().request, steady: false } });
+    assert.equal((shakyApi.posts.find((post) => post.kind === "session") as { promptHash?: string }).promptHash, undefined);
+  });
+
+  it("tells Codex when an image couldn't be downloaded instead of failing the message", async () => {
+    const codex = fakeCodex();
+    const api = fakeApi({ messages: [{ id: "m", text: "Look", images: [{ fileId: "f9", name: "gone.png", mediaType: "image/png", url: "https://files.test/gone" }], composed: false }], through: 2, fresh: true });
+    await runCodexSession(job(), { start: async () => codex.server, api, folder, fetchImpl: (async () => new Response("no", { status: 500 })) as typeof fetch });
+    assert.deepEqual(codex.requests.find((request) => request.method === "turn/start")!.params.input, [
+      { type: "text", text: "Look", text_elements: [] },
+      { type: "text", text: "[Orbit note: the image gone.png couldn't be downloaded.]", text_elements: [] },
+    ]);
+  });
+
+  it("answers only POST on the MCP endpoint", async () => {
+    const mcp = await startOrbitMcp(TOOLS, async () => ({ content: "ok", isError: false }));
+    assert.equal((await fetch(mcp.url, { headers: mcp.headers })).status, 405);
+    assert.equal((await fetch(mcp.url)).status, 401);
+    await mcp.close();
+  });
+
+  it("keeps a reported rules list within the column's limit, and drops a rule too big for a card instead of cutting it", () => {
+    const big = Array.from({ length: 1_000 }, (_, index) => [`command-${index}`, "x".repeat(1_000)]);
+    const kept = fitRules(big);
+    assert.ok(Buffer.byteLength(JSON.stringify(kept)) <= 400_000);
+    assert.ok(kept.length > 0 && kept.length < big.length);
+    assert.deepEqual(kept, big.slice(0, kept.length));
+    assert.deepEqual(cleanGranted([{ type: "codexRule", command: ["ok"] }, { type: "codexRule", command: ["x".repeat(2_001)] }, { type: "codexRule", command: Array(101).fill("a") }]), [
+      { type: "codexRule", command: ["ok"] },
+    ]);
   });
 });
 
@@ -996,7 +1088,7 @@ describe("ChatGPT chats on Orbit Agent", () => {
     );
     await saveAgentAccounts(auth, { claude: true, codex: true, extra: "x" } as Record<string, unknown>);
     assert.deepEqual(await connectedSources(owner), ["claude", "chatgpt"]);
-    assert.deepEqual((await listCompanions(owner))[0].accounts, { claude: true, codex: true, codexApiKey: false });
+    assert.deepEqual((await listCompanions(owner))[0].accounts, { claude: true, codex: true });
   });
 
   it("runs a ChatGPT chat as one Codex thread: a write waits for its card and runs once on Orbit's server by call id", async () => {
@@ -1198,6 +1290,8 @@ describe("ChatGPT chats on Orbit Agent", () => {
     assert.deepEqual(answer, { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["touch", "/etc/x"] } } });
     const rules = await getAdminPool().query<{ agent_rules: unknown[] }>("select agent_rules from crm.assistant_conversations where id = $1", [job.conversationId]);
     assert.deepEqual(rules.rows[0].agent_rules, []);
+    const step = (await getConversation(owner, job.conversationId)).messages.find((message) => message.actions.some((action) => action.id === card.id))!;
+    assert.ok(!step.tools.some((tool) => tool.id === "call_touch"), "the card replaces the step's tool chip");
   });
 
   async function chatGptTurn(message: string, scenario: Scenario, options: { conversationId?: string; codex?: FakeCodex; events?: AssistantEvent[]; fatal?: (error: unknown) => boolean } = {}) {
@@ -1442,15 +1536,140 @@ describe("ChatGPT chats on Orbit Agent", () => {
     assert.deepEqual((await listCompanions(owner))[0].accounts, { claude: true, codex: false, codexApiKey: true });
     await saveAgentAccounts(auth, { codex: true, codexApiKey: false, rules: [["touch", "/etc/x"], ["npm", "test"], [], [1]] as unknown as string[][] });
     assert.deepEqual((await listCompanions(owner))[0].rules, [
-      ["touch", "/etc/x"],
-      ["npm", "test"],
+      { command: ["touch", "/etc/x"], removing: false },
+      { command: ["npm", "test"], removing: false },
     ]);
     await removeAgentRule(owner, auth.companionId, ["touch", "/etc/x"]);
     await assert.rejects(removeAgentRule(owner, auth.companionId, ["rm", "-rf"]), /not found/i);
-    assert.deepEqual((await listCompanions(owner))[0].rules, [["npm", "test"]]);
+    assert.deepEqual((await listCompanions(owner))[0].rules, [
+      { command: ["touch", "/etc/x"], removing: true },
+      { command: ["npm", "test"], removing: false },
+    ]);
     assert.deepEqual(await ruleRemovals(auth), [["touch", "/etc/x"]]);
     await saveAgentAccounts(auth, { rules: [["npm", "test"]] });
     assert.deepEqual(await ruleRemovals(auth), []);
-    assert.deepEqual((await listCompanions(owner))[0].rules, [["npm", "test"]]);
+    assert.deepEqual((await listCompanions(owner))[0].rules, [{ command: ["npm", "test"], removing: false }]);
+  });
+
+  it("offers Claude on a paired agent that hasn't reported its accounts, and hides a provider only when the agent says it's signed out", async () => {
+    const other = await createUser("codex-unreported@orbit.test", "Una Reported");
+    const paired = await pairMac(other);
+    assert.deepEqual((await listCompanions(other))[0].accounts, {});
+    assert.deepEqual(await connectedSources(other), ["claude"]);
+    await saveAgentAccounts(paired.auth, { claude: false });
+    assert.deepEqual(await connectedSources(other), []);
+    await saveAgentAccounts(paired.auth, { codex: true });
+    assert.deepEqual(await connectedSources(other), ["chatgpt"]);
+  });
+
+  it("waits for the next real message to resend changed instructions after a bare /compact", async () => {
+    const first = await chatGptTurn("Hello compact", said("Hi."));
+    await finish(first);
+    const conversationId = first.job.conversationId;
+    await getAdminPool().query("update crm.assistant_conversations set agent_prompt_hash = 'older' where id = $1", [conversationId]);
+    const compact = await chatGptTurn("/compact", said("unused"), {
+      conversationId,
+      codex: fakeCodex({ compact: async (fake, turn) => fake.finish(turn.id) }),
+    });
+    await finish(compact);
+    assert.ok(!compact.codex.requests.some((request) => request.method === "turn/start"), "a bare /compact runs no turn");
+    const hash = await getAdminPool().query<{ agent_prompt_hash: string }>("select agent_prompt_hash from crm.assistant_conversations where id = $1", [conversationId]);
+    assert.equal(hash.rows[0].agent_prompt_hash, "older");
+    const next = await chatGptTurn("Now a question", said("Answer."), { conversationId });
+    await finish(next);
+    assert.ok(inputText(next.codex).startsWith(INSTRUCTIONS_CHANGED));
+  });
+
+  it("neither resends instructions nor records their hash when the job's instructions came from a failed lookup", async () => {
+    const first = await chatGptTurn("Hello steady", said("Hi."));
+    await finish(first);
+    const conversationId = first.job.conversationId;
+    await getAdminPool().query("update crm.assistant_conversations set agent_prompt_hash = 'older' where id = $1", [conversationId]);
+    await saveAgentAccounts(auth, { claude: true, codex: true });
+    const turn = sendMessage(owner, { conversationId, message: "Shaky", model: "chatgpt/gpt-6.1-sol", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000 });
+    const job = await claim();
+    await getAdminPool().query("update crm.ai_companion_jobs set request = request || '{\"steady\": false}'::jsonb where id = $1", [job.id]);
+    const codex = fakeCodex({ turns: [said("Fine.")] });
+    await finishCompanionJob(auth, job.id, await runCodexSession({ ...job, request: { ...job.request, steady: false } }, { start: async () => codex.server, api: serverApi(job.id), folder, retryMs: 10 }));
+    await turn;
+    assert.ok(!inputText(codex).includes(INSTRUCTIONS_CHANGED));
+    const hash = await getAdminPool().query<{ agent_prompt_hash: string }>("select agent_prompt_hash from crm.assistant_conversations where id = $1", [conversationId]);
+    assert.equal(hash.rows[0].agent_prompt_hash, "older");
+  });
+
+  it("marks a job whose latest message is a bare /clear so the agent clears without resuming", async () => {
+    const first = await chatGptTurn("Before clear", said("Ok."));
+    await finish(first);
+    const conversationId = first.job.conversationId;
+    const failing = fakeCodex({ resume: () => new RpcError("Codex is busy loading plugins", -32603) });
+    const clear = await chatGptTurn("/clear", said("unused"), { conversationId, codex: failing });
+    assert.equal(clear.job.clearsThread, true);
+    await finish(clear);
+    assert.deepEqual(
+      failing.requests.map((request) => request.method),
+      ["thread/start"],
+    );
+    const state = await getAdminPool().query<{ agent_session_id: string; agent_session_pending: boolean }>("select agent_session_id, agent_session_pending from crm.assistant_conversations where id = $1", [conversationId]);
+    assert.deepEqual(state.rows[0], { agent_session_id: failing.thread, agent_session_pending: true });
+    const next = await chatGptTurn("After clear", said("Fresh."), { conversationId });
+    assert.equal(next.job.clearsThread, undefined);
+    await finish(next);
+    assert.doesNotMatch(inputText(next.codex), /Before clear/);
+  });
+
+  it("returns the approved change's result to a call with other arguments under its id, and never runs the new ones", async () => {
+    const approved = { title: "Args approved task", sendToClickUp: false };
+    const changed = { title: "Args changed task", sendToClickUp: false };
+    let second: unknown;
+    const work = await chatGptTurn("Add the args task", async (fake, turn) => {
+      fake.item("started", { type: "mcpToolCall", id: "call_args", server: "orbit", tool: "create_task", arguments: approved, status: "inProgress" });
+      await fake.ask("item/tool/requestUserInput", {
+        threadId: fake.thread,
+        turnId: turn.id,
+        itemId: "call_args",
+        questions: [{ id: "mcp_tool_call_approval_call_args", header: "h", question: "q", isOther: false, isSecret: false, options: [{ label: "Allow", description: "" }, { label: "Cancel", description: "" }] }],
+      });
+      const first = await fake.callOrbit("call_args", "create_task", approved);
+      second = { first, changed: await fake.callOrbit("call_args", "create_task", changed) };
+      fake.finish(turn.id);
+    });
+    await until(async () => (await getConversation(owner, work.job.conversationId)).messages.some((message) => message.actions.some((action) => action.id === "call_args" && action.status === "pending")), "the card", 400);
+    await answerCard(owner, { conversationId: work.job.conversationId, id: "call_args", approve: true });
+    await finish(work);
+    const { first, changed: result } = second as { first: unknown; changed: unknown };
+    assert.deepEqual(result, first);
+    assert.equal((await listTasks(owner, { query: "Args approved task" })).data.length, 1);
+    assert.equal((await listTasks(owner, { query: "Args changed task" })).data.length, 0);
+  });
+
+  it("expires a Codex job's waiting card when Orbit Agent starts again", async () => {
+    let answer: unknown;
+    const work = await chatGptTurn("Restart while waiting", async (fake, turn) => {
+      fake.item("started", { type: "commandExecution", id: "call_restart", command: "ls", cwd: "/chat", status: "inProgress" });
+      answer = await fake.ask("item/commandExecution/requestApproval", { threadId: fake.thread, turnId: turn.id, itemId: "call_restart", kind: "command", command: "ls", cwd: "/chat" });
+      fake.finish(turn.id);
+    });
+    await until(async () => (await getConversation(owner, work.job.conversationId)).messages.some((message) => message.actions.some((action) => action.id.startsWith("call_restart@"))), "the card", 400);
+    await startCompanion(auth);
+    await work.turn;
+    await work.running.catch(() => undefined);
+    const card = (await getConversation(owner, work.job.conversationId)).messages.flatMap((message) => message.actions).find((action) => action.id.startsWith("call_restart@"))!;
+    assert.equal(card.status, "expired");
+    assert.ok(answer === undefined || JSON.stringify(answer) === JSON.stringify({ decision: "decline" }) || JSON.stringify(answer) === JSON.stringify({ decision: "cancel" }));
+  });
+
+  it("carries rules waiting to be removed over to a newly paired agent, and lists them as removing until a report leaves them out", async () => {
+    await saveAgentAccounts(auth, { codex: true, rules: [["npm", "test"], ["git", "status"]] });
+    await removeAgentRule(owner, auth.companionId, ["git", "status"]);
+    assert.deepEqual((await listCompanions(owner))[0].rules, [
+      { command: ["npm", "test"], removing: false },
+      { command: ["git", "status"], removing: true },
+    ]);
+    const repaired = await pairMac(owner, "Mark's new Mac");
+    assert.deepEqual(await ruleRemovals(repaired.auth), [["git", "status"]]);
+    await saveAgentAccounts(repaired.auth, { codex: true, rules: [["npm", "test"]] });
+    assert.deepEqual(await ruleRemovals(repaired.auth), []);
+    auth = repaired.auth;
+    token = repaired.token;
   });
 });

@@ -1,4 +1,5 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const ALLOW_RULE = /^prefix_rule\(pattern=(\[.*\]), decision="allow"\)$/;
@@ -52,6 +53,13 @@ export async function removeRules(codexHome: string, removals: string[][]) {
     return !rule || !gone.has(JSON.stringify(rule));
   });
   if (kept.length === lines.length) return 0;
-  await writeFile(file, kept.join("\n"));
+  const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporary, kept.join("\n"), { mode: 0o600 });
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
   return lines.length - kept.length;
 }

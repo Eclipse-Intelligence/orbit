@@ -67,6 +67,7 @@ export type AgentCard = {
   answers?: Record<string, string>;
   decision?: CompanionDecision;
   delivered?: boolean;
+  callId?: string;
 };
 
 export type AgentAnswer = { approve: boolean; always?: boolean; answers?: Record<string, string>; variant?: "send"; message?: string };
@@ -82,6 +83,7 @@ const MARKER_ROOM = 200;
 const WAIT_POLL_MS = 1_000;
 const IMAGE_LINK_SECONDS = 3_600;
 const COMMAND = /^\/[A-Za-z][\w:-]*(?:\s[\s\S]*)?$/;
+const NEW_THREAD_COMMAND = /^\/(clear|new)(?:\s|$)/i;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -259,7 +261,15 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
     );
     const through = all.length > 0 ? Number(all.at(-1)!.position) : watermark;
     const system = job.system ?? "";
-    const changed = job.provider === "codex" && sessionFound && messages.length > 0 && state.rows[0]?.agent_prompt_hash !== promptHash(system);
+    const typed = (message: CompanionMessage) => !message.composed && message.images.length === 0 && COMMAND.test(message.text.trim());
+    const clears = messages.length > 0 && typed(messages.at(-1)!) && NEW_THREAD_COMMAND.test(messages.at(-1)!.text.trim());
+    const changed =
+      job.provider === "codex" &&
+      job.steady &&
+      sessionFound &&
+      !clears &&
+      messages.some((message) => !typed(message)) &&
+      state.rows[0]?.agent_prompt_hash !== promptHash(system);
     const instructions: CompanionMessage[] = changed ? [{ id: randomUUID(), text: instructionsChanged(system), images: [], composed: true, query: false }] : [];
     return { messages: [...instructions, ...messages], through, fresh: !sessionFound };
   });
@@ -435,8 +445,14 @@ export function cleanGranted(value: unknown): GrantedPermission[] {
     }
     if (entry.type === "setMode" && entry.mode === "acceptEdits") return [{ type: "setMode", mode: "acceptEdits" }];
     if (entry.type === "codexSession") return [{ type: "codexSession" }];
-    if (entry.type === "codexRule" && Array.isArray(entry.command) && entry.command.length > 0 && entry.command.every((part) => typeof part === "string")) {
-      return [{ type: "codexRule", command: (entry.command as string[]).slice(0, 100).map((part) => part.slice(0, 2_000)) }];
+    if (
+      entry.type === "codexRule" &&
+      Array.isArray(entry.command) &&
+      entry.command.length > 0 &&
+      entry.command.length <= 100 &&
+      entry.command.every((part) => typeof part === "string" && part.length <= 2_000)
+    ) {
+      return [{ type: "codexRule", command: entry.command as string[] }];
     }
     return [];
   });
@@ -668,6 +684,7 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
       kind,
       input: permission.input,
       ...(kind === "tool" && granted.length > 0 ? { granted } : {}),
+      ...(permission.callId ? { callId: permission.callId } : {}),
       ...(questions ? { questions } : {}),
       ...(plan !== undefined ? { plan } : {}),
     },

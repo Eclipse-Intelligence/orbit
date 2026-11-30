@@ -264,7 +264,8 @@ function formValue(answer: string, type: string | undefined): unknown {
 export async function runCodexSession(job: CompanionJob, deps: CodexDeps): Promise<SessionEnding> {
   const { request } = job;
   const abort = new AbortController();
-  deps.signal?.addEventListener("abort", () => abort.abort(deps.signal?.reason), { once: true });
+  if (deps.signal?.aborted) abort.abort(deps.signal.reason);
+  else deps.signal?.addEventListener("abort", () => abort.abort(deps.signal?.reason), { once: true });
   const fatal = deps.fatal ?? (() => false);
   const guard = { signal: abort.signal, fatal, retryMs: deps.retryMs ?? RETRY_MS };
   const threads = new Set<string>();
@@ -280,15 +281,21 @@ export async function runCodexSession(job: CompanionJob, deps: CodexDeps): Promi
     }
   };
 
+  stopIfAborted(abort.signal);
   const mcp = await (deps.mcp ?? startOrbitMcp)(request.tools, toolCall);
   let server: AppServer | null = null;
   try {
     server = await deps.start(deps.folder);
+    stopIfAborted(abort.signal);
     return await converse(job, deps, server, mcp, abort, guard, threads);
   } finally {
     server?.close();
     await mcp.close();
   }
+}
+
+function stopIfAborted(signal: AbortSignal) {
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Stopped.");
 }
 
 async function converse(
@@ -308,6 +315,15 @@ async function converse(
   let threadId: string | null = null;
   let model: string | null = null;
   let keepWatermark = false;
+  const hash = request.steady === false ? undefined : promptHash(request.system);
+  if (job.clearsThread) {
+    const input = await retrying(() => deps.api.open(Boolean(job.sessionId)), guard);
+    stopIfAborted(abort.signal);
+    const started = await server.request<{ thread: { id: string }; model?: string }>("thread/start", threadParams);
+    threads.add(started.thread.id);
+    await retrying(() => deps.api.steps([{ seq: 1, kind: "session", sessionId: started.thread.id, through: input.through, pending: true, ...(hash ? { promptHash: hash } : {}) }]), guard);
+    return { model: started.model ?? null, usage: null, sources: [], cutOff: false, reply: null };
+  }
   if (job.sessionId) {
     try {
       const resumed = await server.request<{ thread: { id: string }; model?: string }>("thread/resume", { threadId: job.sessionId, excludeTurns: true, ...threadParams });
@@ -320,7 +336,7 @@ async function converse(
     }
   }
   if (threadId) threads.add(threadId);
-  const hash = promptHash(request.system);
+  stopIfAborted(abort.signal);
   let cards = 0;
   const cardId = (base: string) => `${base.slice(0, 100)}@${job.id}#${++cards}`;
 
@@ -392,6 +408,7 @@ async function converse(
   };
 
   const adopt = (item: Item) => {
+    if (item.type === "subAgentActivity" && typeof item.agentThreadId === "string" && item.agentThreadId) threads.add(item.agentThreadId);
     if (item.type !== "collabAgentToolCall" || !Array.isArray(item.receiverThreadIds)) return;
     for (const id of item.receiverThreadIds) if (typeof id === "string" && id) threads.add(id);
   };
@@ -408,7 +425,7 @@ async function converse(
         if (typeof item.clientId === "string") fold(item.clientId);
       } else if (item.type === "agentMessage") {
         drafts.set(item.id, "");
-      } else {
+      } else if (main || (item.type !== "plan" && item.type !== "agentMessage")) {
         postStep(item);
       }
     } else if (method === "item/agentMessage/delta") {
@@ -420,6 +437,7 @@ async function converse(
     } else if (method === "item/completed" && item.id) {
       items.set(item.id, item);
       if (item.type === "userMessage" || item.type === "reasoning") return;
+      if (!main && (item.type === "agentMessage" || item.type === "plan")) return;
       postStep(item);
       if (item.type === "agentMessage" || item.type === "plan") return;
       const call = callOf(item);
@@ -599,12 +617,14 @@ async function converse(
     new Promise<Turn>((resolve, reject) => {
       const done = turns.get(turnId);
       if (done) return resolve(done);
+      if (abort.signal.aborted) return reject(abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped."));
       turnWaiters.set(turnId, resolve);
       void server.exited.then((reason) => reject(new Error(reason)));
       abort.signal.addEventListener("abort", () => reject(abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.")), { once: true });
     });
 
-  const runTurn = async (parts: Input[], clientId: string, through: number | null) => {
+  const runTurn = async (parts: Input[], clientId: string, through: number | null, sentInstructions = true) => {
+    stopIfAborted(abort.signal);
     const started = await server.request<{ turn: Turn }>("turn/start", {
       threadId,
       input: parts,
@@ -614,7 +634,7 @@ async function converse(
     });
     activeTurn = started.turn.id;
     if (!turns.has(started.turn.id)) liveTurn = started.turn.id;
-    if (through !== null) outbox.push({ kind: "session", sessionId: threadId!, through, promptHash: hash });
+    if (through !== null) outbox.push({ kind: "session", sessionId: threadId!, through, ...(hash && sentInstructions ? { promptHash: hash } : {}) });
     model = request.model;
     try {
       const turn = await waitTurn(started.turn.id);
@@ -678,7 +698,7 @@ async function converse(
     if (command && name) {
       if (NEW_THREAD.has(name)) {
         await startThread();
-        outbox.push({ kind: "session", sessionId: threadId!, through: input.through, pending: true, promptHash: hash });
+        outbox.push({ kind: "session", sessionId: threadId!, through: input.through, pending: true, ...(hash ? { promptHash: hash } : {}) });
       } else if (name === "/compact") {
         const mark = startedTurns.length;
         const compacting = new Promise<string>((resolve) => {
@@ -691,11 +711,11 @@ async function converse(
           check();
         });
         await server.request("thread/compact/start", { threadId });
-        outbox.push({ kind: "session", sessionId: threadId!, through: input.through, promptHash: hash });
+        outbox.push({ kind: "session", sessionId: threadId!, through: input.through });
         const turn = await untilStopped(compacting.then(waitTurn));
         if (turn.status === "failed") throw new Error(turn.error?.message || failure || NO_TURN_ANSWER);
       } else {
-        await untilStopped(runTurn([text(command)], last.id, input.through));
+        await untilStopped(runTurn([text(command)], last.id, input.through, false));
       }
     }
     for (;;) {

@@ -229,7 +229,7 @@ function grantedFrom(value: unknown): GrantedPermission[] {
 async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null> {
   const { job, expired } = await withActor(auth.actor, async (db) => {
     const expired = await expireStale(db, auth.actor);
-    const result = await db.query<{ id: string; conversation_id: string; request: Omit<CompanionRequest, "granted">; session_id: string | null; session_pending: boolean; granted: unknown }>(
+    const result = await db.query<{ id: string; conversation_id: string; request: Omit<CompanionRequest, "granted">; session_id: string | null; session_pending: boolean; granted: unknown; clears: boolean }>(
       `with claimed as (
          update crm.ai_companion_jobs set status = 'running', companion_id = $2, claimed_at = now()
          where id = (
@@ -237,9 +237,19 @@ async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null>
            where user_id = $1 and status = 'queued'
            order by created_at limit 1 for update skip locked
          )
-         returning id, conversation_id, request - 'switches' as request
+         returning id, conversation_id, request - 'switches' as request, agent_mail_id
        )
-       select claimed.id, claimed.conversation_id, claimed.request, c.agent_session_id as session_id, c.agent_session_pending as session_pending, c.agent_rules as granted
+       select claimed.id, claimed.conversation_id, claimed.request, c.agent_session_id as session_id, c.agent_session_pending as session_pending, c.agent_rules as granted,
+         (claimed.agent_mail_id is null and claimed.request ->> 'provider' = 'codex' and exists (
+           select 1 from crm.assistant_messages last
+           where last.id = (
+             select m.id from crm.assistant_messages m
+             where m.conversation_id = claimed.conversation_id and m.role = 'user' and m.steering is distinct from 'waiting'
+             order by m.seq desc limit 1
+           )
+             and coalesce(jsonb_array_length(last.files), 0) = 0
+             and lower(btrim(last.content)) in ('/clear', '/new')
+         )) as clears
        from claimed join crm.assistant_conversations c on c.id = claimed.conversation_id`,
       [auth.actor.userId, auth.companionId],
     );
@@ -251,6 +261,7 @@ async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null>
             conversationId: row.conversation_id,
             sessionId: row.session_id,
             ...(row.session_pending ? { sessionPending: true } : {}),
+            ...(row.clears ? { clearsThread: true } : {}),
             request: { ...row.request, granted: grantedFrom(row.granted) },
           }
         : null,
@@ -314,10 +325,11 @@ export type RunningJob = {
   finished: boolean;
   provider: AgentProvider;
   system: string | null;
+  steady: boolean;
 };
 
 const JOB_COLUMNS =
-  "status, companion_id, conversation_id, request -> 'switches' as switches, agent_mail_id, finished_at is not null as finished, coalesce(request ->> 'provider', 'claude') as provider, request ->> 'system' as system";
+  "status, companion_id, conversation_id, request -> 'switches' as switches, agent_mail_id, finished_at is not null as finished, coalesce(request ->> 'provider', 'claude') as provider, request ->> 'system' as system, coalesce((request ->> 'steady')::boolean, true) as steady";
 
 function checkRunning(auth: AuthenticatedCompanion, job: RunningJob | undefined) {
   if (!job || job.companion_id !== auth.companionId) throw notFound("request");

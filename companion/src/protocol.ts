@@ -6,7 +6,7 @@ export const MINIMUM_AGENT_VERSION = "2.1.0";
 
 export type AgentProvider = "claude" | "codex";
 
-export type AgentAccounts = { claude: boolean; codex: boolean; codexApiKey?: boolean };
+export type AgentAccounts = { claude?: boolean; codex?: boolean; codexApiKey?: boolean };
 
 export type AccountsReport = Partial<AgentAccounts> & { rules?: string[][] };
 
@@ -34,6 +34,7 @@ export function claudeGrants(granted: GrantedPermission[]): ClaudeGrant[] {
 
 export type CompanionRequest = {
   provider?: AgentProvider;
+  steady?: boolean;
   model: string;
   effort: Effort;
   webSearch: boolean;
@@ -42,7 +43,7 @@ export type CompanionRequest = {
   granted: GrantedPermission[];
 };
 
-export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; sessionPending?: boolean; request: CompanionRequest };
+export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; sessionPending?: boolean; clearsThread?: boolean; request: CompanionRequest };
 
 export type CompanionImage = { fileId: string; name: string; mediaType: string; url: string };
 

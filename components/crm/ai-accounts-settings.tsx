@@ -107,14 +107,18 @@ function RuleList({ companion }: { companion: CompanionSummary }) {
     <div className="flex flex-col gap-2">
       <span className="caption-style text-subtle leading-[1.4]">Commands Codex always runs on {companion.name}:</span>
       <ul className="flex flex-col gap-2">
-        {companion.rules.map((rule) => {
-          const key = JSON.stringify(rule);
+        {companion.rules.map(({ command, removing }) => {
+          const key = JSON.stringify(command);
           return (
             <li key={key} className="flex items-center justify-between gap-3 rounded-lg bg-white/[0.03] px-3 py-2">
-              <code className="text-soft min-w-0 font-mono text-[12.5px] leading-5 break-all">{rule.join(" ")}</code>
-              <Button variant="ghost" size="sm" className="hit" disabled={busy !== null} onClick={() => remove(rule)} aria-label={`Remove the rule for ${rule.join(" ")}`}>
-                Remove
-              </Button>
+              <code className="text-soft min-w-0 font-mono text-[12.5px] leading-5 break-all">{command.join(" ")}</code>
+              {removing ? (
+                <span className="caption-style text-subtle max-w-[45%] text-right">Removing when {companion.name} is next running</span>
+              ) : (
+                <Button variant="ghost" size="sm" className="hit" disabled={busy !== null} onClick={() => remove(command)} aria-label={`Remove the rule for ${command.join(" ")}`}>
+                  Remove
+                </Button>
+              )}
             </li>
           );
         })}
@@ -227,7 +231,7 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
       on={Boolean(online)}
       status={
         online
-          ? online.accounts.claude || online.outdated
+          ? online.accounts.claude !== false || online.outdated
             ? `Orbit Agent running on ${online.name}`
             : `Orbit Agent running on ${online.name}, Claude not signed in`
           : companions.length > 0

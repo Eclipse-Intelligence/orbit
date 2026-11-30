@@ -22,8 +22,6 @@ alter table crm.assistant_conversations add constraint assistant_conversations_a
 alter table crm.assistant_conversations drop constraint if exists assistant_conversations_agent_prompt_hash_length;
 alter table crm.assistant_conversations add constraint assistant_conversations_agent_prompt_hash_length check (agent_prompt_hash is null or char_length(agent_prompt_hash) <= 100);
 
-update crm.assistant_conversations set agent_provider = 'claude' where agent_session_id is not null and agent_provider is null;
-
 grant update (agent_provider, agent_session_pending, agent_prompt_hash) on crm.assistant_conversations to authenticated;
 
 drop trigger if exists assistant_conversations_set_updated_at on crm.assistant_conversations;
@@ -42,6 +40,8 @@ create trigger assistant_conversations_set_updated_at
   )
   execute function private.set_updated_at();
 
+update crm.assistant_conversations set agent_provider = 'claude' where agent_session_id is not null and agent_provider is null;
+
 create or replace function private.redeem_companion_pairing(p_code_hash text, p_token_hash text, p_name text)
 returns table (companion_id uuid, user_id uuid, workspace_id uuid)
 language plpgsql
@@ -51,6 +51,7 @@ as $$
 declare
   v_pairing crm.ai_companion_pairings;
   v_id uuid;
+  v_removals jsonb;
 begin
   if current_user not in ('crm_app', 'postgres') then
     raise exception 'forbidden' using errcode = '42501';
@@ -67,6 +68,11 @@ begin
     return;
   end if;
 
+  select coalesce(jsonb_agg(distinct removal), '[]'::jsonb) into v_removals
+  from crm.ai_companions c, jsonb_array_elements(c.rule_removals) removal
+  where c.user_id = v_pairing.user_id
+    and c.revoked_at is null;
+
   update crm.ai_companions c
   set revoked_at = now()
   where c.user_id = v_pairing.user_id
@@ -77,8 +83,8 @@ begin
   where c.user_id = v_pairing.user_id
     and (c.agent_session_id is not null or c.agent_watermark <> 0 or c.agent_notes is not null or c.agent_session_pending or c.agent_prompt_hash is not null);
 
-  insert into crm.ai_companions (workspace_id, user_id, name, token_hash, last_seen_at)
-  values (v_pairing.workspace_id, v_pairing.user_id, left(coalesce(nullif(trim(p_name), ''), 'Mac'), 120), p_token_hash, now())
+  insert into crm.ai_companions (workspace_id, user_id, name, token_hash, last_seen_at, rule_removals)
+  values (v_pairing.workspace_id, v_pairing.user_id, left(coalesce(nullif(trim(p_name), ''), 'Mac'), 120), p_token_hash, now(), v_removals)
   returning id into v_id;
 
   return query select v_id, v_pairing.user_id, v_pairing.workspace_id;

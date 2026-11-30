@@ -6,7 +6,7 @@ import { FETCHES_PER_MAILBOX, pollAgentMailboxes, rotated } from "@/lib/agent-ma
 import { receiveAgentMail } from "@/lib/agent-mail/receive";
 import { DEFAULT_ADDRESS } from "@/lib/agent-mail/senders";
 import { companionForJob, nextCompanionJob } from "@/lib/companion/jobs";
-import { authenticateCompanion, createPairingCode, redeemPairing, saveAgentAccounts, type AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { authenticateCompanion, createPairingCode, redeemPairing, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { CrmError } from "@/lib/crm/errors";
 import { scopesForRole } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
@@ -136,7 +136,6 @@ describe("agent mailboxes in several workspaces", () => {
     const { code } = await createPairingCode(eclipse);
     const paired = await redeemPairing(code, "Mark's Mac");
     mac = await authenticateCompanion(bearer(paired.token));
-    await saveAgentAccounts(mac, { claude: true });
   });
 
   after(async () => {

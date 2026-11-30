@@ -215,7 +215,7 @@ function display(row: MessageRow): DisplayMessage {
     role: row.role === "user" ? "user" : "assistant",
     content: row.content,
     tools: (row.tool_calls ?? [])
-      .filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)) && !(row.actions ?? []).some((action) => action.id === call.id))
+      .filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)) && !(row.actions ?? []).some((action) => action.id === call.id || action.agent?.callId === call.id))
       .map((call) => ({ id: call.id, name: call.function.name, label: findTool(call.function.name) ? toolLabel(call.function.name) : stepLabel(call.function.name, parseArgs(call.function.arguments)) })),
     actions: row.actions ?? [],
     sources: row.sources ?? [],
@@ -911,10 +911,15 @@ export async function isBriefConversation(actor: UserActor, conversationId: stri
 }
 
 export async function promptFor(actor: UserActor, conversation: ConversationRow, options: { headless?: boolean; fetchImpl?: typeof fetch; seesImages?: boolean } = {}) {
+  let steady = true;
+  const fallback = <T,>(value: T) => () => {
+    steady = false;
+    return value;
+  };
   const [links, about, colleagues, brief, briefChat, focus, brand, workspaces, eclipse, linear, mcpServers] = await Promise.all([
-    userLinks(actor).catch(() => null),
-    getPersonalContext(actor).catch(() => null),
-    getColleagues(actor).catch(() => []),
+    userLinks(actor).catch(fallback(null)),
+    getPersonalContext(actor).catch(fallback(null)),
+    getColleagues(actor).catch(fallback([])),
     latestBrief(actor).catch(() => null),
     isBriefConversation(actor, conversation.id).catch(() => false),
     withActor(actor, async (db) =>
@@ -930,10 +935,12 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
     brandOrEmpty(actor),
     workspaceActors(actor)
       .then((list) => list.map((item) => ({ id: item.workspaceId, name: item.workspaceName })))
-      .catch(() => []),
+      .catch(fallback([])),
     eclipseAvailable(actor, { fetchImpl: options.fetchImpl }),
-    linearHere(actor).catch(() => false),
-    listMcpServers(actor).then((list) => list.map((server) => server.name)).catch((): string[] => []),
+    linearHere(actor).catch(fallback(false)),
+    listMcpServers(actor)
+      .then((list) => list.map((server) => server.name))
+      .catch(fallback<string[]>([])),
   ]);
   const learned = await memoryBriefing(actor, { focus }).catch(() => "");
   const shown = options.headless ? [] : workspaces;
@@ -942,6 +949,7 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
     learned,
     briefReady: Boolean(brief) && !briefChat,
     tools: { multiWorkspace: shown.length > 1, eclipse, linear, mcp: mcpServers.length > 0 } satisfies ToolOptions,
+    steady,
   };
 }
 
@@ -1020,6 +1028,7 @@ async function runCompanionTurn(
     conversation.id,
     {
       provider,
+      ...(prompt.steady ? {} : { steady: false }),
       model: apiModel,
       effort: conversation.reasoning as Effort,
       webSearch: conversation.web_search,
@@ -1126,7 +1135,7 @@ async function turnMarker(actor: UserActor, conversationId: string) {
 export async function connectedSources(actor: UserActor): Promise<ModelSource[]> {
   const companions = await listCompanions(actor);
   return [
-    ...(companions.some((companion) => companion.accounts.claude) ? (["claude"] as const) : []),
+    ...(companions.some((companion) => companion.accounts.claude !== false) ? (["claude"] as const) : []),
     ...(companions.some((companion) => companion.accounts.codex) ? (["chatgpt"] as const) : []),
   ];
 }
