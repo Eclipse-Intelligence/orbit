@@ -2,7 +2,7 @@ import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/pr
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const CONFIG_DIR = join(homedir(), ".config", "orbit-agent");
+export const CONFIG_DIR = join(homedir(), ".config", "orbit-agent");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 export const CLAUDE_DIR = join(CONFIG_DIR, "claude");
 export const CODEX_DIR = join(CONFIG_DIR, "codex");

@@ -11,6 +11,7 @@ import { installLaunchAgent, LOG_FILE, uninstallLaunchAgent } from "./launch";
 import type { AccountsReport, CompanionJob } from "./protocol";
 import { readRules, removeRules } from "./rules";
 import { AGENT_VERSION } from "./release";
+import { OUTDATED_RETRY_MS, afterOutdatedStart, defaultUpdateDeps, updateWhenOutdated } from "./update";
 import { STRIPPED_ENV, cleanEnv, retrying, runSession, type Sdk, type SessionApi } from "./turn";
 
 const VERSION = AGENT_VERSION;
@@ -346,7 +347,11 @@ async function applyRemovals(api: Api, removals: string[][]) {
   }
 }
 
-async function serve(api: Api, chats: string) {
+async function updated(error: unknown, url: string) {
+  return updateWhenOutdated(error, url, defaultUpdateDeps(log));
+}
+
+async function serve(api: Api, chats: string, url: string) {
   let backoff = 1_000;
   for (;;) {
     if (stopping) await hold();
@@ -365,6 +370,7 @@ async function serve(api: Api, chats: string) {
         await clearConfig();
         stop(`${error.message}\nRun orbit-agent again with --pair and a new code from Orbit › Settings › Connections.`);
       }
+      if (await updated(error, url)) process.exit(0);
       log(`${error instanceof Error ? error.message : String(error)} Retrying in ${Math.round(backoff / 1000)}s.`);
       await new Promise((resolve) => setTimeout(resolve, backoff));
       backoff = Math.min(backoff * 2, 60_000);
@@ -459,16 +465,23 @@ async function main() {
 
   const api = createApi(url, token);
   let me;
-  try {
-    me = await api.me();
-    await api.start();
-    await api.accounts(reported(accounts)).catch(() => undefined);
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      await clearConfig();
-      stop(`${error.message}\nRun orbit-agent again with --pair and a new code from Orbit.`);
+  for (;;) {
+    try {
+      me = await api.me();
+      await api.start();
+      await api.accounts(reported(accounts)).catch(() => undefined);
+      break;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        await clearConfig();
+        stop(`${error.message}\nRun orbit-agent again with --pair and a new code from Orbit.`);
+      }
+      const next = await afterOutdatedStart(error, url, defaultUpdateDeps(log));
+      if (next === "updated") process.exit(0);
+      if (next === "stop") stop(error instanceof Error ? error.message : String(error));
+      log(`${error instanceof Error ? error.message : String(error)} Retrying in ${Math.round(OUTDATED_RETRY_MS / 1000)}s.`);
+      await new Promise((resolve) => setTimeout(resolve, OUTDATED_RETRY_MS));
     }
-    stop(error instanceof Error ? error.message : String(error));
   }
   log(`Connected to Orbit as ${me.email} on "${me.name}". ${describe(accounts)}`);
   setInterval(() => {
@@ -481,7 +494,7 @@ async function main() {
   );
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
-  await serve(api, chats);
+  await serve(api, chats, url);
 }
 
 main().catch((error) => stop(error instanceof Error ? error.message : String(error)));

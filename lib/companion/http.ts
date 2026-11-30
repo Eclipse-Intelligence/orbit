@@ -1,7 +1,7 @@
 import { readJson } from "@/lib/api/http";
 import { companionForJob } from "@/lib/companion/jobs";
 import { MINIMUM_AGENT_VERSION } from "@/companion/src/protocol";
-import { versionBefore } from "@/companion/src/release";
+import { agentPackageUrl, versionBefore } from "@/companion/src/release";
 import { AGENT_START_COMMAND, authenticateCompanion } from "@/lib/companion/pairing";
 import { CrmError } from "@/lib/crm/errors";
 import { query } from "@/lib/db/pool";
@@ -16,7 +16,9 @@ export const OUTDATED_AGENT = `This Orbit Agent is too old for Orbit. Update it 
 export async function requireCompanion(request: Request, options: { anyVersion?: boolean } = {}) {
   const auth = await authenticateCompanion(request);
   await allow(`companion:${auth.companionId}`, 1200, 60);
-  if (!options.anyVersion && versionBefore(auth.version, MINIMUM_AGENT_VERSION)) throw new CrmError("upgrade_required", OUTDATED_AGENT, 426);
+  if (!options.anyVersion && versionBefore(auth.version, MINIMUM_AGENT_VERSION)) {
+    throw new CrmError("upgrade_required", OUTDATED_AGENT, 426, { packageUrl: agentPackageUrl(new URL(request.url).origin) });
+  }
   return auth;
 }
 

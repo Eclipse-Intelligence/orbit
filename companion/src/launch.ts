@@ -5,7 +5,8 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { agentPackageUrl } from "./release";
 
-const LABEL = "co.geteclipse.orbit-agent";
+export const LABEL = "co.geteclipse.orbit-agent";
+export const REPLACES_ENV = "ORBIT_AGENT_REPLACES";
 const PLIST = join(homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
 export const LOG_FILE = join(homedir(), "Library", "Logs", "orbit-agent.log");
 
@@ -72,7 +73,7 @@ function launchctl(args: string[]) {
 const AGENT_PROGRAM = /^(?:\S*\/)?(?:node|npm|npx|sh|bash|zsh|orbit-agent)(?:\s|$)/;
 const AGENT_COMMAND = /(?:^|[\s/])orbit-agent(?:\.mjs)?(?:\s|$)|--package=\S*orbit-agent(?:-[\d.]+)?\.tgz/;
 
-export function strayAgents(listing: string, self: number) {
+export function strayAgents(listing: string, self: number, replaced: number | null = null) {
   const parents = new Map<number, number>();
   const commands = new Map<number, string>();
   for (const line of listing.split("\n")) {
@@ -82,7 +83,7 @@ export function strayAgents(listing: string, self: number) {
     commands.set(Number(match[1]), match[3]);
   }
   const keep = new Set<number>();
-  for (let pid: number | undefined = self; pid && !keep.has(pid); pid = parents.get(pid)) keep.add(pid);
+  for (let pid: number | undefined = self; pid && pid !== replaced && !keep.has(pid); pid = parents.get(pid)) keep.add(pid);
   return [...commands].flatMap(([pid, command]) => (!keep.has(pid) && AGENT_PROGRAM.test(command) && AGENT_COMMAND.test(command) ? [pid] : []));
 }
 
@@ -93,7 +94,8 @@ function stopStrayAgents() {
   } catch {
     return;
   }
-  for (const pid of strayAgents(listing, process.pid)) {
+  const replaced = Number.parseInt(process.env[REPLACES_ENV] ?? "", 10);
+  for (const pid of strayAgents(listing, process.pid, Number.isInteger(replaced) && replaced > 1 ? replaced : null)) {
     try {
       process.kill(pid, "SIGTERM");
     } catch {
@@ -110,11 +112,44 @@ export async function installLaunchAgent(url: string) {
   await mkdir(dirname(LOG_FILE), { recursive: true });
   await writeFile(PLIST, launchPlist({ npx, url, path: launchPath(npx), log: LOG_FILE }), { mode: 0o644 });
   const domain = `gui/${userInfo().uid}`;
-  launchctl(["bootout", domain, PLIST]);
-  stopStrayAgents();
-  if (!launchctl(["bootstrap", domain, PLIST]) && !launchctl(["load", "-w", PLIST])) {
-    throw new Error(`macOS didn't start Orbit Agent. The setup file is at ${PLIST}.`);
+  await replaceService(launchctl, domain, PLIST, stopStrayAgents);
+}
+
+export const START_TRIES = 10;
+export const GONE_TRIES = 50;
+export const START_GAP_MS = 500;
+
+type Launchctl = (args: string[]) => boolean;
+type Wait = (ms: number) => Promise<void>;
+
+const pause: Wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function notStarted(plist: string) {
+  return new Error(`macOS didn't start Orbit Agent. The setup file is at ${plist}.`);
+}
+
+export async function replaceService(run: Launchctl, domain: string, plist: string, stopStrays: () => void, wait: Wait = pause) {
+  const bootedOut = run(["bootout", domain, plist]);
+  stopStrays();
+  if (bootedOut) await serviceGone(run, domain, plist, wait);
+  await startService(run, domain, plist, wait);
+}
+
+export async function serviceGone(run: Launchctl, domain: string, plist: string, wait: Wait = pause) {
+  for (let attempt = 1; attempt <= GONE_TRIES; attempt += 1) {
+    if (!run(["print", `${domain}/${LABEL}`])) return;
+    if (attempt < GONE_TRIES) await wait(START_GAP_MS);
   }
+  throw notStarted(plist);
+}
+
+export async function startService(run: Launchctl, domain: string, plist: string, wait: Wait = pause) {
+  for (let attempt = 1; attempt <= START_TRIES; attempt += 1) {
+    if (!run(["bootstrap", domain, plist])) run(["load", "-w", plist]);
+    if (run(["print", `${domain}/${LABEL}`])) return;
+    if (attempt < START_TRIES) await wait(START_GAP_MS);
+  }
+  throw notStarted(plist);
 }
 
 export async function uninstallLaunchAgent() {
