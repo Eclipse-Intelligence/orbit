@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { PROPOSED, type CompanionResult } from "@/companion/src/protocol";
-import { applyCompanionResult, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { systemPrompt } from "@/lib/assistant/prompt";
 import { ASSISTANT_TOOLS, ORBIT_TOOL_LIMIT, WORKSPACE_READ_TOOLS, crossWorkspaceRefusal, runTool, toolDefinitions } from "@/lib/assistant/tools";
 import { createActivity } from "@/lib/crm/activities";
@@ -17,6 +16,7 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import type { WorkflowDefinition } from "@/lib/workflows/definition";
 import { createWorkflow, decideApproval, saveWorkflow, setWorkflowStatus, startRun } from "@/lib/workflows/store";
 import { createUser, messageText, resetDatabase } from "./helpers";
+import { pairMac, runningJob } from "./agent-helpers";
 
 type Labelled = { workspace: { id: string; name: string }; note?: string; current?: boolean; error?: string };
 type Found = Labelled & { companies?: { id: string; name: string }[]; data?: { id: string; title?: string }[]; company?: { id: string; name: string } };
@@ -183,33 +183,29 @@ describe("assistant across workspaces", () => {
         [eclipse.workspaceId, eclipse.userId],
       )
     ).rows[0].id;
-    const result: CompanionResult = {
-      steps: [
-        {
-          text: "I'll rename both.",
-          calls: [
-            { id: "call-other", name: "update_company", arguments: JSON.stringify({ companyId: consulting, name: "Changed" }) },
-            { id: "call-here", name: "update_company", arguments: JSON.stringify({ companyId: acme, name: "Acme Analytics Ltd" }) },
-          ],
-        },
+    const work = await runningJob((await pairMac(eclipse, "Across Mac")).auth, conversation);
+    const other = { companyId: consulting, name: "Changed" };
+    const here = { companyId: acme, name: "Acme Analytics Ltd" };
+    await work.post({
+      kind: "step",
+      key: "rename",
+      text: "I'll rename both.",
+      calls: [
+        { id: "call-other", name: "mcp__orbit__update_company", input: other },
+        { id: "call-here", name: "mcp__orbit__update_company", input: here },
       ],
-      results: { "call-other": { content: PROPOSED, isError: false }, "call-here": { content: PROPOSED, isError: false } },
-      sources: [],
-      model: "claude-fable-5-1",
-      usage: null,
-    };
-    await applyCompanionResult(eclipse, conversation, result);
+    });
+    const refused = await work.ask({ toolUseId: "call-other", toolName: "mcp__orbit__update_company", input: other });
+    assert.equal(refused.decision?.behavior, "deny");
+    const message = refused.decision?.behavior === "deny" ? refused.decision.message : "";
+    assert.match(message, /That company is in Mark Ridgeon/);
+    assert.match(message, /Switch to Mark Ridgeon/);
+    assert.deepEqual(await work.ask({ toolUseId: "call-here", toolName: "mcp__orbit__update_company", input: here }), { decision: null });
     const rows = (
-      await admin.query<{ role: string; content: string; actions: { id: string }[] | null; tool_call_id: string | null }>(
-        "select role, content, actions, tool_call_id from crm.assistant_messages where conversation_id = $1 order by seq",
-        [conversation],
-      )
+      await admin.query<{ role: string; actions: { id: string }[] | null }>("select role, actions from crm.assistant_messages where conversation_id = $1 order by seq", [conversation])
     ).rows;
-    const assistant = rows.find((row) => row.role === "assistant")!;
-    assert.deepEqual(assistant.actions?.map((action) => action.id), ["call-here"]);
-    assert.match(assistant.content, /That company is in Mark Ridgeon/);
-    const refused = rows.find((row) => row.role === "tool" && row.tool_call_id === "call-other");
-    assert.match(refused?.content ?? "", /Switch to Mark Ridgeon/);
+    assert.deepEqual(rows.find((row) => row.role === "assistant")!.actions?.map((action) => action.id), ["call-here"]);
+    await admin.query("update crm.ai_companion_jobs set status = 'cancelled' where id = $1", [work.job.id]);
   });
 
   it("hands a change to another workspace back to the model instead of a card, and tells it the workspaces", async () => {

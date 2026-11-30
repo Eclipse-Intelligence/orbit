@@ -7,7 +7,8 @@ import { scopesForRole } from "@/lib/crm/scopes";
 import { hashToken } from "@/lib/crm/tokens";
 import type { UserActor } from "@/lib/crm/types";
 import { query } from "@/lib/db/pool";
-import { agentPackageUrl } from "@/companion/src/release";
+import { AGENT_VERSION_HEADER, SESSIONS_FROM_VERSION } from "@/companion/src/protocol";
+import { agentPackageUrl, versionBefore } from "@/companion/src/release";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_TTL_MS = 10 * 60 * 1000;
@@ -19,11 +20,12 @@ export type CompanionSummary = {
   createdAt: string;
   lastSeenAt: string | null;
   online: boolean;
+  outdated: boolean;
 };
 
-export type AuthenticatedCompanion = { companionId: string; name: string; actor: UserActor };
+export type AuthenticatedCompanion = { companionId: string; name: string; actor: UserActor; version: string | null };
 
-type CompanionRow = { id: string; name: string; created_at: Date | string; last_seen_at: Date | string | null };
+type CompanionRow = { id: string; name: string; created_at: Date | string; last_seen_at: Date | string | null; version: string | null };
 
 function normaliseCode(code: string) {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -42,6 +44,7 @@ function summary(row: CompanionRow, now = Date.now()): CompanionSummary {
     createdAt: iso(row.created_at) ?? new Date(now).toISOString(),
     lastSeenAt: lastSeen,
     online: Boolean(lastSeen && now - new Date(lastSeen).getTime() < ONLINE_WINDOW_MS),
+    outdated: versionBefore(row.version, SESSIONS_FROM_VERSION),
   };
 }
 
@@ -61,7 +64,7 @@ export async function createPairingCode(actor: UserActor) {
 export async function listCompanions(actor: UserActor): Promise<CompanionSummary[]> {
   return withActor(actor, async (db) => {
     const result = await db.query<CompanionRow>(
-      `select id, name, created_at, last_seen_at from crm.ai_companions
+      `select id, name, created_at, last_seen_at, version from crm.ai_companions
        where user_id = $1 and revoked_at is null order by created_at`,
       [actor.userId],
     );
@@ -74,6 +77,11 @@ export async function companionOnline(actor: UserActor) {
   return (await listCompanions(actor)).some((companion) => companion.online);
 }
 
+export async function companionOutdated(actor: UserActor) {
+  const companions = await listCompanions(actor);
+  return companions.length > 0 && companions.every((companion) => companion.outdated);
+}
+
 export async function revokeCompanion(actor: UserActor, id: unknown) {
   if (typeof id !== "string" || !isUuid(id)) throw notFound("Mac");
   await withActor(actor, async (db) => {
@@ -83,6 +91,12 @@ export async function revokeCompanion(actor: UserActor, id: unknown) {
     ]);
     if (result.rowCount === 0) throw notFound("Mac");
   });
+  await closeReplaced(actor);
+}
+
+async function closeReplaced(actor: UserActor) {
+  const { closeAgentJobs } = await import("@/lib/companion/jobs");
+  await closeAgentJobs(actor, null);
 }
 
 export async function actorFor(userId: string, workspaceId: string): Promise<UserActor | null> {
@@ -100,7 +114,7 @@ export async function actorFor(userId: string, workspaceId: string): Promise<Use
   };
 }
 
-export async function redeemPairing(code: unknown, name: unknown) {
+export async function redeemPairing(code: unknown, name: unknown, options: { closeReplaced?: (actor: UserActor) => Promise<void> } = {}) {
   const clean = typeof code === "string" ? normaliseCode(code) : "";
   if (clean.length !== 8) throw new CrmError("invalid_input", "Enter the 8-character code from Orbit.", 400);
   const token = `oa_${randomBytes(32).toString("base64url")}`;
@@ -111,24 +125,32 @@ export async function redeemPairing(code: unknown, name: unknown) {
   const row = result.rows[0];
   if (!row) throw new CrmError("invalid_input", "Code expired or used. Make a new one in Orbit.", 400);
   const actor = await actorFor(row.user_id, row.workspace_id);
+  if (actor) {
+    await (options.closeReplaced ?? closeReplaced)(actor).catch((error: unknown) =>
+      console.error("Couldn't close the jobs of a replaced Orbit Agent", error instanceof Error ? error.message : error),
+    );
+  }
   return { token, companionId: row.companion_id, email: actor?.email ?? null, workspace: actor?.workspaceName ?? null };
 }
 
 export async function authenticateCompanion(request: Request): Promise<AuthenticatedCompanion> {
   const match = /^Bearer\s+(oa_\S+)$/i.exec(request.headers.get("authorization") ?? "");
   if (!match) throw new CrmError("unauthorized", "Pair Orbit Agent again.", 401);
-  const result = await query<{ companion_id: string; user_id: string; workspace_id: string; name: string }>(
-    "select * from private.authenticate_companion($1)",
-    [hashToken(match[1])],
+  const version = request.headers.get(AGENT_VERSION_HEADER)?.trim().slice(0, 40) || null;
+  const result = await query<{ companion_id: string; user_id: string; workspace_id: string; name: string; version: string | null }>(
+    "select * from private.authenticate_companion($1, $2)",
+    [hashToken(match[1]), version],
   );
   const row = result.rows[0];
   if (!row) throw new CrmError("unauthorized", "This Mac was removed from Orbit. Pair it again.", 401);
   const actor = await actorFor(row.user_id, row.workspace_id);
   if (!actor) throw new CrmError("unauthorized", "This Mac was removed from Orbit. Pair it again.", 401);
-  return { companionId: row.companion_id, name: row.name, actor };
+  return { companionId: row.companion_id, name: row.name, actor, version };
 }
 
-const AGENT_START_COMMAND = `npx -y --package=${agentPackageUrl("https://orbit.geteclipse.co")} orbit-agent --install`;
+export const AGENT_START_COMMAND = `npx -y --package=${agentPackageUrl("https://orbit.geteclipse.co")} orbit-agent --install`;
+
+export const AGENT_UPDATE_MESSAGE = `Orbit Agent on your Mac needs updating. Run this in Terminal: ${AGENT_START_COMMAND}`;
 
 function sinceText(iso: string, now: number) {
   const minutes = Math.max(1, Math.round((now - new Date(iso).getTime()) / 60_000));

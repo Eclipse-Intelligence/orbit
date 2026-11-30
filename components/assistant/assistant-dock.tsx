@@ -5,6 +5,9 @@ import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type C
 import { usePathname, useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { Kbd } from "@/components/_ui/command";
+import { Checkbox } from "@/components/_ui/checkbox";
+import { Input } from "@/components/_ui/input";
+import { Radio } from "@/components/_ui/radio";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/_ui/select";
 import { ASK_ORBIT_EVENT, type AskOrbitDetail } from "@/components/assistant/ask-orbit";
@@ -19,10 +22,12 @@ import {
   discardChatFilesAction,
   getConversationAction,
   listConversationsAction,
+  answerCardAction,
   openBriefAction,
   prepareChatFileAction,
   stopConversationAction,
 } from "@/app/(crm)/assistant";
+import type { AgentAnswer, AgentQuestion } from "@/lib/assistant/agent";
 import type { ActionDecision, AssistantAction, AssistantEvent, ConversationSummary, DisplayMessage, Working } from "@/lib/assistant/chat";
 import {
   ASSISTANT_MODELS,
@@ -138,18 +143,21 @@ const ACTION_STATUS: Record<AssistantAction["status"], string> = {
   done: "Done",
   failed: "Failed",
   declined: "Cancelled",
+  expired: "Expired. Ask again.",
 };
 
 const GROUP_PREVIEW = 5;
 
 type Decide = (decisions: ActionDecision[]) => void;
 
+type Answer = (action: AssistantAction, answer: AgentAnswer) => Promise<void>;
+
 function statusTone(status: AssistantAction["status"]) {
   return cn(
     status === "done" && "text-success",
     status === "failed" && "text-danger",
     status === "pending" && "text-warning",
-    (status === "declined" || status === "running") && "text-subtle",
+    (status === "declined" || status === "running" || status === "expired") && "text-subtle",
   );
 }
 
@@ -161,6 +169,7 @@ function groupStatus(actions: AssistantAction[]) {
     count("done") && `${count("done")} done`,
     count("failed") && `${count("failed")} failed`,
     count("declined") && `${count("declined")} cancelled`,
+    count("expired") && `${count("expired")} expired`,
   ].filter(Boolean);
   const tone = count("failed") ? statusTone("failed") : count("done") ? statusTone("done") : statusTone("declined");
   return { label: parts.join(", "), tone };
@@ -255,6 +264,183 @@ function ActionCard({ action, busy, onDecide }: { action: AssistantAction; busy:
             Cancel
           </Button>
           {action.diff && <span className="caption-style text-subtle ml-auto">You can undo this from versions</span>}
+        </div>
+      )}
+      {action.status === "done" && action.docId && (
+        <div className="flex pt-1">
+          <Button variant="secondary" size="sm" href={pageHref(action.docId)}>
+            Open in Docs
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function agentStatus(action: AssistantAction) {
+  if (action.status === "declined") return action.agent?.kind === "plan" ? "Kept planning" : "Declined";
+  if (action.status === "done" && action.agent?.kind === "question") return "Answered";
+  if (action.status === "done" && action.agent?.kind === "plan") return "Approved";
+  if (action.status === "done" && action.agent?.kind === "tool") return action.agent.decision?.behavior === "allow" && action.agent.decision.granted?.length ? "Always allowed" : "Allowed";
+  return statusLabel(action);
+}
+
+type Picks = Record<string, { picked: string[]; other: string }>;
+
+function answersOf(questions: AgentQuestion[], picks: Picks) {
+  return Object.fromEntries(
+    questions.map((question) => {
+      const pick = picks[question.question] ?? { picked: [], other: "" };
+      return [question.question, [...pick.picked, pick.other.trim()].filter(Boolean).join(", ")];
+    }),
+  );
+}
+
+function QuestionFields({ questions, picks, onChange, disabled }: { questions: AgentQuestion[]; picks: Picks; onChange: (question: string, pick: Picks[string]) => void; disabled: boolean }) {
+  const base = useId();
+  return (
+    <div className="flex flex-col gap-3.5">
+      {questions.map((question, index) => {
+        const pick = picks[question.question] ?? { picked: [], other: "" };
+        const choose = (label: string, on: boolean) => {
+          if (!question.multiSelect) return onChange(question.question, { picked: [label], other: "" });
+          const picked = question.options.map((option) => option.label).filter((value) => (value === label ? on : pick.picked.includes(value)));
+          onChange(question.question, { ...pick, picked });
+        };
+        const typeOther = (other: string) => onChange(question.question, { picked: question.multiSelect || !other ? pick.picked : [], other });
+        return (
+          <fieldset key={question.question} className="flex flex-col gap-2" disabled={disabled}>
+            <legend className="text-foreground mb-1.5 text-[13.5px] leading-5">
+              {question.header && <span className="eyebrow-style text-subtle mr-2">{question.header}</span>}
+              {question.question}
+            </legend>
+            {question.options.map((option, position) => {
+              const id = `${base}-${index}-${position}`;
+              const on = pick.picked.includes(option.label);
+              return (
+                <label key={option.label} htmlFor={id} className="hit flex cursor-pointer items-start gap-2.5 text-[13px] leading-5">
+                  {question.multiSelect ? (
+                    <Checkbox id={id} checked={on} onCheckedChange={(value) => choose(option.label, value === true)} className="mt-0.5" />
+                  ) : (
+                    <Radio id={id} name={`${base}-${index}`} checked={on} onChange={() => choose(option.label, true)} className="mt-0.5" />
+                  )}
+                  <span className="flex min-w-0 flex-col">
+                    <span className="text-foreground">{option.label}</span>
+                    {option.description && <span className="caption-style text-subtle">{option.description}</span>}
+                  </span>
+                </label>
+              );
+            })}
+            <Input aria-label={`Other answer to: ${question.question}`} placeholder="Other" value={pick.other} onChange={(event) => typeOther(event.target.value)} className="h-8 text-[13px]" />
+          </fieldset>
+        );
+      })}
+    </div>
+  );
+}
+
+function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: Answer }) {
+  const agent = action.agent!;
+  const [picks, setPicks] = useState<Picks>({});
+  const [sending, setSending] = useState(false);
+  const pending = action.status === "pending";
+  const questions = agent.questions ?? [];
+  const answers = answersOf(questions, picks);
+  const answered = questions.length > 0 && questions.every((question) => answers[question.question].trim());
+  const answer = (value: AgentAnswer) => {
+    setSending(true);
+    void onAnswer(action, value).finally(() => setSending(false));
+  };
+  const busy = sending && pending;
+  return (
+    <div className="flex flex-col gap-2 rounded-2xl bg-white/[0.04] p-3.5">
+      <div className="flex items-start justify-between gap-3">
+        <span className="text-foreground min-w-0 text-[13.5px] leading-5 font-medium break-words">{action.title}</span>
+        <span className="flex shrink-0 items-center gap-2">
+          {action.unattended && <UnattendedMark />}
+          <span className={cn("caption-style", statusTone(action.status))}>{agentStatus(action)}</span>
+        </span>
+      </div>
+      {agent.kind === "plan" && agent.plan && (
+        <div className="max-h-80 overflow-y-auto rounded-xl bg-black/25 px-3 py-2">
+          <Markdown text={agent.plan} />
+        </div>
+      )}
+      {agent.kind === "question" && pending && <QuestionFields questions={questions} picks={picks} disabled={busy} onChange={(question, pick) => setPicks((current) => ({ ...current, [question]: pick }))} />}
+      {agent.kind === "question" && !pending && agent.answers && (
+        <ul className="text-soft flex flex-col gap-1 text-[13px] leading-5">
+          {Object.entries(agent.answers).map(([question, value]) => (
+            <li key={question} className="break-words">
+              <span className="text-subtle">{question}</span> {value}
+            </li>
+          ))}
+        </ul>
+      )}
+      {agent.kind === "tool" ? (
+        action.lines.length > 0 && (
+          <pre className="text-soft max-h-48 overflow-auto rounded-xl bg-black/25 px-3 py-2 font-mono text-[12px] leading-5 break-words whitespace-pre-wrap">{action.lines.join("\n")}</pre>
+        )
+      ) : (
+        agent.kind === "orbit" && <ActionLines action={action} />
+      )}
+      {action.status === "failed" && agent.kind !== "orbit" && action.result && <p className="caption-style text-danger">{action.result}</p>}
+      {pending && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {agent.kind === "orbit" && (
+            <>
+              <Button variant="primary" size="sm" disabled={busy} onClick={() => answer({ approve: true })}>
+                Confirm
+              </Button>
+              {action.alternative && (
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => answer({ approve: true, variant: action.alternative!.key })}>
+                  {action.alternative.label}
+                </Button>
+              )}
+              {action.docId && (
+                <Button variant="secondary" size="sm" href={pageHref(action.docId)}>
+                  Open in Docs
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
+                Cancel
+              </Button>
+            </>
+          )}
+          {agent.kind === "tool" && (
+            <>
+              <Button variant="primary" size="sm" disabled={busy} onClick={() => answer({ approve: true })}>
+                Allow
+              </Button>
+              {(agent.granted ?? []).length > 0 && (
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => answer({ approve: true, always: true })}>
+                  Always allow
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
+                Decline
+              </Button>
+            </>
+          )}
+          {agent.kind === "question" && (
+            <>
+              <Button variant="primary" size="sm" disabled={busy || !answered} onClick={() => answer({ approve: true, answers })}>
+                Send
+              </Button>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
+                Decline
+              </Button>
+            </>
+          )}
+          {agent.kind === "plan" && (
+            <>
+              <Button variant="primary" size="sm" disabled={busy} onClick={() => answer({ approve: true })}>
+                Approve plan
+              </Button>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
+                Keep planning
+              </Button>
+            </>
+          )}
         </div>
       )}
       {action.status === "done" && action.docId && (
@@ -531,11 +717,15 @@ function Message({
   message,
   busy,
   onDecide,
+  onAnswer,
 }: {
   message: DisplayMessage;
   busy: boolean;
   onDecide: Decide;
+  onAnswer: Answer;
 }) {
+  const agentCards = message.actions.filter((action) => action.agent);
+  const cards = message.actions.filter((action) => !action.agent);
   if (message.role === "user") {
     return (
       <div className="flex flex-col items-end gap-1.5">
@@ -578,8 +768,11 @@ function Message({
           ))}
         </div>
       )}
-      {message.actions.length === 1 && <ActionCard action={message.actions[0]} busy={busy} onDecide={onDecide} />}
-      {message.actions.length > 1 && <ActionGroup actions={message.actions} busy={busy} onDecide={onDecide} />}
+      {cards.length === 1 && <ActionCard action={cards[0]} busy={busy} onDecide={onDecide} />}
+      {cards.length > 1 && <ActionGroup actions={cards} busy={busy} onDecide={onDecide} />}
+      {agentCards.map((action) => (
+        <AgentCard key={action.id} action={action} onAnswer={onAnswer} />
+      ))}
     </div>
   );
 }
@@ -649,6 +842,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const scroller = useRef<HTMLDivElement>(null);
   const changed = useRef(false);
   const conversationId = useRef<string | null>(null);
+  const agentChat = useRef(false);
   const modelChosen = useRef(false);
   const defaultsLoaded = useRef(false);
   const settingsRead = useRef(false);
@@ -710,6 +904,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
   useEffect(() => {
     conversationId.current = conversation?.id ?? null;
+    agentChat.current = assistantModel(conversation?.model)?.source === "claude";
     try {
       if (conversation) sessionStorage.setItem(CONVERSATION_KEY, conversation.id);
       else sessionStorage.removeItem(CONVERSATION_KEY);
@@ -792,6 +987,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const onEvent = useCallback((event: AssistantEvent) => {
     if (event.type === "conversation") {
       conversationId.current = event.conversation.id;
+      agentChat.current = assistantModel(event.conversation.model)?.source === "claude";
       setConversation(event.conversation);
     }
     if (event.type === "user") {
@@ -820,7 +1016,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     if (event.type === "draft") setStreamed(event.text);
     if (event.type === "message" || event.type === "actions" || event.type === "error") setStreamed(null);
     if (event.type === "message") {
-      setLive([]);
+      if (!agentChat.current) setLive([]);
       setMessages((current) => {
         const index = current.findIndex((message) => message.id === event.message.id);
         if (index < 0) return [...current, event.message];
@@ -830,7 +1026,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       });
     }
     if (event.type === "actions") {
-      setLive([]);
+      if (!agentChat.current) setLive([]);
       if (event.actions.some((action) => action.status === "done")) changed.current = true;
       if (event.actions.some((action) => action.status === "done" && action.name === "save_doc")) useDocsStore.getState().refreshAfterAgent();
       setMessages((current) => {
@@ -1119,6 +1315,32 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     void run({ conversationId: conversation.id, decisions });
   }
 
+  async function answerCard(action: AssistantAction, answer: AgentAnswer) {
+    const id = conversationId.current;
+    if (!id) return;
+    setError(null);
+    const result = await answerCardAction(id, action.id, answer).catch(() => ({ error: "Couldn't send that. Try again.", actions: undefined }));
+    if (conversationId.current !== id) return;
+    const updated = result.actions;
+    if (updated) {
+      if (updated.some((entry) => entry.status === "done")) changed.current = true;
+      setMessages((current) => current.map((message) => (message.actions.some((entry) => entry.id === action.id) ? { ...message, actions: updated } : message)));
+    }
+    if (result.error) {
+      setError(result.error);
+      const latest = await getConversationAction(id).catch(() => null);
+      if (latest && conversationId.current === id) {
+        setMessages(latest.messages);
+        setWorking(latest.working);
+      }
+      return;
+    }
+    if (streams.current.size === 0) {
+      setWorking((current) => current ?? { where: "mac", steps: 0, current: null, since: new Date().toISOString() });
+      void follow(id).then((list) => list && resumeWaiting(list, id));
+    }
+  }
+
   function stopTurn() {
     steerEpoch.current += 1;
     steerQueue.current = Promise.resolve();
@@ -1133,7 +1355,17 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     setMessages((current) =>
       current.filter((message) => !(message.waiting && message.id.startsWith("local-"))).map((message) => (message.waiting ? { ...message, waiting: false } : message)),
     );
-    if (conversationId.current) void stopConversationAction(conversationId.current);
+    const stopped = conversationId.current;
+    if (stopped) {
+      void stopConversationAction(stopped)
+        .then(() => getConversationAction(stopped))
+        .then((latest) => {
+          if (!latest || conversationId.current !== stopped) return;
+          setMessages(latest.messages);
+          setWorking(latest.working);
+        })
+        .catch(() => undefined);
+    }
   }
 
   function submit(event: FormEvent) {
@@ -1190,7 +1422,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   }
 
   const pendingBrief = unhandledBrief(brief, handledBrief);
-  const cardsWaiting = messages.some((message) => message.actions.some((action) => action.status === "pending"));
+  const cardsWaiting = messages.some((message) => message.actions.some((action) => action.status === "pending" && !action.agent));
   const canSend = Boolean(draft.trim() || files.ids.length > 0) && !files.uploading;
 
   function expand() {
@@ -1391,7 +1623,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                 busy,
               ).map((item) =>
                 "message" in item ? (
-                  <Message key={item.key} message={item.message} busy={busy} onDecide={decide} />
+                  <Message key={item.key} message={item.message} busy={busy} onDecide={decide} onAnswer={answerCard} />
                 ) : (
                   <ToolTrail key={item.key} tools={item.tools} />
                 ),
@@ -1428,7 +1660,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                 .filter((message) => message.waiting)
                 .map((message) => (
                   <div key={message.id} className="flex flex-col gap-1">
-                    <Message message={message} busy={busy} onDecide={decide} />
+                    <Message message={message} busy={busy} onDecide={decide} onAnswer={answerCard} />
                     <p className="caption-style text-subtle text-right">{!busy && cardsWaiting ? "Orbit reads this once you answer the changes above" : "Sent while Orbit was working"}</p>
                   </div>
                 ))}

@@ -5,8 +5,7 @@ import { addressTakenMessage, otherWorkspacePlaceholder, agentMailboxView, saveA
 import { FETCHES_PER_MAILBOX, pollAgentMailboxes, rotated } from "@/lib/agent-mail/poll";
 import { receiveAgentMail } from "@/lib/agent-mail/receive";
 import { DEFAULT_ADDRESS } from "@/lib/agent-mail/senders";
-import { applyCompanionResult } from "@/lib/assistant/chat";
-import { companionForJob, finishCompanionJob, nextCompanionJob } from "@/lib/companion/jobs";
+import { companionForJob, nextCompanionJob } from "@/lib/companion/jobs";
 import { authenticateCompanion, createPairingCode, redeemPairing, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { CrmError } from "@/lib/crm/errors";
 import { scopesForRole } from "@/lib/crm/scopes";
@@ -14,8 +13,8 @@ import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { MACHINE_MAIL_API, signPayload } from "@/lib/machinemail";
 import { resetStorageBucketCache } from "@/lib/storage";
-import type { CompanionResult } from "@/companion/src/protocol";
 import { createUser, resetDatabase } from "./helpers";
+import { agentJob, bearer } from "./agent-helpers";
 
 const ECLIPSE_BOX = DEFAULT_ADDRESS;
 const RIDGEON_BOX = "ridgeon@ai-mail.geteclipse.co";
@@ -112,10 +111,6 @@ async function mailRow(messageId: string) {
   ).rows[0];
 }
 
-function answer(text: string): CompanionResult {
-  return { steps: [{ text, calls: [] }], results: {}, sources: [], model: "claude-fable-5-1", usage: null };
-}
-
 describe("agent mailboxes in several workspaces", () => {
   let eclipse: UserActor;
   let ridgeon: UserActor;
@@ -140,7 +135,7 @@ describe("agent mailboxes in several workspaces", () => {
     ridgeon = { ...mark, workspaceId: created.rows[0].id, workspaceName: "Mark Ridgeon", role: "owner", scopes: scopesForRole("owner") };
     const { code } = await createPairingCode(eclipse);
     const paired = await redeemPairing(code, "Mark's Mac");
-    mac = await authenticateCompanion(new Request("https://orbit.test/api/companion/me", { headers: { authorization: `Bearer ${paired.token}` } }));
+    mac = await authenticateCompanion(bearer(paired.token));
   });
 
   after(async () => {
@@ -217,7 +212,10 @@ describe("agent mailboxes in several workspaces", () => {
       const job = await nextCompanionJob(mac, 5_000);
       assert.ok(job, "Orbit Agent gets both jobs");
       const auth = await companionForJob(mac, job.id);
-      await finishCompanionJob(auth, job.id, (actor, conversationId) => applyCompanionResult(actor, conversationId, answer("Done.")));
+      const work = agentJob(auth, job);
+      await work.open(false);
+      await work.post({ kind: "step", key: `done-${job.id}`, text: "Done." });
+      await work.complete();
       await continueAfterCompanion(mac.actor, job.id, { fetchImpl: fake.fetchImpl });
     }
     assert.equal((await mailRow(toEclipse.message_id)).status, "replied");

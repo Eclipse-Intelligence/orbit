@@ -281,8 +281,7 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
       {pairing && (
         <ol className="flex flex-col gap-3 rounded-lg bg-white/[0.03] p-3.5">
           <li className="caption-style text-subtle leading-[1.4]">
-            1. Make sure Claude Code is installed and signed in on your Mac. Run <code className="text-soft font-mono">claude</code>, then{" "}
-            <code className="text-soft font-mono">/login</code> if it asks.
+            1. Make sure Claude Code is installed on your Mac. Orbit Agent asks you to sign in to Claude the first time it runs.
           </li>
           <li className="flex flex-col gap-2">
             <span className="caption-style text-subtle leading-[1.4]">2. In Terminal, run:</span>
@@ -300,7 +299,7 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-foreground truncate text-[13px] leading-5">{companion.name}</span>
                 <Status on={companion.online}>
-                  {companion.online ? "Running" : companion.lastSeenAt ? `Last seen ${formatWhen(companion.lastSeenAt)}` : "Not seen yet"}
+                  {companion.online ? (companion.outdated ? "Running, needs updating" : "Running") : companion.lastSeenAt ? `Last seen ${formatWhen(companion.lastSeenAt)}` : "Not seen yet"}
                 </Status>
               </div>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => remove(companion.id)}>
@@ -309,6 +308,12 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
             </li>
           ))}
         </ul>
+      )}
+      {online?.outdated && !pairing && (
+        <div className="flex flex-col gap-2">
+          <span className="caption-style text-subtle leading-[1.4]">To update it, run this in Terminal on your Mac:</span>
+          <CopyLine text={agentCommand(origin)} />
+        </div>
       )}
       {companions.length > 0 && !online && !pairing && (
         <div className="flex flex-col gap-2">

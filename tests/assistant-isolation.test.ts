@@ -1,20 +1,19 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { applyCompanionResult, crossBrandLine, crossBrandWorkspaces, decideActions, getConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { crossBrandLine, crossBrandWorkspaces, decideActions, getConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { messageFence, turnFence } from "@/lib/assistant/untrusted";
 import { createActivity } from "@/lib/crm/activities";
 import { insertMemory, memoryBriefing } from "@/lib/learning/memories";
 import { findTool, toolDefinitions } from "@/lib/assistant/tools";
-import { PROPOSED } from "@/companion/src/protocol";
 import { withActor } from "@/lib/crm/context";
-import { finishCompanionJob, nextCompanionJob, runCompanionTool } from "@/lib/companion/jobs";
-import { authenticateCompanion, createPairingCode, redeemPairing, type AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { runCompanionTool } from "@/lib/companion/jobs";
 import { createCompany } from "@/lib/crm/companies";
 import { scopesForRole } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
 import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { createUser, messageText, resetDatabase } from "./helpers";
+import { claimJob, pairMac } from "./agent-helpers";
 
 type Reply = { content?: string; tool_calls?: { id: string; name: string; args: Record<string, unknown> }[] };
 
@@ -109,28 +108,19 @@ describe("web reads after outside content", () => {
   });
 
   it("lets the Mac agent read the web after outside content too", async () => {
-    const { code } = await createPairingCode(owner);
-    const paired = await redeemPairing(code.toLowerCase(), "Gate Mac");
-    const auth: AuthenticatedCompanion = await authenticateCompanion(new Request("https://orbit.test/api/companion/me", { headers: { authorization: `Bearer ${paired.token}` } }));
+    const { auth } = await pairMac(owner, "Gate Mac");
     const events: AssistantEvent[] = [];
     const companion = (async () => {
-      const job = await nextCompanionJob(auth, 15_000);
-      assert.ok(job);
-      const company = await runCompanionTool(auth, job.id, { id: "m1", name: "list_activities", arguments: JSON.stringify({ companyId }) });
-      const page = await runCompanionTool(auth, job.id, { id: "m2", name: "read_web_page", arguments: JSON.stringify({ url: LOCAL }) });
+      const work = await claimJob(auth);
+      await work.open(false);
+      await work.post({ kind: "step", key: "g1", text: "Reading Acme.", calls: [{ id: "toolu_company", name: "mcp__orbit__list_activities", input: { companyId } }] });
+      const company = await runCompanionTool(auth, work.job.id, { id: "toolu_company", name: "list_activities", arguments: JSON.stringify({ companyId }) });
+      await work.post({ kind: "result", key: "toolu_company", name: "mcp__orbit__list_activities", content: company.content });
+      await work.post({ kind: "step", key: "g2", text: "Opening the link.", calls: [{ id: "toolu_page", name: "mcp__orbit__read_web_page", input: { url: LOCAL } }] });
+      const page = await runCompanionTool(auth, work.job.id, { id: "toolu_page", name: "read_web_page", arguments: JSON.stringify({ url: LOCAL }) });
       assert.doesNotMatch(page.content, /approvalNeeded/);
-      await finishCompanionJob(auth, job.id, (actor, conversationId) =>
-        applyCompanionResult(actor, conversationId, {
-          steps: [
-            { text: "Reading Acme.", calls: [{ id: "toolu_company", name: "list_activities", arguments: JSON.stringify({ companyId }) }] },
-            { text: "Opening the link.", calls: [{ id: "toolu_page", name: "read_web_page", arguments: JSON.stringify({ url: LOCAL }) }] },
-          ],
-          results: { toolu_company: { content: company.content, isError: false }, toolu_page: { content: page.content, isError: false } },
-          sources: [],
-          model: "claude-sonnet-5-5",
-          usage: null,
-        }),
-      );
+      await work.post({ kind: "result", key: "toolu_page", name: "mcp__orbit__read_web_page", content: page.content });
+      await work.complete();
     })();
     await Promise.all([
       sendMessage(owner, { message: "Look at Acme Iso", model: "claude/claude-sonnet-5-5", reasoning: "high", webSearch: false }, (event) => events.push(event), {
@@ -280,31 +270,20 @@ describe("resumed turns and what each workspace is offered", () => {
   });
 
   it("runs Orbit Agent tools with the switches stored on its job, and refuses its hidden writes", async () => {
-    const { code } = await createPairingCode(owner);
-    const paired = await redeemPairing(code.toLowerCase(), "Switch Mac");
-    const auth: AuthenticatedCompanion = await authenticateCompanion(new Request("https://orbit.test/api/companion/me", { headers: { authorization: `Bearer ${paired.token}` } }));
+    const { auth } = await pairMac(owner, "Switch Mac");
     const events: AssistantEvent[] = [];
     const companion = (async () => {
-      const job = await nextCompanionJob(auth, 15_000);
-      assert.ok(job);
-      assert.equal("switches" in job.request, false);
-      const loaded = await runCompanionTool(auth, job.id, { id: "m1", name: "find_tools", arguments: JSON.stringify({ domains: ["eclipse", "linear", "workspace"] }) });
+      const work = await claimJob(auth);
+      assert.equal("switches" in work.job.request, false);
+      const loaded = await runCompanionTool(auth, work.job.id, { id: "m1", name: "find_tools", arguments: JSON.stringify({ domains: ["eclipse", "linear", "workspace"] }) });
       const names = (JSON.parse(loaded.content) as { loaded: { tools: { name: string }[] }[] }).loaded.flatMap((area) => area.tools.map((tool) => tool.name));
       assert.deepEqual(names, ["eclipse_docs"]);
-      await finishCompanionJob(auth, job.id, (actor, conversationId, switches) =>
-        applyCompanionResult(
-          actor,
-          conversationId,
-          {
-            steps: [{ text: "Filing it.", calls: [{ id: "toolu_linear", name: "linear_create_issue", arguments: JSON.stringify({ title: "Fix it" }) }] }],
-            results: { toolu_linear: { content: PROPOSED, isError: false } },
-            sources: [],
-            model: "claude-sonnet-5-5",
-            usage: null,
-          },
-          switches,
-        ),
-      );
+      await work.open(false);
+      await work.post({ kind: "step", key: "l1", text: "Filing it.", calls: [{ id: "toolu_linear", name: "mcp__orbit__linear_create_issue", input: { title: "Fix it" } }] });
+      const { decision } = await work.ask({ toolUseId: "toolu_linear", toolName: "mcp__orbit__linear_create_issue", input: { title: "Fix it" } });
+      assert.equal(decision?.behavior, "deny");
+      await work.post({ kind: "result", key: "toolu_linear", name: "mcp__orbit__linear_create_issue", content: decision?.behavior === "deny" ? decision.message : "", isError: true });
+      await work.complete();
     })();
     await Promise.all([
       sendMessage(owner, { message: "File a Linear issue", model: "claude/claude-sonnet-5-5", reasoning: "high", webSearch: false }, (event) => events.push(event), { deadline: Date.now() + 60_000 }),
@@ -312,7 +291,8 @@ describe("resumed turns and what each workspace is offered", () => {
     ]);
     const view = await getConversation(owner, conversationOf(events));
     assert.equal(view.messages.flatMap((message) => message.actions).length, 0);
-    assert.match(view.messages.at(-1)!.content, /Linear isn't connected in this workspace\./);
+    const refusal = await getAdminPool().query<{ content: string }>("select content from crm.assistant_messages where agent_key = 'result:toolu_linear'");
+    assert.match(refusal.rows[0].content, /Linear isn't connected in this workspace\./);
   });
 
   it("shows where a learned note came from when the user asks to keep it for the team, and keeps that source", async () => {

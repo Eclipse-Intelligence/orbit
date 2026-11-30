@@ -1,5 +1,9 @@
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
+export const AGENT_VERSION_HEADER = "x-orbit-agent-version";
+
+export const SESSIONS_FROM_VERSION = "2.0.0";
+
 export type CompanionTool = {
   name: string;
   description: string;
@@ -7,41 +11,77 @@ export type CompanionTool = {
   write: boolean;
 };
 
+export type PermissionRule = { toolName: string; ruleContent?: string };
+
+export type GrantedPermission =
+  | { type: "addRules"; rules: PermissionRule[]; behavior: "allow" }
+  | { type: "addDirectories"; directories: string[] }
+  | { type: "setMode"; mode: "acceptEdits" };
+
 export type CompanionRequest = {
   model: string;
   effort: Effort;
   webSearch: boolean;
   system: string;
-  prompt: string;
   tools: CompanionTool[];
+  granted: GrantedPermission[];
 };
 
-export type CompanionJob = { id: string; request: CompanionRequest };
+export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; request: CompanionRequest };
+
+export type CompanionImage = { fileId: string; name: string; mediaType: string; url: string };
+
+export type CompanionMessage = { id: string; text: string; images: CompanionImage[]; composed: boolean; query?: false };
+
+export type CompanionInput = { messages: CompanionMessage[]; through: number; fresh: boolean };
 
 export type CompanionCall = { id: string; name: string; arguments: string };
-
-export type CompanionStep = { text: string; calls: CompanionCall[] };
 
 export type CompanionToolResult = { content: string; isError: boolean };
 
 export type CompanionSource = { url: string; title: string | null };
 
-export type CompanionSteer = { id: string; text: string };
+export type CompanionSteer = CompanionMessage;
 
-export type CompanionSteered = { id: string; step: number };
+export type StepCall = { id: string; name: string; input: Record<string, unknown> };
 
-export type CompanionWebStep = { id: string; status: "running" | "done" };
+export type CompanionPost =
+  | { seq: number; kind: "session"; sessionId: string; through: number }
+  | { seq: number; kind: "step"; key: string; text: string; calls: StepCall[] }
+  | { seq: number; kind: "result"; key: string; name: string; content: string; isError: boolean; part: number; parts: number; length: number }
+  | { seq: number; kind: "steered"; id: string };
 
-export const PROPOSED =
-  "Proposed. Orbit will show this change to the user for approval. It has not happened yet. Do not call this tool again for the same change. When you have proposed everything, say in one or two sentences what you proposed and stop.";
+export type CompanionPermission = {
+  toolUseId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+  title?: string;
+  displayName?: string;
+  description?: string;
+  decisionReason?: string;
+  blockedPath?: string;
+  granted: GrantedPermission[];
+  orbit: boolean;
+  subagent: boolean;
+};
 
-export type CompanionResult = {
-  steps: CompanionStep[];
-  results: Record<string, CompanionToolResult>;
-  sources: CompanionSource[];
+export type CompanionDecision =
+  | { behavior: "allow"; updatedInput?: Record<string, unknown>; granted?: GrantedPermission[] }
+  | { behavior: "deny"; message: string };
+
+export type CompanionWait = { decision: CompanionDecision | null };
+
+export type CompanionEnding = {
   model: string | null;
   usage: Record<string, unknown> | null;
-  steered?: CompanionSteered[];
+  sources: CompanionSource[];
+  cutOff: boolean;
 };
 
 export type PairResponse = { token: string; companionId: string; email: string | null; workspace: string | null };
+
+export const DECLINED = "The user declined this.";
+export const DECLINED_FOR_MESSAGE = "The user declined this and sent a new message instead.";
+export const EXPIRED = "Expired. Ask again.";
+
+export const MAX_POSTS = 500;

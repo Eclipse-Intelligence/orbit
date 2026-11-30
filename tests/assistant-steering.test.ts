@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
-  applyCompanionResult,
   companionSteers,
   decideActions,
   getConversation,
@@ -16,14 +18,16 @@ import {
 import { POST as postMessages } from "@/app/api/companion/jobs/[id]/messages/route";
 import { POST as postComplete } from "@/app/api/companion/jobs/[id]/complete/route";
 import { POST as postFail } from "@/app/api/companion/jobs/[id]/fail/route";
-import { finishCompanionJob, nextCompanionJob, readCompanionResult } from "@/lib/companion/jobs";
-import { authenticateCompanion, createPairingCode, redeemPairing, type AuthenticatedCompanion } from "@/lib/companion/pairing";
-import { buildPrompt } from "@/lib/companion/transcript";
+import { POST as postOpen } from "@/app/api/companion/jobs/[id]/open/route";
+import { POST as postSteps } from "@/app/api/companion/jobs/[id]/steps/route";
+import { authenticateCompanion, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
-import type { CompanionJob, CompanionResult } from "@/companion/src/protocol";
-import { PROPOSED, runTurn, type Sdk } from "@/companion/src/turn";
+import { AGENT_VERSION_HEADER, type CompanionJob, type CompanionPost } from "@/companion/src/protocol";
+import { AGENT_VERSION } from "@/companion/src/release";
+import { runSession, type Sdk } from "@/companion/src/turn";
 import { createUser, messageText, resetDatabase } from "./helpers";
+import { bearer, claimJob, pairMac } from "./agent-helpers";
 
 type Call = { id: string; name: string; args: Record<string, unknown> };
 type Reply = { content?: string; calls?: Call[] };
@@ -328,27 +332,13 @@ describe("steering Orbit models", () => {
   });
 });
 
-async function pairMac(owner: UserActor) {
-  const { code } = await createPairingCode(owner);
-  const paired = await redeemPairing(code.toLowerCase(), "Steering Mac");
-  return authenticateCompanion(new Request("https://orbit.test/api/companion/me", { headers: { authorization: `Bearer ${paired.token}` } }));
-}
-
-async function answer(auth: AuthenticatedCompanion, respond: (job: CompanionJob) => Promise<CompanionResult>) {
-  const job = await nextCompanionJob(auth, 15_000);
-  assert.ok(job, "the companion should receive a job");
-  const result = readCompanionResult(JSON.parse(JSON.stringify(await respond(job))));
-  await finishCompanionJob(auth, job.id, (actor, conversationId) => applyCompanionResult(actor, conversationId, result));
-  return job;
-}
-
 describe("steering Orbit Agent", () => {
   let owner: UserActor;
   let auth: AuthenticatedCompanion;
 
   before(async () => {
     owner = await createUser("steering-mac@orbit.test", "Mark Ridgeon");
-    auth = await pairMac(owner);
+    auth = (await pairMac(owner, "Steering Mac")).auth;
   });
 
   it("hands mid-turn messages to the agent and places them where the agent read them", async () => {
@@ -358,28 +348,22 @@ describe("steering Orbit Agent", () => {
       events.push(event);
       if (event.type === "conversation") conversationId = event.conversation.id;
     }, { deadline: deadline() });
-    let steerId = "";
-    const job = await answer(auth, async (claimed) => {
-      const saved = await steer(owner, conversationId, "Only the London ones", (async () => Response.json({})) as unknown as typeof fetch);
-      steerId = (saved.find((event) => event.type === "user") as Extract<AssistantEvent, { type: "user" }>).message.id;
-      const fetched = await companionSteers(auth, claimed.id);
-      assert.deepEqual(fetched.map((entry) => entry.id), [steerId]);
-      assert.match(fetched[0].text, /^Only the London ones/);
-      assert.deepEqual((await companionSteers(auth, claimed.id)).map((entry) => entry.id), [steerId]);
-      return {
-        steps: [
-          { text: "Looking.", calls: [{ id: "toolu_a", name: "search_records", arguments: '{"query":"Acme"}' }] },
-          { text: "Two London offices.", calls: [] },
-        ],
-        results: { toolu_a: { content: '{"companies":[]}', isError: false } },
-        sources: [],
-        model: "claude-sonnet-5-5",
-        usage: null,
-        steered: [{ id: steerId, step: 1 }],
-      };
-    });
+    const work = await claimJob(auth);
+    const input = await work.open(false);
+    await work.post({ kind: "session", sessionId: "sess-steer", through: input.through });
+    await work.post({ kind: "step", key: "m1", text: "Looking.", calls: [{ id: "toolu_a", name: "mcp__orbit__search_records", input: { query: "Acme" } }] });
+    await work.post({ kind: "result", key: "toolu_a", name: "mcp__orbit__search_records", content: '{"companies":[]}' });
+    const saved = await steer(owner, conversationId, "Only the London ones", (async () => Response.json({})) as unknown as typeof fetch);
+    const steerId = (saved.find((event) => event.type === "user") as Extract<AssistantEvent, { type: "user" }>).message.id;
+    const fetched = await companionSteers(auth, work.job.id);
+    assert.deepEqual(fetched.map((entry) => entry.id), [steerId]);
+    assert.match(fetched[0].text, /^Only the London ones/);
+    assert.deepEqual(fetched[0].images, []);
+    assert.deepEqual((await companionSteers(auth, work.job.id)).map((entry) => entry.id), [steerId]);
+    await work.post({ kind: "steered", id: steerId }, { kind: "step", key: "m2", text: "Two London offices." });
+    assert.deepEqual(await companionSteers(auth, work.job.id), []);
+    await work.complete();
     await turn;
-    assert.ok(job);
     const rows = await rowsOf(conversationId);
     assert.deepEqual(
       rows.map((row) => [row.role, row.content, row.steering]),
@@ -397,130 +381,28 @@ describe("steering Orbit Agent", () => {
     assert.deepEqual(order.slice(-3), ["Looking.", "steered", "Two London offices."]);
   });
 
-  it("answers in a follow-on job when an older agent never reads the message", async () => {
+  it("answers in a follow-on job when Claude Code never reads the message", async () => {
     let conversationId = "";
     const turn = sendMessage(owner, { message: "List the offices", model: "claude/claude-sonnet-5-5", reasoning: "low", webSearch: false }, (event) => {
       if (event.type === "conversation") conversationId = event.conversation.id;
     }, { deadline: deadline() });
-    await answer(auth, async () => {
-      await steer(owner, conversationId, "Only London, please", (async () => Response.json({})) as unknown as typeof fetch);
-      return { steps: [{ text: "All five offices.", calls: [] }], results: {}, sources: [], model: null, usage: null };
-    });
-    let followUp: CompanionJob | null = null;
-    await answer(auth, async (job) => {
-      followUp = job;
-      return { steps: [{ text: "Two in London.", calls: [] }], results: {}, sources: [], model: null, usage: null };
-    });
+    const work = await claimJob(auth);
+    const input = await work.open(false);
+    await work.post({ kind: "session", sessionId: "sess-follow", through: input.through }, { kind: "step", key: "f1", text: "All five offices." });
+    await steer(owner, conversationId, "Only London, please", (async () => Response.json({})) as unknown as typeof fetch);
+    await work.complete();
+    const followUp = await claimJob(auth);
+    assert.equal(followUp.job.sessionId, "sess-follow");
+    const next = await followUp.open(true);
+    assert.deepEqual(next.messages.map((message) => [message.text.split("\n")[0], message.composed, message.query]), [
+      ["<orbit_context>", true, false],
+      ["Only London, please", false, undefined],
+    ]);
+    await followUp.post({ kind: "step", key: "f2", text: "Two in London." });
+    await followUp.complete();
     await turn;
-    assert.match((followUp as CompanionJob | null)!.request.prompt, /The user's latest message:\nOnly London, please\n\n<orbit_context>/);
     const rows = await rowsOf(conversationId);
     assert.deepEqual(rows.map((row) => row.content), ["List the offices", "All five offices.", "Only London, please", "Two in London."]);
-  });
-
-  it("feeds steering messages into a running Claude Code turn and reports which it read", async () => {
-    const prompts: string[] = [];
-    const composed: boolean[] = [];
-    let release = () => undefined as void;
-    const steerArrived = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const steerId = "6f1c1d2e-3b4a-4c5d-8e9f-0a1b2c3d4e5f";
-    let served = false;
-    const sdk = {
-      tool: () => ({}),
-      createSdkMcpServer: () => ({}),
-      query: ({ prompt }: { prompt: AsyncIterable<SDKUserMessage> }) => {
-        async function* stream(): AsyncGenerator<SDKMessage> {
-          const input = prompt[Symbol.asyncIterator]();
-          const first = await input.next();
-          prompts.push(String((first.value as SDKUserMessage).message.content));
-          const firstId = (first.value as SDKUserMessage).uuid;
-          yield { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } } as unknown as SDKMessage;
-          yield { type: "assistant", parent_tool_use_id: null, uuid: "a1", session_id: "s", message: { id: "m1", model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "t1", name: "mcp__orbit__search_records", input: { query: "Acme" } }] } } as unknown as SDKMessage;
-          await steerArrived;
-          const second = await input.next();
-          prompts.push(String((second.value as SDKUserMessage).message.content));
-          composed.push((second.value as SDKUserMessage).client_composed === true, (first.value as SDKUserMessage).client_composed === true);
-          yield { type: "user", parent_tool_use_id: null, session_id: "s", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "found" }] } } as unknown as SDKMessage;
-          yield { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } } as unknown as SDKMessage;
-          yield { type: "assistant", parent_tool_use_id: null, uuid: "a2", session_id: "s", message: { id: "m2", model: "claude-sonnet-5-5", content: [{ type: "text", text: "Two in London." }] } } as unknown as SDKMessage;
-          yield { type: "result", subtype: "success", is_error: false, result: "", usage: {}, uuid: "r", session_id: "s", user_message_uuids: [firstId, steerId], queued_turn_count: 0 } as unknown as SDKMessage;
-          const end = await input.next();
-          assert.equal(end.done, true);
-        }
-        return stream();
-      },
-    } as unknown as Sdk;
-    const result = await runTurn(
-      { model: "claude-sonnet-5-5", effort: "low", webSearch: false, system: "", prompt: "Find offices", tools: [{ name: "search_records", description: "Search", parameters: { type: "object", properties: {} }, write: false }] },
-      {
-        sdk,
-        cwd: "/tmp",
-        env: {},
-        callTool: async () => ({ content: "found", isError: false }),
-        steerEveryMs: 5,
-        steers: async () => {
-          if (served) return [{ id: steerId, text: "Only London" }];
-          served = true;
-          release();
-          return [{ id: steerId, text: "Only London" }];
-        },
-      },
-    );
-    assert.deepEqual(prompts, ["Find offices", "Only London"]);
-    assert.deepEqual(composed, [true, false]);
-    assert.deepEqual(result.steered, [{ id: steerId, step: 1 }]);
-    assert.equal(result.steps.length, 2);
-  });
-
-  it("leaves out a message the agent fetched but Claude Code never read", async () => {
-    const steerId = "7f1c1d2e-3b4a-4c5d-8e9f-0a1b2c3d4e5f";
-    let fetched = false;
-    const sdk = {
-      tool: () => ({}),
-      createSdkMcpServer: () => ({}),
-      query: ({ prompt }: { prompt: AsyncIterable<SDKUserMessage> }) => {
-        async function* stream(): AsyncGenerator<SDKMessage> {
-          const input = prompt[Symbol.asyncIterator]();
-          const first = await input.next();
-          yield { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } } as unknown as SDKMessage;
-          while (!fetched) await new Promise((resolve) => setTimeout(resolve, 5));
-          yield { type: "assistant", parent_tool_use_id: null, uuid: "a1", session_id: "s", message: { id: "m1", model: "claude-sonnet-5-5", content: [{ type: "text", text: "Done." }] } } as unknown as SDKMessage;
-          yield { type: "result", subtype: "success", is_error: false, result: "", usage: {}, uuid: "r", session_id: "s", user_message_uuids: [(first.value as SDKUserMessage).uuid], queued_turn_count: 0 } as unknown as SDKMessage;
-        }
-        return stream();
-      },
-    } as unknown as Sdk;
-    const result = await runTurn(
-      { model: "claude-sonnet-5-5", effort: "low", webSearch: false, system: "", prompt: "Hi", tools: [] },
-      {
-        sdk,
-        cwd: "/tmp",
-        env: {},
-        callTool: async () => ({ content: "", isError: false }),
-        steerEveryMs: 5,
-        steers: async () => {
-          fetched = true;
-          return [{ id: steerId, text: "Late" }];
-        },
-      },
-    );
-    assert.equal(result.steered, undefined);
-  });
-
-  it("puts messages sent during an approval after the results in the agent's transcript", () => {
-    const prompt = buildPrompt(
-      [
-        { role: "user", content: "Add a task" },
-        { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function", function: { name: "create_task", arguments: "{}" } }] },
-        { role: "tool", tool_call_id: "t1", content: '{"approved":"Approved at now."}' },
-        { role: "user", content: "Make it Friday" },
-      ],
-      1,
-    );
-    assert.match(prompt, /approved or cancelled the actions you proposed[\s\S]*While you were working, the user also wrote:\n<user>\nMake it Friday\n<\/user>$/);
-    assert.ok(!prompt.includes("The user's latest message"));
-    assert.equal(PROPOSED.length > 0, true);
   });
 });
 
@@ -706,56 +588,47 @@ describe("Orbit Agent steering routes", () => {
 
   before(async () => {
     owner = await createUser("steering-routes@orbit.test", "Mark Ridgeon");
-    const { code } = await createPairingCode(owner);
-    token = (await redeemPairing(code.toLowerCase(), "Route Mac")).token;
+    token = (await pairMac(owner, "Route Mac")).token;
   });
 
-  const call = (handler: typeof postMessages, jobId: string, body: unknown, bearer = token) =>
+  const call = (handler: typeof postMessages, jobId: string, body: unknown, key = token) =>
     handler(
       new Request(`https://orbit.test/api/companion/jobs/${jobId}/x`, {
         method: "POST",
-        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json", [AGENT_VERSION_HEADER]: AGENT_VERSION },
         body: JSON.stringify(body),
       }),
       { params: Promise.resolve({ id: jobId }) },
     );
 
-  const mac = () => authenticateCompanion(new Request("https://orbit.test/api/companion/me", { headers: { authorization: `Bearer ${token}` } }));
+  const mac = () => authenticateCompanion(bearer(token));
 
-  async function claimJob() {
-    const job = await nextCompanionJob(await mac(), 15_000);
-    assert.ok(job);
-    return job;
-  }
-
-  it("serves waiting messages to the job's own Mac, places what it read on /complete and answers the rest after /fail", async () => {
+  it("serves waiting messages to the job's own Mac, places what it read as the steps arrive and answers the rest after /fail", async () => {
     let conversationId = "";
     const turn = sendMessage(owner, { message: "Count the offices", model: "claude/claude-sonnet-5-5", reasoning: "low", webSearch: false }, (event) => {
       if (event.type === "conversation") conversationId = event.conversation.id;
     }, { deadline: deadline() });
-    const job = await claimJob();
+    const job = (await claimJob(await mac())).job;
+    const opened = (await (await call(postOpen, job.id, { sessionFound: false })).json()) as { through: number };
     const saved = await steer(owner, conversationId, "Only London", (async () => Response.json({})) as unknown as typeof fetch);
     const steerId = (saved.find((event) => event.type === "user") as Extract<AssistantEvent, { type: "user" }>).message.id;
 
     const stranger = await createUser("steering-routes-stranger@orbit.test", "Someone Else");
-    const { code } = await createPairingCode(stranger);
-    const strangerToken = (await redeemPairing(code.toLowerCase(), "Other Mac")).token;
+    const strangerToken = (await pairMac(stranger, "Other Mac")).token;
     assert.equal((await call(postMessages, job.id, {}, strangerToken)).status, 404);
 
     const served = (await (await call(postMessages, job.id, {})).json()) as { messages: { id: string; text: string }[] };
     assert.deepEqual(served.messages.map((message) => message.id), [steerId]);
-    const done = await call(postComplete, job.id, {
-      steps: [
-        { text: "Looking.", calls: [] },
-        { text: "Two in London.", calls: [] },
+    const posted = await call(postSteps, job.id, {
+      posts: [
+        { seq: 1, kind: "session", sessionId: "sess-route", through: opened.through },
+        { seq: 2, kind: "step", key: "m1", text: "Looking.", calls: [] },
+        { seq: 3, kind: "steered", id: steerId },
+        { seq: 4, kind: "step", key: "m2", text: "Two in London.", calls: [] },
       ],
-      results: {},
-      sources: [],
-      model: null,
-      usage: null,
-      steered: [{ id: steerId, step: 1 }],
     });
-    assert.equal(done.status, 200);
+    assert.deepEqual(await posted.json(), { seq: 4 });
+    assert.equal((await call(postComplete, job.id, { model: "claude-sonnet-5-5" })).status, 200);
     await turn;
     assert.deepEqual(
       (await rowsOf(conversationId)).map((row) => [row.content, row.steering]),
@@ -768,12 +641,14 @@ describe("Orbit Agent steering routes", () => {
     );
 
     const second = sendMessage(owner, { conversationId, message: "And Paris?", model: "claude/claude-sonnet-5-5", reasoning: "low", webSearch: false }, () => undefined, { deadline: deadline() });
-    const failing = await claimJob();
+    const failing = await claimJob(await mac());
     await steer(owner, conversationId, "Skip Paris, do Berlin", (async () => Response.json({})) as unknown as typeof fetch);
-    assert.equal((await call(postFail, failing.id, { error: "Claude Code crashed." })).status, 200);
-    const followUp = await claimJob();
-    assert.match(followUp.request.prompt, /The user's latest message:\nSkip Paris, do Berlin/);
-    await finishCompanionJob(await mac(), followUp.id, (actor, id) => applyCompanionResult(actor, id, { steps: [{ text: "Berlin has one.", calls: [] }], results: {}, sources: [], model: null, usage: null }));
+    assert.equal((await call(postFail, failing.job.id, { error: "Claude Code crashed." })).status, 200);
+    const followUp = await claimJob(await mac());
+    const input = await followUp.open(true);
+    assert.ok(input.messages.some((message) => message.text === "Skip Paris, do Berlin" && !message.composed));
+    await followUp.post({ kind: "step", key: "b1", text: "Berlin has one." });
+    await followUp.complete();
     await second;
   });
 
@@ -817,15 +692,33 @@ describe("Orbit Agent turn endings", () => {
     } as unknown as Sdk;
   }
 
-  const request = { model: "claude-sonnet-5-5", effort: "low" as const, webSearch: false, system: "", prompt: "Hi", tools: [] };
-  const deps = (sdk: Sdk, steerId: string) => ({
-    sdk,
-    cwd: "/tmp",
-    env: {},
-    callTool: async () => ({ content: "", isError: false }),
-    steerEveryMs: 5,
-    steers: async () => [{ id: steerId, text: "Also this" }],
-  });
+  const job: CompanionJob = {
+    id: "job-endings",
+    conversationId: "00000000-0000-4000-8000-000000000002",
+    sessionId: null,
+    request: { model: "claude-sonnet-5-5", effort: "low", webSearch: false, system: "", tools: [], granted: [] },
+  };
+
+  async function run(sdk: Sdk, steerId: string) {
+    const posts: CompanionPost[] = [];
+    const folder = await mkdtemp(join(tmpdir(), "orbit-agent-endings-"));
+    const ending = await runSession(job, {
+      sdk,
+      folder,
+      sessionExists: async () => false,
+      env: {},
+      steerEveryMs: 5,
+      api: {
+        open: async () => ({ messages: [{ id: "first", text: "Hi", images: [], composed: true }], through: 1, fresh: true }),
+        steps: async (batch) => posts.push(...batch),
+        permission: async () => ({ decision: null }),
+        wait: async () => ({ decision: { behavior: "allow" } }),
+        tool: async () => ({ content: "", isError: false }),
+        steers: async () => [{ id: steerId, text: "Also this", images: [], composed: true }],
+      },
+    });
+    return { ending, posts };
+  }
 
   it("never counts a message as read when Claude Code doesn't confirm it", async () => {
     const steerId = "8f1c1d2e-3b4a-4c5d-8e9f-0a1b2c3d4e5f";
@@ -837,8 +730,8 @@ describe("Orbit Agent turn endings", () => {
           { type: "result", subtype: "success", is_error: false, result: "", usage: {}, uuid: "r", session_id: "s" },
         ] as unknown as SDKMessage[],
     );
-    const result = await runTurn(request, deps(sdk, steerId));
-    assert.equal(result.steered, undefined);
+    const { posts } = await run(sdk, steerId);
+    assert.ok(!posts.some((post) => post.kind === "steered"));
   });
 
   it("places a message where an assistant frame says it was read, and ends the job from its last turn", async () => {
@@ -848,17 +741,17 @@ describe("Orbit Agent turn endings", () => {
         [
           { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } },
           { type: "assistant", parent_tool_use_id: null, uuid: "a1", session_id: "s", message: { id: "m1", model: "claude-sonnet-5-5", content: [{ type: "text", text: "Working." }] } },
-          { type: "result", subtype: "error_max_turns", is_error: true, errors: [], usage: {}, uuid: "r1", session_id: "s", user_message_uuids: [firstId], queued_turn_count: 1 },
+          { type: "result", subtype: "success", is_error: false, result: "", usage: {}, uuid: "r1", session_id: "s", user_message_uuids: [firstId], queued_turn_count: 1 },
           { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } },
           { type: "assistant", parent_tool_use_id: null, uuid: "a2", session_id: "s", user_message_uuids: [steerId], message: { id: "m2", model: "claude-sonnet-5-5", content: [{ type: "text", text: "Also done." }] } },
-          { type: "result", subtype: "success", is_error: false, result: "", usage: {}, uuid: "r2", session_id: "s", user_message_uuids: [steerId], queued_turn_count: 0 },
+          { type: "result", subtype: "success", is_error: false, result: "", usage: { output_tokens: 4 }, uuid: "r2", session_id: "s", user_message_uuids: [steerId], queued_turn_count: 0 },
         ] as unknown as SDKMessage[],
     );
-    const result = await runTurn(request, deps(sdk, steerId));
-    assert.deepEqual(result.steered, [{ id: steerId, step: 1 }]);
+    const { posts, ending } = await run(sdk, steerId);
     assert.deepEqual(
-      result.steps.map((step) => step.text),
-      ["Working.", "Also done."],
+      posts.map((post) => (post.kind === "steered" ? `steered ${post.id}` : post.kind === "step" ? post.text : post.kind)),
+      ["Working.", `steered ${steerId}`, "Also done."],
     );
+    assert.deepEqual(ending.usage, { output_tokens: 4 });
   });
 });

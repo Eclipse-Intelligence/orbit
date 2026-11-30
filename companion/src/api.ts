@@ -1,4 +1,17 @@
-import type { CompanionCall, CompanionJob, CompanionResult, CompanionSteer, CompanionToolResult, CompanionWebStep, PairResponse } from "./protocol";
+import {
+  AGENT_VERSION_HEADER,
+  type CompanionCall,
+  type CompanionEnding,
+  type CompanionInput,
+  type CompanionJob,
+  type CompanionPermission,
+  type CompanionPost,
+  type CompanionSteer,
+  type CompanionToolResult,
+  type CompanionWait,
+  type PairResponse,
+} from "./protocol";
+import { AGENT_VERSION } from "./release";
 
 export class ApiError extends Error {
   constructor(
@@ -19,6 +32,7 @@ export function createApi(baseUrl: string, token: string | null, fetchImpl: type
       response = await fetchImpl(`${baseUrl}${path}`, {
         method: init.method ?? (init.body === undefined ? "GET" : "POST"),
         headers: {
+          [AGENT_VERSION_HEADER]: AGENT_VERSION,
           ...(token ? { authorization: `Bearer ${token}` } : {}),
           ...(init.body === undefined ? {} : { "content-type": "application/json" }),
         },
@@ -33,18 +47,23 @@ export function createApi(baseUrl: string, token: string | null, fetchImpl: type
     return payload as T;
   }
 
+  const job = (id: string) => `/api/companion/jobs/${encodeURIComponent(id)}`;
+
   return {
     pair: (code: string, name: string) => call<PairResponse>("/api/companion/pair", { body: { code, name } }),
     me: () => call<Me>("/api/companion/me"),
+    start: () => call<{ closed: number }>("/api/companion/start", { body: {} }),
     next: () => call<{ job: CompanionJob | null; retryAfterMs?: number }>("/api/companion/next?mode=short", { timeoutMs: 70_000 }),
-    tool: (jobId: string, toolCall: CompanionCall) =>
-      call<CompanionToolResult>(`/api/companion/jobs/${jobId}/tool`, { body: toolCall, timeoutMs: 130_000 }),
-    complete: (jobId: string, result: CompanionResult) => call<{ ok: true }>(`/api/companion/jobs/${jobId}/complete`, { body: result }),
-    fail: (jobId: string, error: string, timeoutMs?: number) => call<{ ok: true }>(`/api/companion/jobs/${jobId}/fail`, { body: { error }, timeoutMs }),
-    draft: (jobId: string, text: string) => call<{ ok: true }>(`/api/companion/jobs/${jobId}/draft`, { body: { text }, timeoutMs: 15_000 }),
-    webStep: (jobId: string, step: CompanionWebStep) => call<{ ok: true }>(`/api/companion/jobs/${jobId}/web-step`, { body: step, timeoutMs: 15_000 }),
-    heartbeat: (jobId: string) => call<{ ok: true }>(`/api/companion/jobs/${jobId}/heartbeat`, { body: {}, timeoutMs: 20_000 }),
-    messages: (jobId: string) => call<{ messages: CompanionSteer[] }>(`/api/companion/jobs/${jobId}/messages`, { body: {}, timeoutMs: 15_000 }),
+    open: (jobId: string, sessionFound: boolean) => call<CompanionInput>(`${job(jobId)}/open`, { body: { sessionFound }, timeoutMs: 120_000 }),
+    steps: (jobId: string, posts: CompanionPost[]) => call<{ seq: number }>(`${job(jobId)}/steps`, { body: { posts }, timeoutMs: 120_000 }),
+    permission: (jobId: string, permission: CompanionPermission) => call<CompanionWait>(`${job(jobId)}/permission`, { body: permission, timeoutMs: 320_000 }),
+    wait: (jobId: string, toolUseId: string) => call<CompanionWait>(`${job(jobId)}/permission/${encodeURIComponent(toolUseId)}`, { body: {}, timeoutMs: 70_000 }),
+    tool: (jobId: string, toolCall: CompanionCall) => call<CompanionToolResult>(`${job(jobId)}/tool`, { body: toolCall, timeoutMs: 130_000 }),
+    complete: (jobId: string, ending: CompanionEnding & { reply: string | null }) => call<{ ok: true }>(`${job(jobId)}/complete`, { body: ending }),
+    fail: (jobId: string, error: string, timeoutMs?: number) => call<{ ok: true }>(`${job(jobId)}/fail`, { body: { error }, timeoutMs }),
+    draft: (jobId: string, text: string) => call<{ ok: true }>(`${job(jobId)}/draft`, { body: { text }, timeoutMs: 15_000 }),
+    heartbeat: (jobId: string) => call<{ ok: true }>(`${job(jobId)}/heartbeat`, { body: {}, timeoutMs: 20_000 }),
+    messages: (jobId: string) => call<{ messages: CompanionSteer[] }>(`${job(jobId)}/messages`, { body: {}, timeoutMs: 15_000 }),
   };
 }
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { AssistantError, StoppedError, complete, type ChatMessage, type ProviderState, type Source, type ToolCall } from "@/lib/assistant/gateway";
 import { assistantModel, settingsFor, startingSettings, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
-import { chatFileNote, chatFilesFor, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
+import { chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { connectedProviders } from "@/lib/ai-accounts/store";
 import { approvalNote, systemPrompt, turnContext } from "@/lib/assistant/prompt";
@@ -30,6 +30,8 @@ import {
   toolJson,
   toolLabel,
   WORKSPACE_READ_TOOLS,
+  SEEN_IMAGE_LINE,
+  UNSEEN_IMAGE_LINE,
   hiddenToolRefusal,
   toolRefusal,
   type ToolOptions,
@@ -42,24 +44,36 @@ import { listMcpServers } from "@/lib/mcp/servers";
 import { brandOrEmpty } from "@/lib/crm/brand";
 import { approvalFor, docRefusalForCard, editsWithoutApproval, type DocApproval } from "@/lib/assistant/docs";
 import type { DocDiffLine } from "@/lib/docs/types";
-import { PROPOSED, type CompanionResult, type CompanionSteer, type Effort } from "@/companion/src/protocol";
+import { DECLINED_FOR_MESSAGE, type CompanionImage, type CompanionSteer, type Effort } from "@/companion/src/protocol";
 import {
-  CONTINUE_RESULT_TOOL,
+  CUT_OFF_REPLY,
+  ORBIT_NOTICE_MODEL,
   cancelCompanionJob,
+  cancelConversationJobs,
   companionBusy,
   companionJobConversation,
   companionWorking,
   enqueueCompanionJob,
+  expireAgentCards,
   failureReply,
   readCompanionJob,
 } from "@/lib/companion/jobs";
-import { actorFor, companionOfflineMessage, companionOnline, listCompanions, type AuthenticatedCompanion } from "@/lib/companion/pairing";
+import {
+  AGENT_UPDATE_MESSAGE,
+  actorFor,
+  companionOfflineMessage,
+  companionOnline,
+  companionOutdated,
+  listCompanions,
+  type AuthenticatedCompanion,
+} from "@/lib/companion/pairing";
+import { answerAgentCard, declineAgentCards, stepLabel, type AgentAnswer, type AgentCard } from "@/lib/assistant/agent";
+import { chatFileKey, signedDownloadUrl, storageConfigured } from "@/lib/storage";
 import { userLinks } from "@/lib/assistant/links";
 import { aboutYouSection, getColleagues, getPersonalContext } from "@/lib/crm/personal-context";
 import { memoryBriefing } from "@/lib/learning/memories";
 import { BRIEF_MESSAGE_MODEL, latestBrief, londonDay } from "@/lib/learning/nightly";
 import { CLOSE_THOSE, CREATE_THOSE, LOOKS_DONE_HEADING, QUIET_HEADING, SUGGESTED_TASK, suggestsClosing, suggestsTasks } from "@/lib/learning/brief-format";
-import { buildPrompt } from "@/lib/companion/transcript";
 import { expandMentions, plainMentions } from "@/lib/mentions";
 import { withActor } from "@/lib/crm/context";
 import { CrmError } from "@/lib/crm/errors";
@@ -71,9 +85,8 @@ import { query, type Db } from "@/lib/db/pool";
 export const MAX_ROUNDS = 40;
 export const STOPPED_MESSAGE = "Stopped after a lot of steps. Say \"carry on\" or narrow the question.";
 export const FULL_MESSAGE = "That was too much to read at once. Say \"carry on\" or narrow the question.";
-export const CUT_OFF_MESSAGE = "The answer was cut off. Ask me to continue.";
+export const CUT_OFF_MESSAGE = CUT_OFF_REPLY;
 export const CUT_OFF_CALL = "Your reply was cut off before it finished, so this call didn't run. Make it again, and keep each reply shorter (fewer calls at once, or less text in the arguments).";
-export const NOT_PROPOSED = "This call didn't run, so nothing was proposed. Make it again if it's still needed.";
 export const BROKEN_CALL = "The arguments for this call weren't valid JSON, so it didn't run. Call it again with valid arguments.";
 const EMPTY_REPLY = "I didn't get an answer back. Try again.";
 const STOP_POLL_MS = 3_000;
@@ -85,7 +98,7 @@ const COMPANION_CLAIM_MS = 20_000;
 const TITLE_MAX = 80;
 export const MESSAGE_MAX = 200_000;
 
-export type ActionStatus = "pending" | "running" | "done" | "failed" | "declined";
+export type ActionStatus = "pending" | "running" | "done" | "failed" | "declined" | "expired";
 
 export type AssistantAction = {
   id: string;
@@ -102,6 +115,7 @@ export type AssistantAction = {
   unattended?: boolean;
   approval?: DocApproval;
   baseRevision?: number;
+  agent?: AgentCard;
 };
 
 export const ALL_TOOLS_LOADED = "On Orbit Agent every tool is already loaded, so call any tool directly and never call find_tools.";
@@ -120,7 +134,7 @@ export type DisplayMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
-  tools: { id: string; name: string; label: string }[];
+  tools: { id: string; name: string; label: string; done?: boolean }[];
   actions: AssistantAction[];
   sources: Source[];
   files: ChatFile[];
@@ -145,7 +159,7 @@ export type AssistantEvent =
 
 type Emit = (event: AssistantEvent) => void;
 
-type MessageRow = {
+export type MessageRow = {
   id: string;
   role: "user" | "assistant" | "tool";
   content: string;
@@ -196,7 +210,7 @@ function display(row: MessageRow): DisplayMessage {
     content: row.content,
     tools: (row.tool_calls ?? [])
       .filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)) && !(row.actions ?? []).some((action) => action.id === call.id))
-      .map((call) => ({ id: call.id, name: call.function.name, label: toolLabel(call.function.name) })),
+      .map((call) => ({ id: call.id, name: call.function.name, label: findTool(call.function.name) ? toolLabel(call.function.name) : stepLabel(call.function.name, parseArgs(call.function.arguments)) })),
     actions: row.actions ?? [],
     sources: row.sources ?? [],
     files: row.files ?? [],
@@ -220,11 +234,11 @@ function parseArgs(raw: string) {
   return argsOf(raw) ?? {};
 }
 
-const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, provider_state, files, page_context, turn_context, steering, model, created_at";
+export const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, provider_state, files, page_context, turn_context, steering, model, created_at";
 const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until";
 const EMAIL_MARK = "exists (select 1 from crm.agent_mail_threads t where t.conversation_id = crm.assistant_conversations.id) as email";
 
-async function readConversation(db: Db, actor: UserActor, id: string) {
+export async function readConversation(db: Db, actor: UserActor, id: string) {
   if (!isUuid(id)) throw new CrmError("not_found", "Conversation not found.", 404);
   const result = await db.query<ConversationRow>(
     `select ${CONVERSATION_COLUMNS}, ${EMAIL_MARK} from crm.assistant_conversations
@@ -354,7 +368,7 @@ export async function listConversations(actor: UserActor): Promise<ConversationS
   });
 }
 
-const STUCK_MS = 6 * 60_000;
+export const STUCK_MS = 6 * 60_000;
 export const STUCK_RESULT = "This didn't finish. Check whether it happened before trying again.";
 
 async function settleStuckActions(actor: UserActor, conversationId: string, rows: MessageRow[]) {
@@ -372,7 +386,7 @@ async function settleStuckActions(actor: UserActor, conversationId: string, rows
     });
     for (const action of claimed) {
       settled = true;
-      if (answered.has(action.id)) continue;
+      if (answered.has(action.id) || action.agent) continue;
       await insertMessage(actor, conversationId, { role: "tool", content: toolJson({ error: STUCK_RESULT }), toolCallId: action.id, toolName: action.name });
     }
   }
@@ -385,7 +399,7 @@ const MID_TURN_MS = 6 * 60_000;
 
 type JobProgress = { status: string; created_at: Date; claimed_at: Date | null; events: { id: string; label: string; status: string }[] };
 
-function anchorOf<T extends { role: string; steering?: Steering | null }>(rows: readonly T[]) {
+export function anchorOf<T extends { role: string; steering?: Steering | null }>(rows: readonly T[]) {
   return rows.filter((row) => row.role === "user" && !row.steering).at(-1) ?? rows.filter((row) => row.role === "user").at(-1);
 }
 
@@ -545,7 +559,7 @@ export function history(all: MessageRow[], budget = HISTORY_BUDGET, context = ""
   return kept;
 }
 
-const BRIEF_PREFACE =
+export const BRIEF_PREFACE =
   "(Orbit wrote the user's morning brief overnight and opened this conversation with it. The next message is that brief, not something the user wrote. " +
   `Each line under ${QUIET_HEADING} ends with "${SUGGESTED_TASK}" and a task. When the user says "${CREATE_THOSE}" or asks for those tasks, first call list_tasks once with mine true and skip any opportunity that already has an open task. Then call create_task once for each remaining suggestion, all in one round so each gets its own approval card: the suggested text as title, the id from the opportunity's /opportunities/<id> link as opportunityId, and today as dueDate unless the user says otherwise. Don't search for the records. Each line under ${LOOKS_DONE_HEADING} is an open task with a call, email or meeting that may have done it. When the user says "${CLOSE_THOSE}" or asks to close those tasks, first call list_tasks once with mine true, then call update_task once for each of those tasks that still has an open looksDone, all in one round so each gets its own approval card: the task's id as taskId, completed true and the looksDone activityId as activityId, and nothing else. Skip any task that is done or has no looksDone now.)`;
 
@@ -605,8 +619,8 @@ function titleFrom(message: string) {
 
 async function declinePending(actor: UserActor, conversationId: string, rows: MessageRow[], reason: string) {
   for (const row of rows) {
-    if (!(row.actions ?? []).some((action) => action.status === "pending")) continue;
-    const { claimed } = await claimActions(actor, row.id, (action) => (action.status === "pending" ? "declined" : null), { strict: false });
+    if (!(row.actions ?? []).some((action) => action.status === "pending" && !action.agent)) continue;
+    const { claimed } = await claimActions(actor, row.id, (action) => (action.status === "pending" && !action.agent ? "declined" : null), { strict: false });
     for (const action of claimed) {
       await insertMessage(actor, conversationId, {
         role: "tool",
@@ -624,7 +638,7 @@ const FOLLOW_ON_MS = 45_000;
 const BLOCKED = `exists (select 1 from crm.assistant_messages b where b.conversation_id = $1 and (b.actions @> '[{"status":"pending"}]'::jsonb or b.actions @> '[{"status":"running"}]'::jsonb))
   or exists (select 1 from crm.ai_companion_jobs j where j.conversation_id = $1 and j.status in ('queued', 'running'))`;
 
-async function moveWaiting(db: Db, conversationId: string, as: Steering | null, ids?: string[]) {
+export async function moveWaiting(db: Db, conversationId: string, as: Steering | null, ids?: string[]) {
   const waiting = await db.query<{ id: string }>(
     `select id from crm.assistant_messages
      where conversation_id = $1 and role = 'user' and steering = 'waiting' and ($2::uuid[] is null or id = any($2::uuid[]))
@@ -716,20 +730,19 @@ async function runTurns(actor: UserActor, conversation: ConversationRow, emit: E
 }
 
 export function companionTools(options: ToolOptions) {
-  return [
-    ...assistantTools(options).filter((tool) => tool.name !== "find_tools").map((tool) => ({
+  return assistantTools(options)
+    .filter((tool) => tool.name !== "find_tools")
+    .map((tool) => ({
       name: tool.name,
-      description: toolDescription(tool),
+      description: toolDescription(tool).replace(UNSEEN_IMAGE_LINE, SEEN_IMAGE_LINE),
       parameters: tool.parameters,
-      write: Boolean(tool.write) && !tool.reads,
-    })),
-    CONTINUE_RESULT_TOOL,
-  ];
+      write: Boolean(tool.write),
+    }));
 }
 
 type Refusal = { error: string; field: string | null };
 
-async function refusedWrites(actor: UserActor, writes: ToolCall[], switches?: ToolSwitches) {
+export async function refusedWrites(actor: UserActor, writes: ToolCall[], switches?: ToolSwitches) {
   const refused = new Map<string, Refusal>();
   for (const call of writes) {
     const hidden = switches ? hiddenToolRefusal(call.function.name, switches) : null;
@@ -827,107 +840,36 @@ function cardFor(call: ToolCall, names: Map<string, string>, crossBrand: string[
   return warning ? { ...described, lines: [...described.lines, warning] } : described;
 }
 
-function toToolCall(call: { id: string; name: string; arguments: string }): ToolCall {
-  return { id: call.id, type: "function", function: { name: call.name, arguments: call.arguments || "{}" } };
-}
-
-export async function applyCompanionResult(actor: UserActor, conversationId: string, result: CompanionResult, switches?: ToolSwitches) {
-  await withActor(actor, (db) => readConversation(db, actor, conversationId));
-  const entries: { content: string; reads: ToolCall[]; step: number }[] = [];
-  const writes: ToolCall[] = [];
-  for (const [index, step] of result.steps.entries()) {
-    const reads: ToolCall[] = [];
-    for (const call of step.calls) {
-      const tool = findTool(call.name);
-      if (!tool) continue;
-      (isWriteCall(call.name, parseArgs(call.arguments)) ? writes : reads).push(toToolCall(call));
-    }
-    if (step.text.trim() || reads.length > 0) entries.push({ content: withoutMarkers(step.text).trim(), reads, step: index });
-  }
-  const refused = await refusedWrites(actor, writes, switches);
-  const unrun = writes.filter((call) => !refused.has(call.id) && result.results[call.id]?.content !== PROPOSED);
-  const proposed = writes.filter((call) => !refused.has(call.id) && !unrun.includes(call));
-  if (refused.size > 0) {
-    const reasons = [...new Set([...refused.values()].map((entry) => entry.error))].join("\n\n");
-    const last = entries.at(-1);
-    if (last) last.content = [last.content, reasons].filter(Boolean).join("\n\n");
-    else entries.push({ content: reasons, reads: [], step: result.steps.length });
-  }
-  if (entries.length === 0) entries.push({ content: writes.length > 0 ? "" : EMPTY_REPLY, reads: [], step: result.steps.length });
-  const steered = [...(result.steered ?? [])];
-  const placeSteers = async (step: number, final: boolean) => {
-    const due = steered.filter((entry) => final || entry.step <= step).map((entry) => entry.id);
-    if (due.length === 0) return;
-    for (const id of due) steered.splice(steered.findIndex((entry) => entry.id === id), 1);
-    await withActor(actor, async (db) => {
-      for (const id of due) await moveWaiting(db, conversationId, "folded", [id]);
-    });
+export async function actionCard(actor: UserActor, call: ToolCall, rows: MessageRow[]) {
+  const args = parseArgs(call.function.arguments);
+  const names = await recordNames(actor, [args], [call.function.name]).catch(() => new Map<string, string>());
+  const crossBrand = await crossBrandWorkspaces(actor, rows).catch(() => []);
+  const alternative = actionAlternative(call.function.name);
+  return {
+    id: call.id,
+    name: call.function.name,
+    ...cardFor(call, names, crossBrand),
+    ...docLinkOf(call.function.name, args),
+    ...(alternative ? { alternative } : {}),
+    status: "pending" as const,
   };
-  const ids: string[] = [];
-  let last: MessageRow | null = null;
-  for (const [index, entry] of entries.entries()) {
-    const final = index === entries.length - 1;
-    await placeSteers(entry.step, final);
-    const toolCalls = final ? [...entry.reads, ...writes] : entry.reads;
-    last = await insertMessage(actor, conversationId, {
-      role: "assistant",
-      content: entry.content,
-      toolCalls,
-      sources: final ? result.sources : null,
-      model: final ? result.model : null,
-      usage: final ? result.usage : null,
-    });
-    ids.push(last.id);
-    for (const call of entry.reads) {
-      const output = result.results[call.id];
-      await insertMessage(actor, conversationId, {
-        role: "tool",
-        content: output?.content ?? toolJson({ error: "No result came back for this tool." }),
-        toolCallId: call.id,
-        toolName: call.function.name,
-      });
-    }
-    if (!final) continue;
-    for (const call of writes.filter((entry) => refused.has(entry.id))) {
-      await insertMessage(actor, conversationId, {
-        role: "tool",
-        content: toolJson(refused.get(call.id)),
-        toolCallId: call.id,
-        toolName: call.function.name,
-      });
-    }
-    for (const call of unrun) {
-      await insertMessage(actor, conversationId, {
-        role: "tool",
-        content: result.results[call.id]?.content || toolJson({ error: NOT_PROPOSED }),
-        toolCallId: call.id,
-        toolName: call.function.name,
-      });
-    }
-  }
-  if (proposed.length > 0 && last) {
-    const names = await recordNames(
-      actor,
-      proposed.map((call) => parseArgs(call.function.arguments)),
-      proposed.map((call) => call.function.name),
-    ).catch(() => new Map<string, string>());
-    const crossBrand = await crossBrandWorkspaces(actor, await withActor(actor, (db) => readMessages(db, conversationId))).catch(() => []);
-    const actions: AssistantAction[] = proposed.map((call) => ({
-      id: call.id,
-      name: call.function.name,
-      ...cardFor(call, names, crossBrand),
-      ...docLinkOf(call.function.name, parseArgs(call.function.arguments)),
-      ...(actionAlternative(call.function.name) ? { alternative: actionAlternative(call.function.name) } : {}),
-      status: "pending",
-    }));
-    await saveActions(actor, last.id, actions);
-  }
-  return ids;
 }
 
 const STEERS_PER_FETCH = 20;
 
-export async function companionSteers(auth: AuthenticatedCompanion, jobId: string): Promise<CompanionSteer[]> {
+const STEER_LINK_SECONDS = 3_600;
+
+async function steerImages(files: ChatFile[], fetchImpl: typeof fetch): Promise<CompanionImage[]> {
+  if (!storageConfigured()) return [];
+  const images: CompanionImage[] = [];
+  for (const file of files.filter(isChatImage)) {
+    const url = await signedDownloadUrl(chatFileKey(file.id), { expiresIn: STEER_LINK_SECONDS }, fetchImpl).catch(() => null);
+    if (url) images.push({ fileId: file.id, name: file.name, mediaType: file.contentType, url });
+  }
+  return images;
+}
+
+export async function companionSteers(auth: AuthenticatedCompanion, jobId: string, fetchImpl: typeof fetch = fetch): Promise<CompanionSteer[]> {
   const { conversationId, email } = await companionJobConversation(auth, jobId);
   if (email) return [];
   const rows = await withActor(auth.actor, async (db) => {
@@ -938,7 +880,12 @@ export async function companionSteers(auth: AuthenticatedCompanion, jobId: strin
     );
     return result.rows;
   });
-  return rows.map((row) => ({ id: row.id, text: userContent(row) }));
+  const steers: CompanionSteer[] = [];
+  for (const row of rows) {
+    const text = [expandMentions(row.content).trim() ? expandMentions(row.content) : "", chatFileNote(row.files ?? [], { seesImages: true }), row.page_context ?? ""].filter(Boolean).join("\n\n");
+    steers.push({ id: row.id, text, images: await steerImages(row.files ?? [], fetchImpl), composed: true });
+  }
+  return steers;
 }
 
 export async function isBriefConversation(actor: UserActor, conversationId: string) {
@@ -951,7 +898,7 @@ export async function isBriefConversation(actor: UserActor, conversationId: stri
   });
 }
 
-async function promptFor(actor: UserActor, conversation: ConversationRow, options: { headless?: boolean; fetchImpl?: typeof fetch } = {}) {
+export async function promptFor(actor: UserActor, conversation: ConversationRow, options: { headless?: boolean; fetchImpl?: typeof fetch; seesImages?: boolean } = {}) {
   const [links, about, colleagues, brief, briefChat, focus, brand, workspaces, eclipse, linear, mcpServers] = await Promise.all([
     userLinks(actor).catch(() => null),
     getPersonalContext(actor).catch(() => null),
@@ -979,7 +926,7 @@ async function promptFor(actor: UserActor, conversation: ConversationRow, option
   const learned = await memoryBriefing(actor, { focus }).catch(() => "");
   const shown = options.headless ? [] : workspaces;
   return {
-    system: systemPrompt(actor, { links, about: aboutYouSection(about, colleagues), brand, workspaces: shown, sections: { eclipse, linear, mcpServers } }),
+    system: systemPrompt(actor, { links, about: aboutYouSection(about, colleagues), brand, workspaces: shown, sections: { eclipse, linear, mcpServers }, seesImages: options.seesImages }),
     learned,
     briefReady: Boolean(brief) && !briefChat,
     tools: { multiWorkspace: shown.length > 1, eclipse, linear, mcp: mcpServers.length > 0 } satisfies ToolOptions,
@@ -1016,11 +963,25 @@ function toolsFor(rows: MessageRow[], options: ToolOptions) {
   return toolDefinitions({ ...options, domains: loadedDomains(calls), used: usedDomains(calls) });
 }
 
-function trailingSteers(rows: MessageRow[]) {
-  const kept = rows.filter((row) => row.steering !== "waiting");
-  let count = 0;
-  for (let index = kept.length - 1; index >= 0 && kept[index].role === "user" && kept[index].steering === "folded"; index -= 1) count += 1;
-  return count;
+function rowSignature(row: MessageRow) {
+  return JSON.stringify([row.content.length, row.content.slice(-200), row.tool_calls, row.actions, row.steering, row.sources]);
+}
+
+async function rowsAfter(actor: UserActor, conversationId: string, seq: string) {
+  return withActor(actor, async (db) => {
+    const result = await db.query<MessageRow>(
+      `select ${MESSAGE_COLUMNS} from crm.assistant_messages where conversation_id = $1 and seq > $2::bigint order by seq`,
+      [conversationId, seq],
+    );
+    return result.rows;
+  });
+}
+
+async function newestSeq(actor: UserActor, conversationId: string) {
+  return withActor(actor, async (db) => {
+    const result = await db.query<{ seq: string | null }>("select max(seq)::text as seq from crm.assistant_messages where conversation_id = $1", [conversationId]);
+    return result.rows[0]?.seq ?? "0";
+  });
 }
 
 async function runCompanionTurn(
@@ -1036,27 +997,63 @@ async function runCompanionTurn(
 ) {
   const online = (await companionOnline(actor)) || (await companionWorking(actor));
   if (!online && (!headless || (await listCompanions(actor)).length === 0)) throw new AssistantError(await companionOfflineMessage(actor));
-  const rows = await withActor(actor, (db) => readMessages(db, conversation.id));
-  const earlier = new Set(rows.map((row) => row.id));
-  const folded = new Set(rows.filter((row) => row.steering === "folded").map((row) => row.id));
-  const prompt = await promptFor(actor, conversation, { headless: Boolean(headless), fetchImpl });
-  const transcript = buildPrompt(history(rows, HISTORY_BUDGET, await savedContext(actor, conversation, rows, prompt)), trailingSteers(rows));
-  const jobId = await enqueueCompanionJob(actor, conversation.id, {
-    model: apiModel,
-    effort: conversation.reasoning as Effort,
-    webSearch: conversation.web_search,
-    system: `${prompt.system}\n\n${ALL_TOOLS_LOADED}`,
-    prompt: transcript,
-    tools: companionTools(prompt.tools),
-  }, { agentMailId: headless?.agentMailId ?? null, switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, mcp: prompt.tools.mcp === true } });
+  if (online && !headless && (await companionOutdated(actor))) throw new AssistantError(AGENT_UPDATE_MESSAGE);
+  const baseline = await newestSeq(actor, conversation.id);
+  const before = await withActor(actor, (db) => readMessages(db, conversation.id));
+  const folded = new Set(before.filter((row) => row.steering === "folded").map((row) => row.id));
+  const prompt = await promptFor(actor, conversation, { headless: Boolean(headless), fetchImpl, seesImages: true });
+  const jobId = await enqueueCompanionJob(
+    actor,
+    conversation.id,
+    {
+      model: apiModel,
+      effort: conversation.reasoning as Effort,
+      webSearch: conversation.web_search,
+      system: `${prompt.system}\n\n${ALL_TOOLS_LOADED}`,
+      tools: companionTools(prompt.tools),
+    },
+    {
+      agentMailId: headless?.agentMailId ?? null,
+      switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, mcp: prompt.tools.mcp === true },
+    },
+  );
   if (headless) {
     headless.queued?.({ jobId, online });
     return;
   }
   if (detach) return;
-  const show = (row: MessageRow) => {
-    emit({ type: "message", message: display(row) });
-    if ((row.actions ?? []).length > 0) emit({ type: "actions", messageId: row.id, actions: row.actions ?? [] });
+  await followCompanionJob(actor, conversation.id, jobId, baseline, folded, emit, deadline, signal);
+}
+
+async function followCompanionJob(
+  actor: UserActor,
+  conversationId: string,
+  jobId: string,
+  baseline: string,
+  folded: Set<string>,
+  emit: Emit,
+  deadline: number,
+  signal?: AbortSignal,
+) {
+  const shown = new Map<string, string>();
+  const sync = async () => {
+    for (const row of await rowsAfter(actor, conversationId, baseline)) {
+      if (row.role === "user") {
+        if (row.steering === "folded" && !folded.has(row.id)) {
+          folded.add(row.id);
+          emit({ type: "steered", ids: [row.id] });
+        }
+        continue;
+      }
+      if (row.role !== "assistant") continue;
+      const signature = rowSignature(row);
+      if (shown.get(row.id) === signature) continue;
+      const first = !shown.has(row.id);
+      shown.set(row.id, signature);
+      if (first && !row.content && (row.tool_calls ?? []).length === 0 && (row.actions ?? []).length === 0) continue;
+      emit({ type: "message", message: display(row) });
+      if ((row.actions ?? []).length > 0) emit({ type: "actions", messageId: row.id, actions: row.actions ?? [] });
+    }
   };
   const started = Date.now();
   let seen = 0;
@@ -1075,19 +1072,9 @@ async function runCompanionTurn(
       draft = job.draft;
       emit({ type: "draft", text: withoutMarkers(job.draft) });
     }
-    if (job.status === "done") {
-      if (!job.result) continue;
-      const ids = new Set(job.result.messageIds);
-      const saved = await withActor(actor, (db) => readMessages(db, conversation.id));
-      for (const row of saved) {
-        if (ids.has(row.id)) show(row);
-        else if (row.steering === "folded" && !folded.has(row.id)) emit({ type: "steered", ids: [row.id] });
-      }
-      return;
-    }
-    if (job.status === "failed" || job.status === "cancelled") {
-      const saved = await withActor(actor, (db) => readMessages(db, conversation.id));
-      for (const row of saved.filter((entry) => !earlier.has(entry.id) && entry.role === "assistant")) show(row);
+    await sync();
+    if (job.status === "done" || job.status === "failed" || job.status === "cancelled") {
+      await sync();
       return;
     }
     if (job.status === "queued" && Date.now() - started > COMPANION_CLAIM_MS) {
@@ -1152,10 +1139,8 @@ export async function stopConversation(actor: UserActor, id: string) {
   await withActor(actor, async (db) => {
     await readConversation(db, actor, id);
     await db.query("update crm.assistant_conversations set stopped_at = now() where id = $1", [id]);
-    await db.query(
-      "update crm.ai_companion_jobs set status = 'cancelled', finished_at = now() where conversation_id = $1 and status in ('queued', 'running') and finished_at is null",
-      [id],
-    );
+    await cancelConversationJobs(db, id);
+    await expireAgentCards(db, { conversationId: id });
     await moveWaiting(db, id, null);
   });
 }
@@ -1184,6 +1169,7 @@ async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Em
     const failed = await insertMessage(actor, conversation.id, {
       role: "assistant",
       content: failureReply(error.message),
+      ...(assistantModel(conversation.model)?.source === "claude" ? { model: ORBIT_NOTICE_MODEL } : {}),
     });
     emit({ type: "message", message: display(failed) });
     return true;
@@ -1399,6 +1385,12 @@ export async function sendMessage(
     const stopped = await stoppedTurn(actor, conversation);
     const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, pageContext: page, steering: stopped ? null : "waiting" });
     emit({ type: "user", message: display(user) });
+    if (!stopped && (await declineAgentCards(actor, conversation.id, DECLINED_FOR_MESSAGE)) > 0) {
+      const rows = await withActor(actor, (db) => readMessages(db, conversation.id));
+      for (const row of rows.filter((entry) => (entry.actions ?? []).some((action) => action.agent && action.status === "declined"))) {
+        emit({ type: "actions", messageId: row.id, actions: row.actions ?? [] });
+      }
+    }
     if (!stopped) await runTurns(actor, conversation, emit, options, "steers");
     emit({ type: "done" });
     return;
@@ -1431,6 +1423,7 @@ export async function sendMessage(
     const earlier = (await takeWaiting(actor, conversation.id, null)) ?? [];
     if (earlier.length > 0) emit({ type: "steered", ids: earlier });
   }
+  if (assistantModel(conversation.model)?.source === "claude") await withActor(actor, (db) => cancelConversationJobs(db, conversation.id));
   const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, pageContext: page });
   emit({ type: "user", message: display(user) });
   await runTurns(actor, conversation, emit, options, "turn");
@@ -1516,6 +1509,25 @@ export async function decideActions(
     rows: await readMessages(db, input.conversationId),
   }));
   emit({ type: "conversation", conversation: summary(conversation) });
+  const agentCards = rows.flatMap((row) => (row.actions ?? []).filter((action) => action.agent && input.decisions.some((decision) => decision.id === action.id)).map((action) => ({ row, action })));
+  if (agentCards.length > 0) {
+    for (const { row, action } of agentCards) {
+      const decision = input.decisions.find((entry) => entry.id === action.id)!;
+      try {
+        const actions = await answerAgentCard(
+          actor,
+          { conversationId: conversation.id, id: action.id, approve: decision.approve, variant: decision.variant },
+          { source: options.headless ? "email" : undefined, agentMailId: options.headless?.agentMailId ?? null },
+        );
+        emit({ type: "actions", messageId: row.id, actions });
+      } catch (error) {
+        if (error instanceof CrmError) throw new AssistantError(/already been answered/.test(error.message) ? "That action has already been handled." : error.message);
+        throw error;
+      }
+    }
+    emit({ type: "done" });
+    return;
+  }
   const decisions = new Map(input.decisions.map((decision) => [decision.id, decision.approve]));
   const approved = approvalNote(new Date());
   const variants = new Map(input.decisions.map((decision) => [decision.id, decision.variant]));
@@ -1589,6 +1601,11 @@ export async function decideActions(
   } finally {
     if (runner && !handed) await releaseTurn(actor, conversation.id, runner).catch(() => undefined);
   }
+}
+
+export async function answerCard(actor: UserActor, input: { conversationId: string; id: string } & AgentAnswer) {
+  const actions = await answerAgentCard(actor, input);
+  return { actions };
 }
 
 export function readDecisions(body: Record<string, unknown>): ActionDecision[] | null {

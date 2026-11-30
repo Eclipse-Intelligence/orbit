@@ -1,39 +1,29 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { POST as postComplete } from "@/app/api/companion/jobs/[id]/complete/route";
-import { applyCompanionResult, getConversation, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
+import { getConversation, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
+import { AGENT_VERSION_HEADER } from "@/companion/src/protocol";
+import { AGENT_VERSION } from "@/companion/src/release";
 import {
+  CUT_OFF_REPLY,
   EXPIRED_MESSAGE,
   LOST_MESSAGE,
   checkCompanionJob,
-  companionBusy,
   enqueueCompanionJob,
-  failureReply,
-  finishCompanionJob,
   nextCompanionJob,
   readCompanionJob,
   runCompanionTool,
 } from "@/lib/companion/jobs";
-import { authenticateCompanion, createPairingCode, redeemPairing, type AuthenticatedCompanion } from "@/lib/companion/pairing";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { scopesForRole } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
-import type { CompanionRequest, CompanionResult } from "@/companion/src/protocol";
+import type { CompanionRequest } from "@/companion/src/protocol";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
+import { agentJob, pairMac as pair } from "./agent-helpers";
 
 const deadline = () => Date.now() + 60_000;
-const request = { model: "claude-haiku-5-5", effort: "low", webSearch: false, system: "", prompt: "Hi", tools: [] } as unknown as CompanionRequest;
-
-function answerOf(text: string): CompanionResult {
-  return { steps: [{ text, calls: [] }], results: {}, sources: [], model: null, usage: null };
-}
-
-async function pair(owner: UserActor, name: string) {
-  const { code } = await createPairingCode(owner);
-  const paired = await redeemPairing(code.toLowerCase(), name);
-  const auth: AuthenticatedCompanion = await authenticateCompanion(new Request("https://orbit.test/api/companion/me", { headers: { authorization: `Bearer ${paired.token}` } }));
-  return { token: paired.token, auth };
-}
+const request = { model: "claude-haiku-5-5", effort: "low", webSearch: false, system: "", tools: [] } as unknown as Omit<CompanionRequest, "granted">;
 
 async function chat(actor: UserActor, title: string) {
   const fetchImpl: typeof fetch = async () =>
@@ -51,7 +41,7 @@ async function contents(conversationId: string) {
   return (await getAdminPool().query<{ role: string; content: string }>("select role, content from crm.assistant_messages where conversation_id = $1 order by seq", [conversationId])).rows;
 }
 
-async function age(jobId: string, column: "created_at" | "finished_at" | "updated_at", interval: string) {
+async function age(jobId: string, column: "created_at" | "updated_at", interval: string) {
   const admin = getAdminPool();
   await admin.query("alter table crm.ai_companion_jobs disable trigger ai_companion_jobs_set_updated_at");
   try {
@@ -97,7 +87,7 @@ describe("Stop and finishing an Orbit Agent job", () => {
     postComplete(
       new Request(`https://orbit.test/api/companion/jobs/${jobId}/complete`, {
         method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [AGENT_VERSION_HEADER]: AGENT_VERSION },
         body: JSON.stringify(body),
       }),
       { params: Promise.resolve({ id: jobId }) },
@@ -113,7 +103,8 @@ describe("Stop and finishing an Orbit Agent job", () => {
     assert.equal((await getConversation(owner, id)).working, null);
     await assert.rejects(checkCompanionJob(mac, job), /cancelled/);
     await assert.rejects(runCompanionTool(mac, job, { id: "late", name: "list_tags", arguments: "{}" }), /cancelled/);
-    const late = await complete(job, answerOf("Too late."));
+    await assert.rejects(agentJob(mac, { id: job, conversationId: id, sessionId: null, request: { ...request, granted: [] } }).post({ kind: "step", key: "late", text: "Too late." }), /cancelled/);
+    const late = await complete(job, { model: null });
     assert.equal(late.status, 409);
     assert.deepEqual(await contents(id), before);
     assert.equal(await status(job), "cancelled");
@@ -129,8 +120,8 @@ describe("Stop and finishing an Orbit Agent job", () => {
     assert.equal(await nextCompanionJob(mac, 1_000), null);
   });
 
-  it("shows a job as finished only once its answer is saved", async () => {
-    const id = await chat(owner, "Save slowly");
+  it("finishes a job in one step, putting the sources and usage on its last step", async () => {
+    const id = await chat(owner, "Finish it");
     await getAdminPool().query(
       `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, steering, created_at)
        values ($1, $2, $3, 'user', 'Sent while it worked', 'waiting', now() - interval '2 minutes')`,
@@ -139,81 +130,26 @@ describe("Stop and finishing an Orbit Agent job", () => {
     const waitingConversations = async () =>
       (await getAdminPool().query("select 1 from private.assistant_waiting_conversations(10) where conversation_id = $1", [id])).rowCount;
     assert.equal(await waitingConversations(), 1);
-    const job = await enqueueCompanionJob(owner, id, request);
-    await nextCompanionJob(mac, 5_000);
-    let sawDuring = false;
-    await finishCompanionJob(mac, job, async (actor, conversationId) => {
-      const mid = await readCompanionJob(owner, job);
-      assert.equal(mid.status, "running");
-      assert.equal(mid.result, null);
-      assert.equal((await getConversation(owner, id)).working?.where, "mac");
-      assert.equal(await waitingConversations(), 0);
-      await checkCompanionJob(mac, job);
-      await assert.rejects(runCompanionTool(mac, job, { id: "late", name: "list_tags", arguments: "{}" }), /cancelled/);
-      await assert.rejects(finishCompanionJob(mac, job, async () => []), /cancelled/);
-      await companionBusy(owner, "00000000-0000-0000-0000-000000000000");
-      assert.equal(await status(job), "running");
-      sawDuring = true;
-      return applyCompanionResult(actor, conversationId, answerOf("Saved at last."));
-    });
-    assert.ok(sawDuring);
-    const finished = await readCompanionJob(owner, job);
+    await enqueueCompanionJob(owner, id, request);
+    const work = agentJob(mac, (await nextCompanionJob(mac, 5_000))!);
+    await work.post({ kind: "step", key: "f1", text: "First." }, { kind: "step", key: "f2", text: "Second." });
+    assert.equal((await getConversation(owner, id)).working?.where, "mac");
+    assert.equal(await waitingConversations(), 0);
+    const response = await complete(work.job.id, { model: "claude-haiku-5-5", usage: { output_tokens: 9 }, sources: [{ url: "https://news.test/a", title: "A" }], cutOff: true });
+    assert.equal(response.status, 200);
+    const finished = await readCompanionJob(owner, work.job.id);
     assert.equal(finished.status, "done");
-    assert.equal(finished.result?.messageIds.length, 1);
-    assert.equal((await contents(id)).filter((row) => row.content === "Saved at last.").length, 1);
-    assert.equal((await getConversation(owner, id)).working, null);
-  });
-
-  it("lets an answer that is being saved finish when you stop, without showing the chat as working", async () => {
-    const id = await chat(owner, "Stop while saving");
-    const job = await enqueueCompanionJob(owner, id, request);
-    await nextCompanionJob(mac, 5_000);
-    await finishCompanionJob(mac, job, async (actor, conversationId) => {
-      await stopConversation(owner, id);
-      assert.equal(await status(job), "running");
-      assert.equal((await getConversation(owner, id)).working, null);
-      return applyCompanionResult(actor, conversationId, answerOf("Saved anyway."));
-    });
-    assert.equal(await status(job), "done");
-    assert.equal((await contents(id)).at(-1)!.content, "Saved anyway.");
-  });
-
-  it("saves a failure once and ends the job when the answer can't be saved", async () => {
-    const id = await chat(owner, "Failing save");
-    const job = await enqueueCompanionJob(owner, id, request);
-    await nextCompanionJob(mac, 5_000);
-    await assert.rejects(
-      finishCompanionJob(mac, job, async () => {
-        throw new Error("The database went away.");
-      }),
-      /database went away/,
+    assert.equal(finished.result?.messageIds.length, 3);
+    const rows = await getAdminPool().query<{ content: string; sources: unknown; model: string | null }>(
+      "select content, sources, model from crm.assistant_messages where companion_job_id = $1 order by seq",
+      [work.job.id],
     );
-    assert.equal(await status(job), "failed");
-    assert.deepEqual((await contents(id)).filter((row) => row.content === failureReply("Couldn't save the answer.")).length, 1);
-  });
-
-  it("expires a job whose answer was never saved, but not one that is being saved now", async () => {
-    const live = await chat(owner, "Saving now");
-    const liveJob = await enqueueCompanionJob(owner, live, request);
-    await nextCompanionJob(mac, 5_000);
-    let during: string | undefined;
-    await finishCompanionJob(mac, liveJob, async (actor, conversationId) => {
-      await age(liveJob, "updated_at", "10 minutes");
-      await companionBusy(owner, "00000000-0000-0000-0000-000000000000");
-      during = await status(liveJob);
-      return applyCompanionResult(actor, conversationId, answerOf("Still saved."));
-    });
-    assert.equal(during, "running");
-    assert.equal(await status(liveJob), "done");
-
-    const dead = await chat(owner, "Server died while saving");
-    const deadJob = await enqueueCompanionJob(owner, dead, request);
-    await nextCompanionJob(mac, 5_000);
-    await getAdminPool().query("update crm.ai_companion_jobs set finished_at = now() where id = $1", [deadJob]);
-    await age(deadJob, "finished_at", "6 minutes");
-    await companionBusy(owner, "00000000-0000-0000-0000-000000000000");
-    assert.equal(await status(deadJob), "cancelled");
-    assert.equal((await contents(dead)).at(-1)!.content, LOST_MESSAGE);
+    assert.deepEqual(rows.rows.map((row) => row.content), ["First.", "Second.", CUT_OFF_REPLY]);
+    assert.deepEqual(rows.rows[1].sources, [{ url: "https://news.test/a", title: "A" }]);
+    assert.equal(rows.rows[1].model, "claude-haiku-5-5");
+    assert.equal(rows.rows[2].model, "orbit-notice");
+    assert.equal((await getConversation(owner, id)).working, null);
+    assert.equal((await complete(work.job.id, {})).status, 409);
   });
 });
 

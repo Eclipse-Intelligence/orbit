@@ -1,5 +1,5 @@
-import { PROPOSED, type CompanionCall, type CompanionJob, type CompanionRequest, type CompanionResult } from "@/companion/src/protocol";
-import { EXTERNAL_NOTICE, findTool, isWriteCall, runTool, toolJson } from "@/lib/assistant/tools";
+import { EXPIRED, type CompanionEnding, type CompanionJob, type CompanionRequest, type CompanionSource, type CompanionToolResult, type GrantedPermission } from "@/companion/src/protocol";
+import { findTool, isWriteCall, runTool, toolJson } from "@/lib/assistant/tools";
 import { untrustedToken } from "@/lib/assistant/untrusted";
 import { actorFor, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
@@ -11,11 +11,12 @@ import type { Db } from "@/lib/db/pool";
 const POLL_MS = 1_500;
 const QUEUE_EXPIRY = "20 minutes";
 export const EMAIL_QUEUE_EXPIRY = "24 hours";
-const RUNNING_LIMIT = "20 minutes";
 const SILENT_LIMIT = "3 minutes";
-const APPLY_LIMIT = "5 minutes";
 const WIND_DOWN = "45 seconds";
 const KEEP_FINISHED = "1 day";
+export const CUT_OFF_REPLY = "The answer was cut off. Ask me to continue.";
+export const ORBIT_NOTICE_MODEL = "orbit-notice";
+
 export function failureReply(message: string) {
   const reason = message.trim();
   return `Couldn't finish: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Say "try again".`;
@@ -23,6 +24,7 @@ export function failureReply(message: string) {
 
 export const EXPIRED_MESSAGE = "Orbit Agent on your Mac didn't respond. Say \"try again\".";
 export const LOST_MESSAGE = "Orbit Agent on your Mac stopped. Check it's running, then say \"try again\".";
+export const NEEDS_APPROVAL = "Changes need the user's approval in Orbit.";
 
 type ToolEvent = { type: "tool"; id: string; name: string; label: string; status: "running" | "done" };
 
@@ -38,15 +40,42 @@ type JobState = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export const WAITING_ON_CARD = `exists (
+  select 1 from crm.assistant_messages wm, jsonb_array_elements(wm.actions) wcard
+  where wm.companion_job_id = j.id and wm.actions is not null
+    and wcard -> 'agent' ->> 'jobId' = j.id::text
+    and wcard ->> 'status' <> 'expired'
+    and coalesce(wcard -> 'agent' ->> 'delivered', 'false') <> 'true'
+)`;
+
 async function closeJobs(db: Db, actor: UserActor, conversationIds: string[], message: string) {
   for (const conversationId of new Set(conversationIds)) {
     await db.query(
-      `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content)
-       select c.id, c.workspace_id, $2, 'assistant', $3 from crm.assistant_conversations c where c.id = $1`,
-      [conversationId, actor.userId, message],
+      `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, model)
+       select c.id, c.workspace_id, $2, 'assistant', $3, $4 from crm.assistant_conversations c where c.id = $1`,
+      [conversationId, actor.userId, message, ORBIT_NOTICE_MODEL],
     );
     await db.query("update crm.assistant_conversations set updated_at = now() where id = $1", [conversationId]);
   }
+}
+
+export async function expireAgentCards(db: Db, scope: { jobIds?: string[]; conversationId?: string }) {
+  const jobIds = scope.jobIds ?? null;
+  if (jobIds && jobIds.length === 0) return;
+  await db.query(
+    `update crm.assistant_messages m set actions = (
+       select jsonb_agg(
+         case when card ? 'agent' and card ->> 'status' = 'pending' and ($1::text[] is null or card -> 'agent' ->> 'jobId' = any($1::text[]))
+           then card || jsonb_build_object('status', 'expired', 'result', $3::text)
+           else card end
+         order by position)
+       from jsonb_array_elements(m.actions) with ordinality as entry(card, position)
+     )
+     where m.actions @> '[{"status":"pending"}]'::jsonb
+       and ($1::text[] is null or m.companion_job_id = any($1::uuid[]))
+       and ($2::uuid is null or m.conversation_id = $2)`,
+    [jobIds, scope.conversationId ?? null, EXPIRED],
+  );
 }
 
 type Expired = { conversationId: string; workspaceId: string };
@@ -60,16 +89,15 @@ async function expireStale(db: Db, actor: UserActor): Promise<Expired[]> {
     [actor.userId],
   );
   await closeJobs(db, actor, expired.rows.map((row) => row.conversation_id), EXPIRED_MESSAGE);
-  const lost = await db.query<{ conversation_id: string; workspace_id: string }>(
+  const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string }>(
     `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now()
-     where j.user_id = $1 and j.status = 'running'
-       and case
-         when j.finished_at is null then (j.claimed_at < now() - interval '${RUNNING_LIMIT}' or j.updated_at < now() - interval '${SILENT_LIMIT}')
-         else j.finished_at < now() - interval '${APPLY_LIMIT}'
-       end
-     returning j.conversation_id, j.workspace_id`,
+     where j.user_id = $1 and j.status = 'running' and j.finished_at is null
+       and j.updated_at < now() - interval '${SILENT_LIMIT}'
+       and not ${WAITING_ON_CARD}
+     returning j.id, j.conversation_id, j.workspace_id`,
     [actor.userId],
   );
+  await expireAgentCards(db, { jobIds: lost.rows.map((row) => row.id) });
   await closeJobs(db, actor, lost.rows.map((row) => row.conversation_id), LOST_MESSAGE);
   return [...expired.rows, ...lost.rows].map((row) => ({ conversationId: row.conversation_id, workspaceId: row.workspace_id }));
 }
@@ -107,19 +135,24 @@ export type JobSwitches = { multiWorkspace?: boolean; eclipse?: boolean; linear?
 
 const NO_SWITCHES: JobSwitches = { multiWorkspace: false, eclipse: false, linear: false, mcp: false };
 
+export async function cancelConversationJobs(db: Db, conversationId: string) {
+  const cancelled = await db.query<{ id: string }>(
+    `update crm.ai_companion_jobs set status = 'cancelled', finished_at = now()
+     where conversation_id = $1 and status in ('queued', 'running') and finished_at is null returning id`,
+    [conversationId],
+  );
+  await expireAgentCards(db, { jobIds: cancelled.rows.map((row) => row.id) });
+}
+
 export async function enqueueCompanionJob(
   actor: UserActor,
   conversationId: string,
-  request: CompanionRequest,
+  request: Omit<CompanionRequest, "granted">,
   options: { agentMailId?: string | null; switches?: JobSwitches } = {},
 ) {
   await pruneFinished(actor);
   const { id, expired } = await withActor(actor, async (db) => {
-    await db.query(
-      `update crm.ai_companion_jobs set status = 'cancelled', finished_at = now()
-       where conversation_id = $1 and status in ('queued', 'running') and finished_at is null`,
-      [conversationId],
-    );
+    await cancelConversationJobs(db, conversationId);
     const expired = await expireStale(db, actor);
     const result = await db.query<{ id: string }>(
       `insert into crm.ai_companion_jobs (workspace_id, user_id, conversation_id, request, agent_mail_id)
@@ -170,7 +203,8 @@ export async function companionWorking(actor: UserActor) {
       `select exists (
          select 1 from crm.ai_companion_jobs j
          join crm.ai_companions c on c.id = j.companion_id and c.revoked_at is null
-         where j.user_id = $1 and j.status = 'running' and j.finished_at is null and j.updated_at > now() - interval '${SILENT_LIMIT}'
+         where j.user_id = $1 and j.status = 'running' and j.finished_at is null
+           and (j.updated_at > now() - interval '${SILENT_LIMIT}' or ${WAITING_ON_CARD})
        ) as working`,
       [actor.userId],
     );
@@ -179,28 +213,41 @@ export async function companionWorking(actor: UserActor) {
 }
 
 export async function cancelCompanionJob(actor: UserActor, jobId: string) {
-  await withActor(actor, (db) =>
-    db.query(
-      "update crm.ai_companion_jobs set status = 'cancelled', finished_at = now() where id = $1 and status in ('queued', 'running') and finished_at is null",
+  await withActor(actor, async (db) => {
+    const cancelled = await db.query<{ id: string }>(
+      "update crm.ai_companion_jobs set status = 'cancelled', finished_at = now() where id = $1 and status in ('queued', 'running') and finished_at is null returning id",
       [jobId],
-    ),
-  );
+    );
+    await expireAgentCards(db, { jobIds: cancelled.rows.map((row) => row.id) });
+  });
+}
+
+function grantedFrom(value: unknown): GrantedPermission[] {
+  return Array.isArray(value) ? (value as GrantedPermission[]) : [];
 }
 
 async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null> {
   const { job, expired } = await withActor(auth.actor, async (db) => {
     const expired = await expireStale(db, auth.actor);
-    const result = await db.query<{ id: string; request: CompanionRequest }>(
-      `update crm.ai_companion_jobs set status = 'running', companion_id = $2, claimed_at = now()
-       where id = (
-         select id from crm.ai_companion_jobs
-         where user_id = $1 and status = 'queued'
-         order by created_at limit 1 for update skip locked
+    const result = await db.query<{ id: string; conversation_id: string; request: Omit<CompanionRequest, "granted">; session_id: string | null; granted: unknown }>(
+      `with claimed as (
+         update crm.ai_companion_jobs set status = 'running', companion_id = $2, claimed_at = now()
+         where id = (
+           select id from crm.ai_companion_jobs
+           where user_id = $1 and status = 'queued'
+           order by created_at limit 1 for update skip locked
+         )
+         returning id, conversation_id, request - 'switches' as request
        )
-       returning id, request - 'switches' as request`,
+       select claimed.id, claimed.conversation_id, claimed.request, c.agent_session_id as session_id, c.agent_rules as granted
+       from claimed join crm.assistant_conversations c on c.id = claimed.conversation_id`,
       [auth.actor.userId, auth.companionId],
     );
-    return { job: result.rows[0] ?? null, expired };
+    const row = result.rows[0];
+    return {
+      job: row ? { id: row.id, conversationId: row.conversation_id, sessionId: row.session_id, request: { ...row.request, granted: grantedFrom(row.granted) } } : null,
+      expired,
+    };
   });
   answerLater(auth.actor, expired);
   return job;
@@ -250,29 +297,52 @@ export async function nextCompanionJob(auth: AuthenticatedCompanion, waitMs: num
   }
 }
 
-async function runningJob(auth: AuthenticatedCompanion, jobId: string, options: { applying?: boolean } = {}) {
+export type RunningJob = { status: JobStatus; companion_id: string | null; conversation_id: string; switches: JobSwitches | null; agent_mail_id: string | null; finished: boolean };
+
+const JOB_COLUMNS = "status, companion_id, conversation_id, request -> 'switches' as switches, agent_mail_id, finished_at is not null as finished";
+
+function checkRunning(auth: AuthenticatedCompanion, job: RunningJob | undefined) {
+  if (!job || job.companion_id !== auth.companionId) throw notFound("request");
+  if (job.status !== "running" || job.finished) throw new CrmError("conflict", "That request was cancelled.", 409);
+  return job;
+}
+
+export async function runningJob(auth: AuthenticatedCompanion, jobId: string) {
   if (!isUuid(jobId)) throw notFound("request");
   const job = await withActor(auth.actor, async (db) => {
-    const result = await db.query<{ status: JobStatus; applying: boolean; companion_id: string | null; conversation_id: string; switches: JobSwitches | null; email: boolean }>(
-      "select status, finished_at is not null as applying, companion_id, conversation_id, request -> 'switches' as switches, agent_mail_id is not null as email from crm.ai_companion_jobs where id = $1 and user_id = $2",
-      [jobId, auth.actor.userId],
-    );
+    const result = await db.query<RunningJob>(`select ${JOB_COLUMNS} from crm.ai_companion_jobs where id = $1 and user_id = $2`, [jobId, auth.actor.userId]);
+    return result.rows[0];
+  });
+  return checkRunning(auth, job);
+}
+
+export async function companionJob(auth: AuthenticatedCompanion, jobId: string) {
+  if (!isUuid(jobId)) throw notFound("request");
+  const job = await withActor(auth.actor, async (db) => {
+    const result = await db.query<RunningJob>(`select ${JOB_COLUMNS} from crm.ai_companion_jobs where id = $1 and user_id = $2`, [jobId, auth.actor.userId]);
     return result.rows[0];
   });
   if (!job || job.companion_id !== auth.companionId) throw notFound("request");
-  if (job.status !== "running" || (job.applying && !options.applying)) throw new CrmError("conflict", "That request was cancelled.", 409);
   return job;
+}
+
+export async function lockRunningJob(db: Db, auth: AuthenticatedCompanion, jobId: string) {
+  if (!isUuid(jobId)) throw notFound("request");
+  const result = await db.query<RunningJob & { post_seq: number }>(
+    `select ${JOB_COLUMNS}, post_seq from crm.ai_companion_jobs where id = $1 and user_id = $2 for update`,
+    [jobId, auth.actor.userId],
+  );
+  return checkRunning(auth, result.rows[0]) as RunningJob & { post_seq: number };
 }
 
 export async function companionJobConversation(auth: AuthenticatedCompanion, jobId: string) {
   const job = await runningJob(auth, jobId);
-  return { conversationId: job.conversation_id, email: job.email };
+  return { conversationId: job.conversation_id, email: Boolean(job.agent_mail_id) };
 }
 
-async function addEvent(auth: AuthenticatedCompanion, jobId: string, event: ToolEvent) {
-  await withActor(auth.actor, (db) =>
-    db.query("update crm.ai_companion_jobs set events = events || $2::jsonb where id = $1", [jobId, JSON.stringify([event])]),
-  );
+export async function addEvents(db: Db, jobId: string, events: ToolEvent[]) {
+  if (events.length === 0) return;
+  await db.query("update crm.ai_companion_jobs set events = events || $2::jsonb where id = $1", [jobId, JSON.stringify(events)]);
 }
 
 function parseArgs(raw: string) {
@@ -284,83 +354,34 @@ function parseArgs(raw: string) {
   }
 }
 
-export const RESULT_PIECE_BYTES = 36_000;
-export const CONTINUE_RESULT_TOOL = {
-  name: "continue_result",
-  description:
-    "Read the next piece of a tool result that was too long to send in one go. Pass the resultId and offset from the note at the end of the last piece, and keep going until the note says it's the end before you answer.",
-  parameters: {
-    type: "object",
-    properties: {
-      resultId: { type: "string", description: "The resultId from the note." },
-      offset: { type: "integer", minimum: 0, description: "The offset from the note." },
-    },
-    required: ["resultId", "offset"],
-  },
-  write: false,
-};
-
-function pieceEnd(text: string, start: number) {
-  let end = Math.min(text.length, start + RESULT_PIECE_BYTES);
-  while (end > start + 1 && Buffer.byteLength(text.slice(start, end)) > RESULT_PIECE_BYTES) end = start + Math.floor((end - start) * 0.9);
-  const code = text.charCodeAt(end - 1);
-  return end < text.length && code >= 0xd800 && code <= 0xdbff ? end - 1 : end;
-}
-
-function piece(resultId: string, text: string, offset: number) {
-  const end = pieceEnd(text, offset);
-  const lead = offset > 0 && text.includes(EXTERNAL_NOTICE) ? `[Continued. ${EXTERNAL_NOTICE}]\n` : "";
-  const note =
-    end < text.length
-      ? `\n[This result is ${text.length} characters long and was sent in pieces. This piece is characters ${offset} to ${end}. Call continue_result with resultId "${resultId}" and offset ${end} for the next piece, and read to the end before you answer.]`
-      : offset > 0
-        ? `\n[End of the result: characters ${offset} to ${end} of ${text.length}.]`
-        : "";
-  return `${lead}${text.slice(offset, end)}${note}`;
-}
-
-async function sendResult(auth: AuthenticatedCompanion, jobId: string, resultId: string, content: string, isError: boolean) {
-  if (Buffer.byteLength(content) <= RESULT_PIECE_BYTES) return { content, isError };
-  await withActor(auth.actor, (db) =>
-    db.query("update crm.ai_companion_jobs set results = results || jsonb_build_object($2::text, $3::text) where id = $1 and user_id = $4", [
-      jobId,
-      resultId,
-      content,
-      auth.actor.userId,
-    ]),
-  );
-  return { content: piece(resultId, content, 0), isError };
-}
-
-async function continueResult(auth: AuthenticatedCompanion, jobId: string, raw: string) {
-  const args = parseArgs(raw);
-  const resultId = typeof args.resultId === "string" ? args.resultId.slice(0, 120) : "";
-  const offset = typeof args.offset === "number" && Number.isInteger(args.offset) && args.offset >= 0 ? args.offset : -1;
-  const stored = await withActor(auth.actor, async (db) => {
-    const result = await db.query<{ content: string | null }>(
-      "select results ->> $2 as content from crm.ai_companion_jobs where id = $1 and user_id = $3",
-      [jobId, resultId, auth.actor.userId],
+async function decidedWrite(auth: AuthenticatedCompanion, jobId: string, conversationId: string, toolUseId: string, toolName: string): Promise<CompanionToolResult | null> {
+  return withActor(auth.actor, async (db) => {
+    const found = await db.query<{ status: string; behavior: string | null; called: string | null; content: string | null; position: string | null }>(
+      `select card ->> 'status' as status, card -> 'agent' -> 'decision' ->> 'behavior' as behavior, card -> 'agent' -> 'call' ->> 'name' as called, r.content, r.seq::text as position
+       from crm.assistant_messages m
+       cross join lateral jsonb_array_elements(m.actions) card
+       left join crm.assistant_messages r on r.conversation_id = m.conversation_id and r.agent_key = 'result:' || $3
+       where m.conversation_id = $1 and m.actions is not null and card ->> 'id' = $3 and card -> 'agent' ->> 'jobId' = $2
+       limit 1`,
+      [conversationId, jobId, toolUseId],
     );
-    return result.rows[0]?.content ?? null;
+    const row = found.rows[0];
+    if (!row || row.behavior !== "allow" || (row.status !== "done" && row.status !== "failed") || row.content === null) return null;
+    if (!row.called || findTool(row.called)?.name !== findTool(toolName)?.name) return null;
+    await db.query("update crm.assistant_conversations set agent_watermark = greatest(agent_watermark, $2::bigint) where id = $1", [conversationId, row.position]);
+    return { content: row.content, isError: row.status === "failed" };
   });
-  if (!stored) return { content: toolJson({ error: "That result isn't available any more. Run the tool again." }), isError: true };
-  if (offset < 0 || offset >= stored.length) {
-    return { content: toolJson({ error: `Use an offset from 0 to ${stored.length - 1}, as given in the note.` }), isError: true };
-  }
-  return { content: piece(resultId, stored, offset), isError: false };
 }
 
-export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: string, call: CompanionCall) {
+export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: string, call: { id: string; name: string; arguments: string }): Promise<CompanionToolResult> {
   const job = await runningJob(auth, jobId);
-  if (call.name === CONTINUE_RESULT_TOOL.name) return continueResult(auth, jobId, call.arguments);
   const tool = findTool(call.name);
   if (!tool) return { content: toolJson({ error: `There is no tool called ${call.name}.` }), isError: true };
   const args = parseArgs(call.arguments);
   if (isWriteCall(call.name, args)) {
-    return tool.reads ? { content: PROPOSED, isError: false } : { content: toolJson({ error: "Changes need the user's approval in Orbit." }), isError: true };
+    const stored = call.id ? await decidedWrite(auth, jobId, job.conversation_id, call.id.slice(0, 200), call.name) : null;
+    return stored ?? { content: toolJson({ error: NEEDS_APPROVAL }), isError: true };
   }
-  const id = String(call.id || `${call.name}-${Date.now()}`).slice(0, 120);
-  await addEvent(auth, jobId, { type: "tool", id, name: tool.name, label: tool.label, status: "running" });
   const switches = { ...NO_SWITCHES, ...(job.switches ?? {}) };
   const output = (await runTool(auth.actor, call.name, args, {
     fence: untrustedToken(),
@@ -368,19 +389,9 @@ export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: stri
     eclipse: switches.eclipse === true,
     linear: switches.linear === true,
     mcp: switches.mcp === true,
+    seesImages: true,
   })) as Record<string, unknown> | null;
-  await addEvent(auth, jobId, { type: "tool", id, name: tool.name, label: tool.label, status: "done" });
-  return sendResult(auth, jobId, id, toolJson(output), Boolean(output && typeof output === "object" && "error" in output));
-}
-
-export const WEB_STEP_LABEL = "Searching the web";
-
-export async function addCompanionWebStep(auth: AuthenticatedCompanion, jobId: string, body: Record<string, unknown>) {
-  await runningJob(auth, jobId);
-  if (typeof body.id !== "string" || !body.id || (body.status !== "running" && body.status !== "done")) {
-    throw new CrmError("invalid_input", "Send a web step id and a status of running or done.", 400);
-  }
-  await addEvent(auth, jobId, { type: "tool", id: `web-${body.id.slice(0, 116)}`, name: "web_search", label: WEB_STEP_LABEL, status: body.status });
+  return { content: toolJson(output), isError: Boolean(output && typeof output === "object" && "error" in output) };
 }
 
 export const DRAFT_MAX = 200_000;
@@ -394,45 +405,54 @@ export async function saveCompanionDraft(auth: AuthenticatedCompanion, jobId: st
 }
 
 export async function checkCompanionJob(auth: AuthenticatedCompanion, jobId: string) {
-  await runningJob(auth, jobId, { applying: true });
+  await runningJob(auth, jobId);
   await withActor(auth.actor, (db) =>
     db.query("update crm.ai_companion_jobs set updated_at = now() where id = $1 and status = 'running' and finished_at is null", [jobId]),
   );
 }
 
-export async function finishCompanionJob(
-  auth: AuthenticatedCompanion,
-  jobId: string,
-  apply: (actor: UserActor, conversationId: string, switches?: JobSwitches) => Promise<string[]>,
-) {
-  await runningJob(auth, jobId);
-  const claimed = await withActor(auth.actor, (db) =>
-    db.query<{ conversation_id: string; switches: JobSwitches | null }>(
-      "update crm.ai_companion_jobs set finished_at = now(), results = '{}'::jsonb where id = $1 and companion_id = $2 and status = 'running' and finished_at is null returning conversation_id, request -> 'switches' as switches",
-      [jobId, auth.companionId],
-    ),
-  );
-  const conversationId = claimed.rows[0]?.conversation_id;
-  if (!conversationId) throw new CrmError("conflict", "That request was cancelled.", 409);
-  try {
-    const messageIds = await apply(auth.actor, conversationId, claimed.rows[0]?.switches ?? undefined);
-    await withActor(auth.actor, (db) =>
-      db.query(
-        "update crm.ai_companion_jobs set status = 'done', result = $2::jsonb, finished_at = now() where id = $1 and status = 'running' and finished_at is not null",
-        [jobId, JSON.stringify({ messageIds })],
-      ),
-    );
-    return conversationId;
-  } catch (error) {
-    await withActor(auth.actor, async (db) => {
-      const failed = await db.query(
-        "update crm.ai_companion_jobs set status = 'failed', error = $2, finished_at = now() where id = $1 and status = 'running' returning id",
-        [jobId, "Couldn't save the answer."],
+export async function finishCompanionJob(auth: AuthenticatedCompanion, jobId: string, ending: CompanionEnding & { reply?: string | null }) {
+  return withActor(auth.actor, async (db) => {
+    const job = await lockRunningJob(db, auth, jobId);
+    const conversationId = job.conversation_id;
+    const reply = ending.reply?.trim() ? ending.reply.trim() : null;
+    if (reply) {
+      const saved = await db.query<{ position: string }>(
+        `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, companion_job_id)
+         select c.id, c.workspace_id, $2, 'assistant', $3, $4 from crm.assistant_conversations c where c.id = $1
+         returning seq::text as position`,
+        [conversationId, auth.actor.userId, reply.slice(0, 4_000_000), jobId],
       );
-      if ((failed.rowCount ?? 0) > 0) await closeJobs(db, auth.actor, [conversationId], failureReply("Couldn't save the answer."));
-    });
-    throw error;
-  }
+      await db.query("update crm.assistant_conversations set agent_watermark = greatest(agent_watermark, $2::bigint) where id = $1", [conversationId, saved.rows[0].position]);
+    }
+    if (ending.cutOff) {
+      await db.query(
+        `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, model, companion_job_id)
+         select c.id, c.workspace_id, $2, 'assistant', $3, $4, $5 from crm.assistant_conversations c where c.id = $1`,
+        [conversationId, auth.actor.userId, CUT_OFF_REPLY, ORBIT_NOTICE_MODEL, jobId],
+      );
+    }
+    await db.query(
+      `update crm.assistant_messages set sources = $3::jsonb, model = $4, usage = $5::jsonb
+       where id = (
+         select id from crm.assistant_messages
+         where conversation_id = $1 and companion_job_id = $2 and role = 'assistant' and model is distinct from 'orbit-notice'
+         order by seq desc limit 1
+       )`,
+      [conversationId, jobId, ending.sources.length > 0 ? JSON.stringify(ending.sources) : null, ending.model, ending.usage ? JSON.stringify(ending.usage) : null],
+    );
+    const ids = await db.query<{ id: string }>(
+      "select id from crm.assistant_messages where conversation_id = $1 and companion_job_id = $2 and role = 'assistant' order by seq",
+      [conversationId, jobId],
+    );
+    await db.query("update crm.assistant_conversations set updated_at = now() where id = $1", [conversationId]);
+    await expireAgentCards(db, { jobIds: [jobId] });
+    await db.query("update crm.ai_companion_jobs set status = 'done', result = $2::jsonb, finished_at = now(), draft = null where id = $1", [
+      jobId,
+      JSON.stringify({ messageIds: ids.rows.map((row) => row.id) }),
+    ]);
+    return conversationId;
+  });
 }
 
 export async function failCompanionJob(auth: AuthenticatedCompanion, jobId: string, error: unknown) {
@@ -440,50 +460,49 @@ export async function failCompanionJob(auth: AuthenticatedCompanion, jobId: stri
   const message = typeof error === "string" && error.trim() ? error.trim().slice(0, 1_000) : "Orbit Agent couldn't answer.";
   return withActor(auth.actor, async (db) => {
     const failed = await db.query<{ conversation_id: string }>(
-      "update crm.ai_companion_jobs set status = 'failed', error = $2, finished_at = now(), results = '{}'::jsonb where id = $1 and status = 'running' and finished_at is null returning conversation_id",
+      "update crm.ai_companion_jobs set status = 'failed', error = $2, finished_at = now() where id = $1 and status = 'running' and finished_at is null returning conversation_id",
       [jobId, message],
     );
+    await expireAgentCards(db, { jobIds: failed.rows.length > 0 ? [jobId] : [] });
     await closeJobs(db, auth.actor, failed.rows.map((row) => row.conversation_id), failureReply(message));
     return failed.rows[0]?.conversation_id ?? null;
   });
 }
 
-export function readCompanionResult(body: unknown): CompanionResult {
-  const input = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
-  const steps = (Array.isArray(input.steps) ? input.steps : []).slice(0, 200).map((raw) => {
-    const step = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-    const calls = (Array.isArray(step.calls) ? step.calls : []).slice(0, 100).flatMap((entry) => {
-      const call = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
-      if (typeof call.id !== "string" || typeof call.name !== "string") return [];
-      return [{ id: call.id.slice(0, 120), name: call.name, arguments: typeof call.arguments === "string" ? call.arguments : "{}" }];
-    });
-    return { text: typeof step.text === "string" ? step.text.slice(0, 200_000) : "", calls };
+export async function closeAgentJobs(actor: UserActor, companionId: string | null) {
+  const expired = await withActor(actor, async (db) => {
+    const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string }>(
+      `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now()
+       where j.user_id = $1 and j.status = 'running' and j.finished_at is null
+         and (j.companion_id = $2 or j.companion_id in (select c.id from crm.ai_companions c where c.user_id = $1 and c.revoked_at is not null))
+       returning j.id, j.conversation_id, j.workspace_id`,
+      [actor.userId, companionId],
+    );
+    await expireAgentCards(db, { jobIds: lost.rows.map((row) => row.id) });
+    await closeJobs(db, actor, lost.rows.map((row) => row.conversation_id), LOST_MESSAGE);
+    return lost.rows.map((row) => ({ conversationId: row.conversation_id, workspaceId: row.workspace_id }));
   });
-  const results: CompanionResult["results"] = {};
-  if (input.results && typeof input.results === "object") {
-    for (const [id, raw] of Object.entries(input.results as Record<string, unknown>)) {
-      const entry = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-      if (typeof entry.content === "string") results[id] = { content: entry.content.slice(0, 1_000_000), isError: entry.isError === true };
-    }
-  }
-  const sources = (Array.isArray(input.sources) ? input.sources : []).slice(0, 30).flatMap((raw) => {
+  answerLater(actor, expired);
+  return expired.length;
+}
+
+export async function startCompanion(auth: AuthenticatedCompanion) {
+  return closeAgentJobs(auth.actor, auth.companionId);
+}
+
+function cleanSources(value: unknown): CompanionSource[] {
+  return (Array.isArray(value) ? value : []).slice(0, 30).flatMap((raw) => {
     const source = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-    return typeof source.url === "string" && /^https?:\/\//.test(source.url)
-      ? [{ url: source.url, title: typeof source.title === "string" ? source.title : null }]
-      : [];
+    return typeof source.url === "string" && /^https?:\/\//.test(source.url) ? [{ url: source.url, title: typeof source.title === "string" ? source.title : null }] : [];
   });
-  const steered = (Array.isArray(input.steered) ? input.steered : []).slice(0, 50).flatMap((raw) => {
-    const entry = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-    return typeof entry.id === "string" && isUuid(entry.id) && typeof entry.step === "number" && Number.isInteger(entry.step) && entry.step >= 0
-      ? [{ id: entry.id, step: entry.step }]
-      : [];
-  });
+}
+
+export function readCompanionEnding(body: Record<string, unknown>): CompanionEnding & { reply: string | null } {
   return {
-    steps,
-    results,
-    sources,
-    model: typeof input.model === "string" ? input.model : null,
-    usage: input.usage && typeof input.usage === "object" ? (input.usage as Record<string, unknown>) : null,
-    ...(steered.length > 0 ? { steered } : {}),
+    model: typeof body.model === "string" ? body.model.slice(0, 120) : null,
+    usage: body.usage && typeof body.usage === "object" && !Array.isArray(body.usage) ? (body.usage as Record<string, unknown>) : null,
+    sources: cleanSources(body.sources),
+    cutOff: body.cutOff === true,
+    reply: typeof body.reply === "string" ? body.reply.slice(0, 200_000) : null,
   };
 }

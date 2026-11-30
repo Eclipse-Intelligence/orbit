@@ -1,21 +1,22 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import {
-  applyCompanionResult,
   BROKEN_CALL,
   FULL_MESSAGE,
-  NOT_PROPOSED,
   CUT_OFF_CALL,
   CUT_OFF_MESSAGE,
   getConversation,
   sendMessage,
   type AssistantEvent,
 } from "@/lib/assistant/chat";
-import { CUT_OFF, runTurn, type Sdk } from "@/companion/src/turn";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runSession, type Sdk } from "@/companion/src/turn";
+import { CUT_OFF_REPLY } from "@/lib/companion/jobs";
 import { AssistantError, complete } from "@/lib/assistant/gateway";
 import { BINDING_BETA } from "@/lib/assistant/providers/anthropic";
 import { REFUSED_NOTICE } from "@/lib/assistant/providers/shared";
-import { PROPOSED, type CompanionResult } from "@/companion/src/protocol";
 import { OUTPUT_TOKENS, outputTokens } from "@/lib/assistant/models";
 import { PAGE_CONTEXT_TAG, SELECTION_MAX, pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
@@ -592,14 +593,22 @@ describe("cut-off replies", () => {
   });
 
   it("reads Orbit Agent's stop reason from the result message, as the SDK sends it", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "orbit-agent-stop-"));
     const turn = (messages: unknown[]) =>
-      runTurn(
-        { model: "claude-sonnet-5-5", effort: "low", webSearch: false, system: "", prompt: "Hi", tools: [] },
+      runSession(
+        { id: "job-stop", conversationId: "00000000-0000-4000-8000-000000000003", sessionId: null, request: { model: "claude-sonnet-5-5", effort: "low", webSearch: false, system: "", tools: [], granted: [] } },
         {
           sdk: { tool: () => ({}), createSdkMcpServer: () => ({}), query: () => (async function* () { yield* messages; })() } as unknown as Sdk,
-          cwd: "/tmp",
+          folder,
+          sessionExists: async () => false,
           env: {},
-          callTool: async () => ({ content: "", isError: false }),
+          api: {
+            open: async () => ({ messages: [{ id: "u", text: "Hi", images: [], composed: true }], through: 1, fresh: true }),
+            steps: async () => undefined,
+            permission: async () => ({ decision: null }),
+            wait: async () => ({ decision: null }),
+            tool: async () => ({ content: "", isError: false }),
+          },
         },
       );
     const assistant = (error?: string) => ({
@@ -611,50 +620,10 @@ describe("cut-off replies", () => {
       message: { id: "m1", model: "claude-sonnet-5-5", stop_reason: null, content: [{ type: "text", text: "First half" }] },
     });
     const result = (stop: string, isError = false) => ({ type: "result", subtype: "success", is_error: isError, result: "First half", stop_reason: stop, usage: {}, uuid: "r", session_id: "s" });
-    assert.deepEqual((await turn([assistant(), result("max_tokens")])).steps, [
-      { text: "First half", calls: [] },
-      { text: CUT_OFF, calls: [] },
-    ]);
-    assert.deepEqual((await turn([assistant("max_output_tokens"), result("max_tokens", true)])).steps.at(-1), { text: CUT_OFF, calls: [] });
-    assert.deepEqual((await turn([assistant(), result("end_turn")])).steps, [{ text: "First half", calls: [] }]);
-    assert.equal(CUT_OFF, CUT_OFF_MESSAGE);
-  });
-
-  it("only turns an Orbit Agent write into a card when it was proposed", async () => {
-    const gateway = fake(() => chatReply({ content: "Hi." }));
-    const { conversationId } = await ask(owner, "Start", gateway.fetchImpl);
-    const result: CompanionResult = {
-      steps: [
-        {
-          text: "Proposing.",
-          calls: [
-            { id: "toolu_ok", name: "create_task", arguments: JSON.stringify({ title: "Call Peter" }) },
-            { id: "toolu_cut", name: "send_email", arguments: JSON.stringify({ to: ["peter@initech-context.test"], body: "Hi Pet" }) },
-            { id: "toolu_bad", name: "create_task", arguments: JSON.stringify({ title: 7 }) },
-          ],
-        },
-        { text: CUT_OFF, calls: [] },
-      ],
-      results: {
-        toolu_ok: { content: PROPOSED, isError: false },
-        toolu_bad: { content: "Input validation error: title must be a string", isError: true },
-      },
-      sources: [],
-      model: "claude-sonnet-5-5",
-      usage: null,
-    };
-    await applyCompanionResult(owner, conversationId, result);
-    const saved = await getConversation(owner, conversationId);
-    const actions = saved.messages.flatMap((message) => message.actions);
-    assert.deepEqual(actions.map((action) => action.id), ["toolu_ok"]);
-    const rows = await getAdminPool().query<{ tool_call_id: string; content: string }>(
-      "select tool_call_id, content from crm.assistant_messages where conversation_id = $1 and role = 'tool' order by seq",
-      [conversationId],
-    );
-    assert.deepEqual(rows.rows.map((row) => row.tool_call_id), ["toolu_cut", "toolu_bad"]);
-    assert.deepEqual(JSON.parse(rows.rows[0].content), { error: NOT_PROPOSED });
-    assert.equal(rows.rows[1].content, "Input validation error: title must be a string");
-    assert.equal(saved.messages.at(-1)!.content, CUT_OFF);
+    assert.equal((await turn([assistant(), result("max_tokens")])).cutOff, true);
+    assert.equal((await turn([assistant("max_output_tokens"), result("max_tokens", true)])).cutOff, true);
+    assert.equal((await turn([assistant(), result("end_turn")])).cutOff, false);
+    assert.equal(CUT_OFF_REPLY, CUT_OFF_MESSAGE);
   });
 
   it("gives high reasoning levels room to think, within each model's limit", async () => {
