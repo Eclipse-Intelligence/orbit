@@ -36,7 +36,7 @@ import { listTasks } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { shapeFor } from "@/companion/src/schema";
-import { launchPath, launchPlist } from "@/companion/src/launch";
+import { launchPath, launchPlist, strayAgents } from "@/companion/src/launch";
 import { keepSessions, sessionFileExists } from "@/companion/src/config";
 import { imageBlock } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
@@ -1276,6 +1276,30 @@ describe("Orbit Agent session runner", () => {
     assert.ok(plist.includes("<key>KeepAlive</key>\n  <true/>"));
     assert.ok(!plist.includes("--pair"));
     assert.ok(launchPath("/opt/homebrew/bin/npx").split(":").includes("/opt/homebrew/bin"));
+  });
+
+  it("stops every other Orbit Agent when installing, but never the installer or the npx that started it", () => {
+    const listing = [
+      "  1     0 /sbin/launchd",
+      "  400   1 node /Users/m/.npm/_npx/aa/node_modules/.bin/orbit-agent --url https://orbit.geteclipse.co",
+      "  500 300 node /Users/m/.npm/_npx/bb/node_modules/.bin/orbit-agent",
+      "  300 200 npm exec orbit-agent",
+      "  900 800 node /Users/m/.npm/_npx/cc/node_modules/.bin/orbit-agent --install",
+      "  800 700 npm exec --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.0.1.tgz orbit-agent --install",
+      "  700 650 -zsh",
+      "  650   1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+      "  950 900 /bin/ps -Aww -o pid=,ppid=,command=",
+      "  600   1 /Applications/Safari.app/Contents/MacOS/Safari",
+      "  610 700 tail -f /Users/m/Library/Logs/orbit-agent.log",
+      "  620 700 vim /Users/m/.config/orbit-agent/config.json",
+      "  630 700 node /Users/m/code/orbit-agent-tools/run.js",
+      "  635 700 ls /Users/m/.config/orbit-agent",
+      "  636 700 /usr/bin/less /Users/m/.config/orbit-agent",
+      "  637   1 /usr/local/bin/orbit-agent --url https://orbit.geteclipse.co",
+      "  640   1 node /Users/m/.npm/_npx/dd/node_modules/orbit-agent/dist/orbit-agent.mjs --url https://orbit.geteclipse.co",
+      "  660 700 npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent.tgz something-else",
+    ].join("\n");
+    assert.deepEqual(strayAgents(listing, 900).sort((first, second) => first - second), [300, 400, 500, 637, 640, 660]);
   });
 });
 
