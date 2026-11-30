@@ -326,6 +326,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const pushed = new Set<string>();
   const folded = new Set<string>(input.messages.map((message) => message.id));
   const unanswered = new Set<string>(input.messages.map((message) => message.id));
+  const lastSent = input.messages.at(-1)?.id ?? null;
   let sessionId: string | null = null;
   let model: string | null = null;
   let usage: Record<string, unknown> | null = null;
@@ -425,8 +426,12 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         else if (message.is_error && !cutOff) failure = message.result || "Claude Code couldn't answer.";
         else lastResult = message.result || null;
         const answered = echoedIds(message);
-        if (answered.length === 0) unanswered.clear();
+        if (answered.length === 0) {
+          const oldest = unanswered.values().next();
+          if (!oldest.done) unanswered.delete(oldest.value);
+        }
         for (const id of answered) unanswered.delete(id);
+        if (lastSent && answered.includes(lastSent)) unanswered.clear();
         const queued = (message as { queued_turn_count?: unknown }).queued_turn_count;
         if (!(typeof queued === "number" && queued > 0) && unanswered.size === 0) queue.close();
       }

@@ -1934,7 +1934,7 @@ describe("Round three review rules", () => {
 });
 
 describe("One turn for a typed message and Orbit's block", () => {
-  it("sends Orbit's block without starting a turn, and keeps listening until Claude Code has answered both", async () => {
+  it("sends Orbit's block without starting a turn, and keeps listening until Claude Code has answered both, even when the block's result names no message", async () => {
     const folder = await mkdtemp(join(tmpdir(), "orbit-agent-merge-"));
     const api = fakeApi({
       messages: [
@@ -1954,7 +1954,7 @@ describe("One turn for a typed message and Orbit's block", () => {
       const [block, typed] = await drain(seen.prompt, 2);
       assert.deepEqual([block.shouldQuery, block.client_composed], [false, true]);
       assert.deepEqual([typed.shouldQuery, typed.client_composed], [undefined, undefined]);
-      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {}, user_message_uuids: ["block"], queued_turn_count: 0 });
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {}, queued_turn_count: 0 });
       await new Promise((resolve) => setTimeout(resolve, 60));
       const [steer] = await drain(seen.prompt, 1);
       assert.equal(steer?.uuid, "steer-late", "the input is still open after the block's own result");
@@ -1963,5 +1963,27 @@ describe("One turn for a typed message and Orbit's block", () => {
     });
     await runSession(job(), { sdk, sessionExists, api, folder, env: {}, steerEveryMs: 10 });
     assert.deepEqual(api.posts.filter((post) => post.kind === "step").map((post) => post.kind === "step" && post.text), ["TEAL"]);
+  });
+});
+
+describe("Closing the session's input", () => {
+  it("closes once the result for the last message sent arrives, even if earlier results named nothing", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "orbit-agent-close-"));
+    const api = fakeApi({
+      messages: [
+        { id: "first", text: "One", images: [], composed: true, query: false },
+        { id: "second", text: "Two", images: [], composed: true, query: false },
+        { id: "last", text: "Three", images: [], composed: false },
+      ],
+      through: 3,
+      fresh: true,
+    });
+    const { sdk, sessionExists, seen } = fakeSdk(async function* () {
+      await drain(seen.prompt, 3);
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {}, user_message_uuids: ["last"], queued_turn_count: 0 });
+      const after = await seen.prompt![Symbol.asyncIterator]().next();
+      assert.equal(after.done, true, "the input closes on the last message's result");
+    });
+    await runSession(job(), { sdk, sessionExists, api, folder, env: {} });
   });
 });
