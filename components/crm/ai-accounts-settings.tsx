@@ -105,7 +105,7 @@ function RuleList({ companion }: { companion: CompanionSummary }) {
   if (companion.rules.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
-      <span className="caption-style text-subtle leading-[1.4]">Commands Codex always runs on {companion.name}:</span>
+      <span className="caption-style text-subtle leading-[1.4]">Commands Codex always runs on {companion.name}, in every chat and emailed job:</span>
       <ul className="flex flex-col gap-2">
         {companion.rules.map(({ command, removing }) => {
           const key = JSON.stringify(command);

@@ -431,7 +431,7 @@ function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: An
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
                 Decline
               </Button>
-              {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat.</span>}
+              {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat and emailed job.</span>}
             </>
           )}
           {agent.kind === "question" && (
