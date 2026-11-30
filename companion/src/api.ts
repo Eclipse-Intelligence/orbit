@@ -18,6 +18,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly details: Record<string, unknown> | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -43,8 +44,11 @@ export function createApi(baseUrl: string, token: string | null, fetchImpl: type
     } catch {
       throw new ApiError(`Couldn't reach Orbit at ${baseUrl}.`, 0);
     }
-    const payload = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    if (!response.ok) throw new ApiError(payload?.error?.message ?? `Orbit returned ${response.status}.`, response.status);
+    const payload = (await response.json().catch(() => null)) as { error?: { message?: string; details?: unknown } } | null;
+    if (!response.ok) {
+      const details = payload?.error?.details;
+      throw new ApiError(payload?.error?.message ?? `Orbit returned ${response.status}.`, response.status, details && typeof details === "object" && !Array.isArray(details) ? (details as Record<string, unknown>) : null);
+    }
     return payload as T;
   }
 

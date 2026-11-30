@@ -907,13 +907,13 @@ Claude account models run through Orbit Agent, a small command-line program on y
 2. In Settings › Connections, AI accounts, choose Pair a Mac. Orbit shows a command with a one-time code that works for 10 minutes:
 
    ```bash
-   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.1.0.tgz orbit-agent --pair ABCD-EFGH --install
+   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.2.0.tgz orbit-agent --pair ABCD-EFGH --install
    ```
 
    The version in the address is the one current when the command was shown. Every `/downloads/orbit-agent-<version>.tgz` address serves the current package (a rewrite in `next.config.ts`), so an older command or an installed agent never gets a 404. On any other Orbit address the command uses that address for the package and adds `--url <address>`.
 3. Run it in Terminal. The first time, it opens Claude Code so you can sign in to Claude for Orbit Agent (type `/login`, then `/exit`). The Settings page updates when the Mac connects. On its first run, npx downloads the package and its dependencies (the Claude Agent SDK and zod).
 
-The command ends with `--install`, which sets Orbit Agent up as a background service on the Mac (a LaunchAgent in `~/Library/LaunchAgents/co.geteclipse.orbit-agent.plist`): it starts when you log in and restarts if it stops, so Terminal can be closed. It runs the package from the address it was installed with, which serves the current Orbit Agent, but npx reuses its cached copy while it has one, so an installed agent picks up a new version only when that cache is cleared or the agent is installed again with the current command. It logs to `~/Library/Logs/orbit-agent.log`. `orbit-agent --uninstall` stops that, and `--logout` also forgets the pairing. Without `--install` it runs only while the Terminal window is open. If it isn't running, the assistant says when the Mac was last seen and gives the command to start it. The pairing is saved in `~/.config/orbit-agent/config.json`, which only your user can read.
+The command ends with `--install`, which sets Orbit Agent up as a background service on the Mac (a LaunchAgent in `~/Library/LaunchAgents/co.geteclipse.orbit-agent.plist`): it starts when you log in and restarts if it stops, so Terminal can be closed. It runs the package from the address it was installed with, which serves the current Orbit Agent, but npx reuses its cached copy while it has one, so an installed agent picks up a new version only when that cache is cleared, the agent is installed again with the current command, or Orbit refuses it as too old. Then the background service updates itself: it runs the installer for the current version (the package address in Orbit's reply, used only if it is on the agent's own Orbit address) in the background and stops, and the new installer points the service at the current package and starts it. It tries at most once an hour (the last try is kept in `~/.config/orbit-agent/update.json`) and logs each try. A copy run by hand in Terminal only prints the command to update. It logs to `~/Library/Logs/orbit-agent.log`. `orbit-agent --uninstall` stops that, and `--logout` also forgets the pairing. Without `--install` it runs only while the Terminal window is open. If it isn't running, the assistant says when the Mac was last seen and gives the command to start it. The pairing is saved in `~/.config/orbit-agent/config.json`, which only your user can read.
 
 | Option | What it does |
 | --- | --- |
@@ -955,7 +955,7 @@ ChatGPT in Orbit is Codex as it runs in a terminal: each chat is one Codex threa
 | `POST` | `/api/companion/jobs/{id}/complete` | `Authorization: Bearer oa_…`, job claimed by this Mac | Ends the job |
 | `POST` | `/api/companion/jobs/{id}/fail` | `Authorization: Bearer oa_…`, job claimed by this Mac | Marks the job failed with a message |
 
-Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.1.0 (it sends its version in `x-orbit-agent-version`) with a 426 and the command to update.
+Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.1.0 (it sends its version in `x-orbit-agent-version`) with a 426, the command to update and the current package address (`error.details.packageUrl`, on the address the request came to).
 
 ### Agent mailbox (email Orbit)
 

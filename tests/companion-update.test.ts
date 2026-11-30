@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { after, before, describe, it } from "node:test";
+import { ApiError, createApi } from "@/companion/src/api";
+import { LABEL, REPLACES_ENV, strayAgents } from "@/companion/src/launch";
+import { MINIMUM_AGENT_VERSION } from "@/companion/src/protocol";
+import { AGENT_VERSION, agentPackageUrl, versionBefore } from "@/companion/src/release";
+import { UPDATE_EVERY_MS, installerArgs, runningAsService, trustedPackageUrl, updateWhenOutdated, type UpdateDeps } from "@/companion/src/update";
+import { errorResponse } from "@/lib/api/http";
+import { OUTDATED_AGENT, requireCompanion } from "@/lib/companion/http";
+import { AGENT_START_COMMAND } from "@/lib/companion/pairing";
+import { getPool } from "@/lib/db/pool";
+import { createUser, resetDatabase, useServerlessPool } from "./helpers";
+import { bearer, pairMac } from "./agent-helpers";
+
+const ORBIT = "https://orbit.geteclipse.co";
+const PACKAGE = `${ORBIT}/downloads/orbit-agent-${AGENT_VERSION}.tgz`;
+const HOUR = UPDATE_EVERY_MS;
+
+type Spawned = { command: string; args: string[]; options: SpawnOptions; unrefed: boolean };
+
+function fakes(input: { env?: Record<string, string | undefined>; platform?: NodeJS.Platform; now?: number; last?: number | null; fail?: Error } = {}) {
+  let clock = input.now ?? 10 * HOUR;
+  let last = input.last ?? null;
+  const spawned: Spawned[] = [];
+  const lines: string[] = [];
+  const closed: number[] = [];
+  const deps: UpdateDeps = {
+    env: input.env ?? { XPC_SERVICE_NAME: LABEL, PATH: "/opt/homebrew/bin:/usr/bin" },
+    platform: input.platform ?? "darwin",
+    pid: 4242,
+    now: () => clock,
+    lastAttempt: async () => last,
+    saveAttempt: async (time) => {
+      last = time;
+    },
+    spawn: (command: string, args: string[], options: SpawnOptions) => {
+      const record: Spawned = { command, args, options, unrefed: false };
+      spawned.push(record);
+      const child = new EventEmitter() as ChildProcess;
+      child.unref = () => {
+        record.unrefed = true;
+      };
+      process.nextTick(() => (input.fail ? child.emit("error", input.fail) : child.emit("spawn")));
+      return child;
+    },
+    openLog: () => 77,
+    closeLog: (fd) => closed.push(fd),
+    log: (line) => lines.push(line),
+  };
+  return {
+    deps,
+    spawned,
+    lines,
+    closed,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+    last: () => last,
+  };
+}
+
+const outdated = (packageUrl: unknown = PACKAGE) => new ApiError(OUTDATED_AGENT, 426, { packageUrl });
+
+describe("Orbit tells an outdated agent where the current package is", () => {
+  before(async () => {
+    await resetDatabase();
+  });
+  after(async () => {
+    await getPool().end();
+  });
+  useServerlessPool();
+
+  it("puts the package address in the 426 body and keeps the message for people", async () => {
+    const person = await createUser("agent-update@orbit.test", "Mark Ridgeon");
+    const { token } = await pairMac(person, "Old Mac");
+    const error = await requireCompanion(bearer(token, "1.7.0")).then(
+      () => assert.fail("An old agent was let in."),
+      (caught: unknown) => caught,
+    );
+    const response = errorResponse(error);
+    assert.equal(response.status, 426);
+    const body = (await response.json()) as { error: { code: string; message: string; details: { packageUrl: string } } };
+    assert.equal(body.error.code, "upgrade_required");
+    assert.equal(body.error.message, OUTDATED_AGENT);
+    assert.ok(body.error.message.includes(AGENT_START_COMMAND));
+    assert.equal(body.error.details.packageUrl, agentPackageUrl("https://orbit.test"));
+
+    const api = createApi("https://orbit.test", token, async () => new Response(JSON.stringify(body), { status: 426 }));
+    const thrown = await api.me().then(
+      () => assert.fail("The agent ignored a 426."),
+      (caught: unknown) => caught,
+    );
+    assert.ok(thrown instanceof ApiError);
+    assert.equal(thrown.status, 426);
+    assert.equal(thrown.message, OUTDATED_AGENT);
+    assert.deepEqual(thrown.details, { packageUrl: agentPackageUrl("https://orbit.test") });
+  });
+});
+
+describe("Orbit Agent updates itself when Orbit says it is too old", () => {
+  it("runs the current installer detached, logs it and asks the old agent to stop", async () => {
+    const run = fakes();
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), true);
+    assert.equal(run.spawned.length, 1);
+    const [spawned] = run.spawned;
+    assert.equal(spawned.command, "npx");
+    assert.deepEqual(spawned.args, ["-y", `--package=${PACKAGE}`, "orbit-agent", "--url", ORBIT, "--install"]);
+    assert.deepEqual(spawned.args, installerArgs(PACKAGE, ORBIT));
+    assert.equal(spawned.options.detached, true);
+    assert.deepEqual(spawned.options.stdio, ["ignore", 77, 77]);
+    assert.equal(spawned.options.env?.[REPLACES_ENV], "4242");
+    assert.equal(spawned.options.env?.XPC_SERVICE_NAME, undefined);
+    assert.equal(spawned.options.env?.PATH, "/opt/homebrew/bin:/usr/bin");
+    assert.equal(spawned.unrefed, true);
+    assert.deepEqual(run.closed, [77]);
+    assert.equal(run.last(), 10 * HOUR);
+    assert.deepEqual(run.lines, [`Updating Orbit Agent: npx -y --package=${PACKAGE} orbit-agent --url ${ORBIT} --install`, "Update started. This agent stops now."]);
+  });
+
+  it("leaves a copy run by hand in Terminal to print the command and exit", async () => {
+    for (const env of [{ XPC_SERVICE_NAME: "0" }, {}, { XPC_SERVICE_NAME: "application.com.apple.Terminal.1234" }]) {
+      const run = fakes({ env });
+      assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), false);
+      assert.equal(run.spawned.length, 0);
+      assert.equal(run.last(), null);
+    }
+    const linux = fakes({ platform: "linux" });
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, linux.deps), false);
+    assert.equal(linux.spawned.length, 0);
+    assert.equal(runningAsService({ XPC_SERVICE_NAME: LABEL }, "darwin"), true);
+    assert.equal(runningAsService({ XPC_SERVICE_NAME: "0" }, "darwin"), false);
+    assert.ok(OUTDATED_AGENT.includes(`npx -y --package=${agentPackageUrl(ORBIT)} orbit-agent --install`));
+  });
+
+  it("only installs a package from the agent's own Orbit address", async () => {
+    const refused = [
+      undefined,
+      null,
+      42,
+      "not a url",
+      "https://evil.example/downloads/orbit-agent-9.9.9.tgz",
+      "http://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz",
+      "https://orbit.geteclipse.co:8443/downloads/orbit-agent-9.9.9.tgz",
+      "https://orbit.geteclipse.co.evil.example/downloads/orbit-agent-9.9.9.tgz",
+      "https://user@orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz",
+      "https://orbit.geteclipse.co/downloads/orbit-agent.tgz",
+      "https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz?x=1",
+      "https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz#x",
+      "https://orbit.geteclipse.co/downloads/other-9.9.9.tgz",
+      "https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz/../../x.tgz",
+      "https://orbit.geteclipse.co/x/downloads/orbit-agent-9.9.9.tgz",
+      "https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz --foo",
+    ];
+    for (const packageUrl of refused) {
+      const run = fakes();
+      assert.equal(await updateWhenOutdated(new ApiError(OUTDATED_AGENT, 426, { packageUrl }), ORBIT, run.deps), false, String(packageUrl));
+      assert.equal(run.spawned.length, 0, String(packageUrl));
+    }
+    assert.equal(trustedPackageUrl("https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz", `${ORBIT}`), "https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz");
+    assert.equal(trustedPackageUrl("http://localhost:3000/downloads/orbit-agent-2.2.0.tgz", "http://localhost:3000"), "http://localhost:3000/downloads/orbit-agent-2.2.0.tgz");
+    assert.equal(trustedPackageUrl("http://localhost:3001/downloads/orbit-agent-2.2.0.tgz", "http://localhost:3000"), null);
+
+    const noDetails = fakes();
+    assert.equal(await updateWhenOutdated(new ApiError(OUTDATED_AGENT, 426), ORBIT, noDetails.deps), false);
+    const otherStatus = fakes();
+    assert.equal(await updateWhenOutdated(new ApiError("Nope.", 500, { packageUrl: PACKAGE }), ORBIT, otherStatus.deps), false);
+    assert.equal(await updateWhenOutdated(new Error("Nope."), ORBIT, otherStatus.deps), false);
+    assert.equal(otherStatus.spawned.length, 0);
+  });
+
+  it("tries at most once an hour", async () => {
+    const run = fakes();
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), true);
+    run.advance(30_000);
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), false);
+    run.advance(HOUR - 31_000);
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), false);
+    assert.equal(run.spawned.length, 1);
+    run.advance(1_000);
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), true);
+    assert.equal(run.spawned.length, 2);
+  });
+
+  it("keeps behaving as before for an hour when the installer can't start", async () => {
+    const run = fakes({ fail: Object.assign(new Error("spawn npx ENOENT"), { code: "ENOENT" }) });
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), false);
+    assert.equal(run.spawned[0].unrefed, false);
+    assert.deepEqual(run.closed, [77]);
+    assert.equal(run.lines.at(-1), "Couldn't update Orbit Agent: spawn npx ENOENT");
+    run.advance(10 * 60_000);
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), false);
+    assert.equal(run.spawned.length, 1);
+
+    const unsaved = fakes();
+    unsaved.deps.saveAttempt = async () => {
+      throw new Error("EACCES");
+    };
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, unsaved.deps), false);
+    assert.equal(unsaved.spawned.length, 0);
+  });
+
+  it("lets the new installer stop the old service it replaces", () => {
+    const listing = [
+      "  1     0 /sbin/launchd",
+      "  300   1 npm exec --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.1.0.tgz orbit-agent --url https://orbit.geteclipse.co",
+      "  400 300 node /Users/m/.npm/_npx/aa/node_modules/.bin/orbit-agent --url https://orbit.geteclipse.co",
+      "  800 400 npm exec --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.2.0.tgz orbit-agent --url https://orbit.geteclipse.co --install",
+      "  900 800 node /Users/m/.npm/_npx/bb/node_modules/.bin/orbit-agent --url https://orbit.geteclipse.co --install",
+    ].join("\n");
+    assert.deepEqual(strayAgents(listing, 900), []);
+    assert.deepEqual(strayAgents(listing, 900, 400).sort((first, second) => first - second), [300, 400]);
+    const orphaned = listing.replace("  800 400 ", "  800   1 ").split("\n").filter((line) => !line.includes(" 400 300 ")).join("\n");
+    assert.deepEqual(strayAgents(orphaned, 900, 400), [300]);
+  });
+
+  it("is a minor version above the minimum Orbit accepts, which stays put", () => {
+    assert.equal(MINIMUM_AGENT_VERSION, "2.1.0");
+    assert.equal(AGENT_VERSION, "2.2.0");
+    assert.equal(versionBefore(AGENT_VERSION, MINIMUM_AGENT_VERSION), false);
+  });
+});
