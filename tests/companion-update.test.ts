@@ -3,7 +3,7 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { after, before, describe, it } from "node:test";
 import { ApiError, createApi } from "@/companion/src/api";
-import { LABEL, REPLACES_ENV, START_GAP_MS, START_TRIES, replaceService, startService, strayAgents } from "@/companion/src/launch";
+import { GONE_TRIES, LABEL, REPLACES_ENV, START_GAP_MS, START_TRIES, replaceService, startService, strayAgents } from "@/companion/src/launch";
 import { MINIMUM_AGENT_VERSION } from "@/companion/src/protocol";
 import { AGENT_VERSION, agentPackageUrl, versionBefore } from "@/companion/src/release";
 import { UPDATE_EVERY_MS, afterOutdatedStart, installerArgs, runningAsService, trustedPackageUrl, updateWhenOutdated, type UpdateDeps } from "@/companion/src/update";
@@ -308,7 +308,8 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
       replaceService((args) => (stuck.push(args), true), "gui/501", "/p.plist", () => undefined, async () => undefined),
       { message: "macOS didn't start Orbit Agent. The setup file is at /p.plist." },
     );
-    assert.equal(stuck.filter((args) => args[0] === "print").length, START_TRIES);
+    assert.equal(stuck.filter((args) => args[0] === "print").length, GONE_TRIES);
+    assert.ok(GONE_TRIES * START_GAP_MS > 20_000);
     assert.equal(stuck.filter((args) => args[0] === "bootstrap").length, 0);
 
     const first: string[][] = [];

@@ -116,6 +116,7 @@ export async function installLaunchAgent(url: string) {
 }
 
 export const START_TRIES = 10;
+export const GONE_TRIES = 50;
 export const START_GAP_MS = 500;
 
 type Launchctl = (args: string[]) => boolean;
@@ -135,9 +136,9 @@ export async function replaceService(run: Launchctl, domain: string, plist: stri
 }
 
 export async function serviceGone(run: Launchctl, domain: string, plist: string, wait: Wait = pause) {
-  for (let attempt = 1; attempt <= START_TRIES; attempt += 1) {
+  for (let attempt = 1; attempt <= GONE_TRIES; attempt += 1) {
     if (!run(["print", `${domain}/${LABEL}`])) return;
-    if (attempt < START_TRIES) await wait(START_GAP_MS);
+    if (attempt < GONE_TRIES) await wait(START_GAP_MS);
   }
   throw notStarted(plist);
 }
