@@ -97,6 +97,13 @@ export function assistantModel(id: unknown) {
   return ASSISTANT_MODELS.find((model) => model.id === id) ?? null;
 }
 
+export type AgentProvider = "claude" | "codex";
+
+export function agentProvider(model: unknown): AgentProvider | null {
+  const source = assistantModel(model)?.source;
+  return source === "claude" ? "claude" : source === "chatgpt" ? "codex" : null;
+}
+
 export function availableModels(connected: readonly ModelSource[]) {
   return ASSISTANT_MODELS.filter((model) => model.source === "orbit" || connected.includes(model.source));
 }

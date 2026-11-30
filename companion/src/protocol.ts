@@ -2,7 +2,13 @@ export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export const AGENT_VERSION_HEADER = "x-orbit-agent-version";
 
-export const SESSIONS_FROM_VERSION = "2.0.0";
+export const MINIMUM_AGENT_VERSION = "2.1.0";
+
+export type AgentProvider = "claude" | "codex";
+
+export type AgentAccounts = { claude?: boolean; codex?: boolean; codexApiKey?: boolean };
+
+export type AccountsReport = Partial<AgentAccounts> & { rules?: string[][] };
 
 export type CompanionTool = {
   name: string;
@@ -13,12 +19,22 @@ export type CompanionTool = {
 
 export type PermissionRule = { toolName: string; ruleContent?: string };
 
-export type GrantedPermission =
+export type ClaudeGrant =
   | { type: "addRules"; rules: PermissionRule[]; behavior: "allow" }
   | { type: "addDirectories"; directories: string[] }
   | { type: "setMode"; mode: "acceptEdits" };
 
+export type CodexGrant = { type: "codexRule"; command: string[] } | { type: "codexSession" };
+
+export type GrantedPermission = ClaudeGrant | CodexGrant;
+
+export function claudeGrants(granted: GrantedPermission[]): ClaudeGrant[] {
+  return granted.filter((entry): entry is ClaudeGrant => entry.type === "addRules" || entry.type === "addDirectories" || entry.type === "setMode");
+}
+
 export type CompanionRequest = {
+  provider?: AgentProvider;
+  steady?: boolean;
   model: string;
   effort: Effort;
   webSearch: boolean;
@@ -27,7 +43,7 @@ export type CompanionRequest = {
   granted: GrantedPermission[];
 };
 
-export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; request: CompanionRequest };
+export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; sessionPending?: boolean; clearsThread?: boolean; request: CompanionRequest };
 
 export type CompanionImage = { fileId: string; name: string; mediaType: string; url: string };
 
@@ -46,7 +62,7 @@ export type CompanionSteer = CompanionMessage;
 export type StepCall = { id: string; name: string; input: Record<string, unknown> };
 
 export type CompanionPost =
-  | { seq: number; kind: "session"; sessionId: string; through: number }
+  | { seq: number; kind: "session"; sessionId: string; through: number; pending?: boolean; promptHash?: string }
   | { seq: number; kind: "step"; key: string; text: string; calls: StepCall[] }
   | { seq: number; kind: "result"; key: string; name: string; content: string; isError: boolean; part: number; parts: number; length: number }
   | { seq: number; kind: "steered"; id: string };
@@ -63,6 +79,7 @@ export type CompanionPermission = {
   granted: GrantedPermission[];
   orbit: boolean;
   subagent: boolean;
+  callId?: string;
 };
 
 export type CompanionDecision =
@@ -85,3 +102,5 @@ export const DECLINED_FOR_MESSAGE = "The user declined this and sent a new messa
 export const EXPIRED = "Expired. Ask again.";
 
 export const MAX_POSTS = 500;
+
+export const QUESTION_TOOLS = ["AskUserQuestion", "request_user_input"];

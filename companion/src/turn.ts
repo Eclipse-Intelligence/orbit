@@ -18,6 +18,7 @@ import type {
   GrantedPermission,
   StepCall,
 } from "./protocol";
+import { claudeGrants } from "./protocol";
 import { shapeFor } from "./schema";
 
 export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool">;
@@ -87,7 +88,7 @@ function text(content: unknown): string {
     .join("");
 }
 
-function collectSources(value: unknown, into: Map<string, CompanionSource>, depth = 0) {
+export function collectSources(value: unknown, into: Map<string, CompanionSource>, depth = 0) {
   if (!value || typeof value !== "object" || depth > 6 || into.size >= 30) return;
   if (Array.isArray(value)) {
     for (const item of value) collectSources(item, into, depth + 1);
@@ -121,7 +122,7 @@ export function grantedFromSuggestions(suggestions: PermissionUpdate[] | undefin
 }
 
 function sdkUpdates(granted: GrantedPermission[]): PermissionUpdate[] {
-  return granted.map((entry): PermissionUpdate => {
+  return claudeGrants(granted).map((entry): PermissionUpdate => {
     if (entry.type === "addRules") return { type: "addRules", rules: entry.rules, behavior: "allow", destination: "session" };
     if (entry.type === "addDirectories") return { type: "addDirectories", directories: entry.directories, destination: "session" };
     return { type: "setMode", mode: entry.mode, destination: "session" };
@@ -233,12 +234,14 @@ function toPermissionResult(decision: CompanionDecision, input: Record<string, u
 export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<SessionEnding> {
   const { request } = job;
   const abort = new AbortController();
-  deps.signal?.addEventListener("abort", () => abort.abort(deps.signal?.reason), { once: true });
+  if (deps.signal?.aborted) abort.abort(deps.signal.reason);
+  else deps.signal?.addEventListener("abort", () => abort.abort(deps.signal?.reason), { once: true });
   const fatal = deps.fatal ?? (() => false);
   const retryMs = deps.retryMs ?? RETRY_MS;
   const guard = { signal: abort.signal, fatal, retryMs };
 
   const sessionFound = job.sessionId ? await deps.sessionExists(job.sessionId).catch(() => false) : false;
+  if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.");
   const input = await retrying(() => deps.api.open(sessionFound), guard);
   if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
 
@@ -297,7 +300,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     }
   };
 
-  const granted = request.granted ?? [];
+  const granted = claudeGrants(request.granted ?? []);
   const web = request.webSearch ? [] : ["WebSearch"];
   const options: Options = {
     model: request.model,

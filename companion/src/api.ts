@@ -1,5 +1,6 @@
 import {
   AGENT_VERSION_HEADER,
+  type AccountsReport,
   type CompanionCall,
   type CompanionEnding,
   type CompanionInput,
@@ -53,7 +54,8 @@ export function createApi(baseUrl: string, token: string | null, fetchImpl: type
     pair: (code: string, name: string) => call<PairResponse>("/api/companion/pair", { body: { code, name } }),
     me: () => call<Me>("/api/companion/me"),
     start: () => call<{ closed: number }>("/api/companion/start", { body: {} }),
-    next: () => call<{ job: CompanionJob | null; retryAfterMs?: number }>("/api/companion/next?mode=short", { timeoutMs: 70_000 }),
+    accounts: (accounts: AccountsReport) => call<{ ok: true }>("/api/companion/accounts", { body: accounts, timeoutMs: 20_000 }),
+    next: () => call<{ job: CompanionJob | null; retryAfterMs?: number; removeRules?: string[][] }>("/api/companion/next?mode=short", { timeoutMs: 70_000 }),
     open: (jobId: string, sessionFound: boolean) => call<CompanionInput>(`${job(jobId)}/open`, { body: { sessionFound }, timeoutMs: 120_000 }),
     steps: (jobId: string, posts: CompanionPost[]) => call<{ seq: number }>(`${job(jobId)}/steps`, { body: { posts }, timeoutMs: 120_000 }),
     permission: (jobId: string, permission: CompanionPermission) => call<CompanionWait>(`${job(jobId)}/permission`, { body: permission, timeoutMs: 320_000 }),

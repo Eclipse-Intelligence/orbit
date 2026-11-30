@@ -2,6 +2,9 @@ import {
   DECLINED,
   EXPIRED,
   MAX_POSTS,
+  QUESTION_TOOLS,
+  claudeGrants,
+  type AgentProvider,
   type CompanionDecision,
   type CompanionImage,
   type CompanionInput,
@@ -46,6 +49,7 @@ import type { Db } from "@/lib/db/pool";
 import { BRIEF_MESSAGE_MODEL } from "@/lib/learning/nightly";
 import { expandMentions, plainMentions } from "@/lib/mentions";
 import { randomUUID } from "node:crypto";
+import { promptHash } from "@/companion/src/prompt-hash";
 import { chatFileKey, signedDownloadUrl, storageConfigured } from "@/lib/storage";
 
 export type AgentCardKind = "orbit" | "tool" | "question" | "plan";
@@ -63,6 +67,7 @@ export type AgentCard = {
   answers?: Record<string, string>;
   decision?: CompanionDecision;
   delivered?: boolean;
+  callId?: string;
 };
 
 export type AgentAnswer = { approve: boolean; always?: boolean; answers?: Record<string, string>; variant?: "send"; message?: string };
@@ -78,6 +83,7 @@ const MARKER_ROOM = 200;
 const WAIT_POLL_MS = 1_000;
 const IMAGE_LINK_SECONDS = 3_600;
 const COMMAND = /^\/[A-Za-z][\w:-]*(?:\s[\s\S]*)?$/;
+const NEW_THREAD_COMMAND = /^\/(clear|new)(?:\s|$)/i;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -91,7 +97,7 @@ function args(raw: string) {
 }
 
 export function cutMarker(cut: number) {
-  return `\n[Cut ${cut.toLocaleString("en-GB")} characters from Orbit's copy. Claude received all of it.]`;
+  return `\n[Cut ${cut.toLocaleString("en-GB")} characters from Orbit's copy. The model received all of it.]`;
 }
 
 export function kept(text: string, total = text.length) {
@@ -227,12 +233,15 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
   const conversation = await withActor(actor, (db) => readConversation(db, actor, job.conversation_id));
   const prompt = await promptFor(actor, conversation, { headless: Boolean(job.agent_mail_id), fetchImpl });
   return withActor(actor, async (db) => {
-    const state = await db.query<{ agent_watermark: string; agent_notes: string | null }>(
-      "select agent_watermark::text, agent_notes from crm.assistant_conversations where id = $1 for update",
+    const state = await db.query<{ agent_watermark: string; agent_notes: string | null; agent_prompt_hash: string | null; agent_session_pending: boolean }>(
+      "select agent_watermark::text, agent_notes, agent_prompt_hash, agent_session_pending from crm.assistant_conversations where id = $1 for update",
       [conversation.id],
     );
     if (!sessionFound) {
-      await db.query("update crm.assistant_conversations set agent_session_id = null, agent_watermark = 0, agent_notes = null where id = $1", [conversation.id]);
+      await db.query(
+        "update crm.assistant_conversations set agent_session_id = null, agent_watermark = 0, agent_notes = null, agent_session_pending = false, agent_prompt_hash = null where id = $1",
+        [conversation.id],
+      );
     }
     const watermark = sessionFound ? Number(state.rows[0]?.agent_watermark ?? 0) : 0;
     const found = await db.query<MessageRow & { position: string }>(
@@ -251,8 +260,26 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
       fetchImpl,
     );
     const through = all.length > 0 ? Number(all.at(-1)!.position) : watermark;
-    return { messages, through, fresh: !sessionFound };
+    const system = job.system ?? "";
+    const typed = (message: CompanionMessage) => !message.composed && message.images.length === 0 && COMMAND.test(message.text.trim());
+    const clears = messages.length > 0 && typed(messages.at(-1)!) && NEW_THREAD_COMMAND.test(messages.at(-1)!.text.trim());
+    const changed =
+      job.provider === "codex" &&
+      job.steady &&
+      sessionFound &&
+      !clears &&
+      !state.rows[0]?.agent_session_pending &&
+      messages.some((message) => !typed(message)) &&
+      state.rows[0]?.agent_prompt_hash !== promptHash(system);
+    const instructions: CompanionMessage[] = changed ? [{ id: randomUUID(), text: instructionsChanged(system), images: [], composed: true, query: false }] : [];
+    return { messages: [...instructions, ...messages], through, fresh: !sessionFound };
   });
+}
+
+export const INSTRUCTIONS_CHANGED = "Orbit's instructions have changed. From now on, follow these in place of the ones you were given before:";
+
+export function instructionsChanged(system: string) {
+  return `${INSTRUCTIONS_CHANGED}\n\n<orbit_instructions>\n${system}\n</orbit_instructions>`;
 }
 
 function toolCallsOf(calls: StepCall[]): ToolCall[] {
@@ -268,14 +295,17 @@ async function raiseWatermark(db: Db, conversationId: string, seq: string | numb
   await db.query("update crm.assistant_conversations set agent_watermark = greatest(agent_watermark, $2::bigint) where id = $1", [conversationId, String(seq)]);
 }
 
-async function applyPost(db: Db, actor: UserActor, jobId: string, conversationId: string, post: CompanionPost, events: ToolEvent[]) {
+async function applyPost(db: Db, actor: UserActor, job: { id: string; provider: AgentProvider }, conversationId: string, post: CompanionPost, events: ToolEvent[]) {
+  const jobId = job.id;
   if (post.kind === "session") {
     await db.query(
       `update crm.assistant_conversations
        set agent_notes = case when agent_session_id is distinct from $2 then null else agent_notes end,
-         agent_session_id = $2, agent_watermark = greatest(agent_watermark, $3::bigint)
+         agent_prompt_hash = case when $5::text is not null then $5::text when agent_session_id is distinct from $2 then null else agent_prompt_hash end,
+         agent_session_id = $2, agent_watermark = greatest(agent_watermark, $3::bigint),
+         agent_session_pending = $4, agent_provider = $6
        where id = $1`,
-      [conversationId, post.sessionId, String(post.through)],
+      [conversationId, post.sessionId, String(post.through), post.pending === true, post.promptHash ?? null, job.provider],
     );
     return;
   }
@@ -339,7 +369,7 @@ export async function applyCompanionPosts(auth: AuthenticatedCompanion, jobId: s
     const events: ToolEvent[] = [];
     for (const post of [...posts].sort((first, second) => first.seq - second.seq)) {
       if (post.seq <= last) continue;
-      await applyPost(db, auth.actor, jobId, job.conversation_id, post, events);
+      await applyPost(db, auth.actor, { id: jobId, provider: job.provider }, job.conversation_id, post, events);
       last = post.seq;
     }
     await db.query("update crm.ai_companion_jobs set post_seq = $2, updated_at = now() where id = $1", [jobId, last]);
@@ -365,7 +395,16 @@ export function readCompanionPosts(body: Record<string, unknown>): CompanionPost
     const seq = typeof post.seq === "number" && Number.isInteger(post.seq) && post.seq > 0 ? post.seq : null;
     if (seq === null) return [];
     if (post.kind === "session" && typeof post.sessionId === "string" && post.sessionId && typeof post.through === "number") {
-      return [{ seq, kind: "session", sessionId: post.sessionId.slice(0, 200), through: Math.max(0, Math.floor(post.through)) }];
+      return [
+        {
+          seq,
+          kind: "session",
+          sessionId: post.sessionId.slice(0, 200),
+          through: Math.max(0, Math.floor(post.through)),
+          ...(post.pending === true ? { pending: true } : {}),
+          ...(typeof post.promptHash === "string" && /^[0-9a-f]{64}$/.test(post.promptHash) ? { promptHash: post.promptHash } : {}),
+        },
+      ];
     }
     if (post.kind === "steered" && typeof post.id === "string" && isUuid(post.id)) return [{ seq, kind: "steered", id: post.id }];
     if (post.kind === "step" && typeof post.key === "string" && post.key) {
@@ -406,8 +445,22 @@ export function cleanGranted(value: unknown): GrantedPermission[] {
       return directories.length > 0 ? [{ type: "addDirectories", directories }] : [];
     }
     if (entry.type === "setMode" && entry.mode === "acceptEdits") return [{ type: "setMode", mode: "acceptEdits" }];
+    if (entry.type === "codexSession") return [{ type: "codexSession" }];
+    if (
+      entry.type === "codexRule" &&
+      Array.isArray(entry.command) &&
+      entry.command.length > 0 &&
+      entry.command.length <= 100 &&
+      entry.command.every((part) => typeof part === "string" && part.length <= 2_000)
+    ) {
+      return [{ type: "codexRule", command: entry.command as string[] }];
+    }
     return [];
   });
+}
+
+export function grantsFor(granted: GrantedPermission[], email: boolean) {
+  return email ? granted.filter((entry) => entry.type !== "codexRule") : granted;
 }
 
 export function readCompanionPermission(body: Record<string, unknown>): CompanionPermission | null {
@@ -425,14 +478,15 @@ export function readCompanionPermission(body: Record<string, unknown>): Companio
     granted: cleanGranted(body.granted),
     orbit: body.toolName.startsWith(ORBIT_PREFIX),
     subagent: body.subagent === true,
+    ...(typeof body.callId === "string" && body.callId ? { callId: body.callId.slice(0, 200) } : {}),
   };
 }
 
 function questionsOf(input: Record<string, unknown>): AgentQuestion[] {
-  return (Array.isArray(input.questions) ? input.questions : []).slice(0, 4).flatMap((raw) => {
+  return (Array.isArray(input.questions) ? input.questions : []).flatMap((raw) => {
     const question = record(raw);
     if (typeof question.question !== "string") return [];
-    const options = (Array.isArray(question.options) ? question.options : []).slice(0, 6).flatMap((entry) => {
+    const options = (Array.isArray(question.options) ? question.options : []).flatMap((entry) => {
       const option = record(entry);
       return typeof option.label === "string" ? [{ label: option.label, description: typeof option.description === "string" ? option.description : "" }] : [];
     });
@@ -442,20 +496,21 @@ function questionsOf(input: Record<string, unknown>): AgentQuestion[] {
 
 type CardRow = { id: string; actions: AssistantAction[] | null; tool_calls: ToolCall[] | null };
 
-async function cardRow(db: Db, actor: UserActor, conversationId: string, jobId: string, toolUseId: string) {
+async function cardRow(db: Db, actor: UserActor, conversationId: string, jobId: string, toolUseId: string, stepCallId = toolUseId) {
   const found = await db.query<CardRow>(
     `select id, actions, tool_calls from crm.assistant_messages
      where conversation_id = $1 and role = 'assistant' and (tool_calls @> $2::jsonb or agent_key = $3)
      order by seq desc limit 1 for update`,
-    [conversationId, JSON.stringify([{ id: toolUseId }]), `card:${toolUseId}`],
+    [conversationId, JSON.stringify([{ id: stepCallId }]), `card:${toolUseId}`],
   );
   if (found.rows[0]) return found.rows[0];
-  const created = await db.query<CardRow>(
+  const created = await db.query<CardRow & { position: string }>(
     `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, agent_key, companion_job_id)
      select c.id, c.workspace_id, $2, 'assistant', '', $3, $4 from crm.assistant_conversations c where c.id = $1
-     returning id, actions, tool_calls`,
+     returning id, actions, tool_calls, seq::text as position`,
     [conversationId, actor.userId, `card:${toolUseId}`, jobId],
   );
+  await raiseWatermark(db, conversationId, created.rows[0].position);
   return created.rows[0];
 }
 
@@ -564,7 +619,14 @@ function settled(card: AssistantAction): CompanionDecision | null {
 
 type Placed = { existing: AssistantAction } | { card: AssistantAction; rowId: string };
 
-async function placeCard(actor: UserActor, jobId: string, conversationId: string, toolUseId: string, decide: (db: Db) => Promise<AssistantAction>): Promise<Placed> {
+async function placeCard(
+  actor: UserActor,
+  jobId: string,
+  conversationId: string,
+  toolUseId: string,
+  decide: (db: Db) => Promise<AssistantAction>,
+  stepCallId = toolUseId,
+): Promise<Placed> {
   return withActor(actor, async (db) => {
     await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [jobId]);
     const found = await db.query<{ actions: AssistantAction[] | null }>(
@@ -574,7 +636,7 @@ async function placeCard(actor: UserActor, jobId: string, conversationId: string
     const existing = (found.rows[0]?.actions ?? []).find((action) => action.id === toolUseId);
     if (existing) return { existing };
     const card = await decide(db);
-    const row = await cardRow(db, actor, conversationId, jobId, toolUseId);
+    const row = await cardRow(db, actor, conversationId, jobId, toolUseId, stepCallId);
     await saveCard(db, row.id, jobId, card);
     return { card, rowId: row.id };
   });
@@ -595,31 +657,40 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
 
   if (permission.toolName.startsWith(ORBIT_PREFIX)) return orbitPermission(auth, jobId, job, permission, permission.toolName.slice(ORBIT_PREFIX.length));
 
-  if (permission.toolName === "AskUserQuestion" && email) return { decision: { behavior: "deny", message: EMAIL_QUESTION } };
-  const kind: AgentCardKind = permission.toolName === "AskUserQuestion" ? "question" : permission.toolName === "ExitPlanMode" ? "plan" : "tool";
+  const asks = QUESTION_TOOLS.includes(permission.toolName);
+  if (asks && email) return { decision: { behavior: "deny", message: EMAIL_QUESTION } };
+  const kind: AgentCardKind = asks ? "question" : permission.toolName === "ExitPlanMode" ? "plan" : "tool";
   const questions = kind === "question" ? questionsOf(permission.input) : undefined;
   const plan = kind === "plan" && typeof permission.input.plan === "string" ? permission.input.plan : undefined;
+  const granted = grantsFor(permission.granted, email);
+  const message = kind === "question" && typeof permission.input.message === "string" && permission.input.message.trim() ? permission.input.message.trim() : null;
   const card: AssistantAction = {
     id: permission.toolUseId,
     name: permission.toolName,
     title: kind === "question" ? questions?.[0]?.header || "Question" : kind === "plan" ? "Plan" : permission.title || permission.displayName || agentToolLabel(permission.toolName, permission.input),
     lines:
       kind === "tool"
-        ? [permission.description, ...agentToolLines(permission.toolName, permission.input), permission.decisionReason, permission.blockedPath ? `Path: ${permission.blockedPath}` : undefined].filter(
-            (line): line is string => Boolean(line),
-          )
-        : [],
+        ? [
+            permission.description,
+            ...agentToolLines(permission.toolName, permission.input),
+            permission.decisionReason,
+            permission.blockedPath ? `Path: ${permission.blockedPath}` : undefined,
+          ].filter((line): line is string => Boolean(line))
+        : message
+          ? [message]
+          : [],
     status: "pending",
     agent: {
       jobId,
       kind,
       input: permission.input,
-      ...(kind === "tool" && permission.granted.length > 0 ? { granted: permission.granted } : {}),
+      ...(kind === "tool" && granted.length > 0 ? { granted } : {}),
+      ...(permission.callId ? { callId: permission.callId } : {}),
       ...(questions ? { questions } : {}),
       ...(plan !== undefined ? { plan } : {}),
     },
   };
-  const placed = await placeCard(actor, jobId, conversationId, permission.toolUseId, async () => card);
+  const placed = await placeCard(actor, jobId, conversationId, permission.toolUseId, async () => card, permission.callId ?? permission.toolUseId);
   if ("existing" in placed) return answerExisting(placed.existing, jobId);
   if (email) emailContinuesLater(actor, jobId);
   return { decision: null };
@@ -789,8 +860,9 @@ export async function answerAgentCard(
       patch = { status: "done", startedAt: new Date().toISOString(), agent: { decision } };
     }
     if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [agent.jobId, options.agentMailId]);
-    if (decision.behavior === "allow" && decision.granted && decision.granted.length > 0) {
-      await db.query("update crm.assistant_conversations set agent_rules = agent_rules || $2::jsonb where id = $1", [input.conversationId, JSON.stringify(decision.granted)]);
+    const kept = decision.behavior === "allow" ? claudeGrants(decision.granted ?? []) : [];
+    if (kept.length > 0) {
+      await db.query("update crm.assistant_conversations set agent_rules = agent_rules || $2::jsonb where id = $1", [input.conversationId, JSON.stringify(kept)]);
     }
     return { state: "settled", actions: await patchCard(db, row.id, card.id, patch) };
   });

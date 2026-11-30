@@ -72,16 +72,22 @@ export async function linkCreatedWorkspace(creatorId: string, workspaceId: strin
 
 const VISIBLE_WAIT_MS = 8_000;
 
-export async function eclipseAvailable(actor: UserActor, options: { fetchImpl?: typeof fetch } = {}) {
+export async function eclipseAvailable(actor: UserActor, options: { fetchImpl?: typeof fetch; onFallback?: () => void } = {}) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), VISIBLE_WAIT_MS);
+    timer = setTimeout(() => {
+      options.onFallback?.();
+      resolve(false);
+    }, VISIBLE_WAIT_MS);
   });
   try {
     return await Promise.race([
       eclipseScopeFor(actor, options)
         .then((scope) => scope !== null)
-        .catch(() => false),
+        .catch(() => {
+          options.onFallback?.();
+          return false;
+        }),
       late,
     ]);
   } finally {

@@ -4,7 +4,6 @@ import { GranolaSettings, ReadwiseSettings, RecallSettings, SettingsNotices, Tea
 import McpServersCard from "@/components/crm/mcp-servers";
 import { SettingsPage } from "@/components/crm/settings-ui";
 import LinkedinCaptureSettings from "@/components/extension/linkedin-capture-settings";
-import { listAiAccounts } from "@/lib/ai-accounts/store";
 import { getUserActor, getWorkspaceChoices } from "@/lib/auth/user";
 import { listCompanions } from "@/lib/companion/pairing";
 import { getCallSync } from "@/lib/crm/calls";
@@ -32,13 +31,12 @@ export default async function ConnectionsSettingsPage({
   const resolved = await searchParams;
   const notice = typeof resolved.error === "string" ? resolved.error : null;
   const info = typeof resolved.info === "string" ? resolved.info : null;
-  const [mailbox, granola, readwise, recall, mcpServers, aiAccounts, companions, browsers, workspaces] = await Promise.all([
+  const [mailbox, granola, readwise, recall, mcpServers, companions, browsers, workspaces] = await Promise.all([
     getMailbox(user),
     getGranolaStatus(user),
     readwiseStatus(user),
     recallStatus(user),
     listMcpServers(user),
-    listAiAccounts(user),
     listCompanions(user),
     listBrowsers(user),
     getWorkspaceChoices(),
@@ -62,7 +60,7 @@ export default async function ConnectionsSettingsPage({
         workspaces={workspaces.map((item) => ({ id: item.id, name: item.name }))}
         extensionUrl={extensionDownloadUrl()}
       />
-      <AiAccountsSettings accounts={aiAccounts} companions={companions} />
+      <AiAccountsSettings companions={companions} />
     </SettingsPage>
   );
 }

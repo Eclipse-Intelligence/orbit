@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { AssistantError, StoppedError, complete, type ChatMessage, type ProviderState, type Source, type ToolCall } from "@/lib/assistant/gateway";
-import { assistantModel, settingsFor, startingSettings, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
+import { agentProvider, assistantModel, settingsFor, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
 import { chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
-import { connectedProviders } from "@/lib/ai-accounts/store";
 import { approvalNote, systemPrompt, turnContext } from "@/lib/assistant/prompt";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
 import { docLinkOf } from "@/lib/assistant/doc-link";
@@ -128,6 +127,7 @@ export type ConversationSummary = {
   webSearch: boolean;
   updatedAt: string;
   email?: boolean;
+  agentProvider?: AgentProvider;
 };
 
 export type DisplayMessage = {
@@ -189,6 +189,7 @@ type ConversationRow = {
   stopped_at: Date | string | null;
   turn_until?: Date | string | null;
   email?: boolean;
+  agent_provider?: AgentProvider | null;
 };
 
 function summary(row: ConversationRow): ConversationSummary {
@@ -200,7 +201,12 @@ function summary(row: ConversationRow): ConversationSummary {
     webSearch: row.web_search,
     updatedAt: iso(row.updated_at) ?? new Date().toISOString(),
     ...(row.email ? { email: true } : {}),
+    ...(chatProvider(row) ? { agentProvider: chatProvider(row)! } : {}),
   };
+}
+
+export function chatProvider(row: { model: string; agent_provider?: AgentProvider | null }) {
+  return row.agent_provider ?? agentProvider(row.model);
 }
 
 function display(row: MessageRow): DisplayMessage {
@@ -209,7 +215,7 @@ function display(row: MessageRow): DisplayMessage {
     role: row.role === "user" ? "user" : "assistant",
     content: row.content,
     tools: (row.tool_calls ?? [])
-      .filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)) && !(row.actions ?? []).some((action) => action.id === call.id))
+      .filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)) && !(row.actions ?? []).some((action) => action.id === call.id || action.agent?.callId === call.id))
       .map((call) => ({ id: call.id, name: call.function.name, label: findTool(call.function.name) ? toolLabel(call.function.name) : stepLabel(call.function.name, parseArgs(call.function.arguments)) })),
     actions: row.actions ?? [],
     sources: row.sources ?? [],
@@ -235,7 +241,7 @@ function parseArgs(raw: string) {
 }
 
 export const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, provider_state, files, page_context, turn_context, steering, model, created_at";
-const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until";
+const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until, agent_provider";
 const EMAIL_MARK = "exists (select 1 from crm.agent_mail_threads t where t.conversation_id = crm.assistant_conversations.id) as email";
 
 export async function readConversation(db: Db, actor: UserActor, id: string) {
@@ -465,13 +471,19 @@ export async function deleteConversation(actor: UserActor, id: string, fetchImpl
   await removeChatObjects(files, fetchImpl);
 }
 
+export const KEEPS_CLAUDE = "This chat uses Claude. Start a new chat to use ChatGPT.";
+export const KEEPS_CHATGPT = "This chat uses ChatGPT. Start a new chat to use Claude.";
+
 async function openConversation(
   actor: UserActor,
   input: { conversationId?: string | null; model: string; reasoning: ReasoningLevel; webSearch: boolean; title?: string },
 ) {
   return withActor(actor, async (db) => {
     if (input.conversationId) {
-      await readConversation(db, actor, input.conversationId);
+      const current = await readConversation(db, actor, input.conversationId);
+      const was = chatProvider(current);
+      const now = agentProvider(input.model);
+      if (was && now && was !== now) throw new AssistantError(was === "claude" ? KEEPS_CLAUDE : KEEPS_CHATGPT);
       const result = await db.query<ConversationRow>(
         `update crm.assistant_conversations set model = $2, reasoning = $3, web_search = $4, updated_at = now()
          where id = $1 returning ${CONVERSATION_COLUMNS}`,
@@ -899,10 +911,15 @@ export async function isBriefConversation(actor: UserActor, conversationId: stri
 }
 
 export async function promptFor(actor: UserActor, conversation: ConversationRow, options: { headless?: boolean; fetchImpl?: typeof fetch; seesImages?: boolean } = {}) {
+  let steady = true;
+  const fallback = <T,>(value: T) => () => {
+    steady = false;
+    return value;
+  };
   const [links, about, colleagues, brief, briefChat, focus, brand, workspaces, eclipse, linear, mcpServers] = await Promise.all([
-    userLinks(actor).catch(() => null),
-    getPersonalContext(actor).catch(() => null),
-    getColleagues(actor).catch(() => []),
+    userLinks(actor).catch(fallback(null)),
+    getPersonalContext(actor).catch(fallback(null)),
+    getColleagues(actor).catch(fallback([])),
     latestBrief(actor).catch(() => null),
     isBriefConversation(actor, conversation.id).catch(() => false),
     withActor(actor, async (db) =>
@@ -918,11 +935,19 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
     brandOrEmpty(actor),
     workspaceActors(actor)
       .then((list) => list.map((item) => ({ id: item.workspaceId, name: item.workspaceName })))
-      .catch(() => []),
-    eclipseAvailable(actor, { fetchImpl: options.fetchImpl }),
-    linearHere(actor).catch(() => false),
-    listMcpServers(actor).then((list) => list.map((server) => server.name)).catch((): string[] => []),
+      .catch(fallback([])),
+    eclipseAvailable(actor, {
+      fetchImpl: options.fetchImpl,
+      onFallback: () => {
+        steady = false;
+      },
+    }),
+    linearHere(actor).catch(fallback(false)),
+    listMcpServers(actor)
+      .then((list) => list.map((server) => server.name))
+      .catch(fallback<string[]>([])),
   ]);
+  if (brand.unread) steady = false;
   const learned = await memoryBriefing(actor, { focus }).catch(() => "");
   const shown = options.headless ? [] : workspaces;
   return {
@@ -930,6 +955,7 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
     learned,
     briefReady: Boolean(brief) && !briefChat,
     tools: { multiWorkspace: shown.length > 1, eclipse, linear, mcp: mcpServers.length > 0 } satisfies ToolOptions,
+    steady,
   };
 }
 
@@ -987,6 +1013,7 @@ async function newestSeq(actor: UserActor, conversationId: string) {
 async function runCompanionTurn(
   actor: UserActor,
   conversation: ConversationRow,
+  provider: AgentProvider,
   apiModel: string,
   emit: Emit,
   deadline: number,
@@ -1006,6 +1033,8 @@ async function runCompanionTurn(
     actor,
     conversation.id,
     {
+      provider,
+      ...(prompt.steady ? {} : { steady: false }),
       model: apiModel,
       effort: conversation.reasoning as Effort,
       webSearch: conversation.web_search,
@@ -1094,7 +1123,7 @@ export type HeadlessTurn = { agentMailId: string; queued?: (job: { jobId: string
 
 type TurnOptions = { deadline: number; fetchImpl?: typeof fetch; signal?: AbortSignal; headless?: HeadlessTurn; detach?: boolean; runner?: string };
 
-export const HEADLESS_MODEL_ERROR = "Email jobs only run on Orbit Agent, so they need a Claude account model.";
+export const HEADLESS_MODEL_ERROR = "Email jobs only run on Orbit Agent, so they need a Claude or ChatGPT account model.";
 
 async function turnMarker(actor: UserActor, conversationId: string) {
   return withActor(actor, async (db) => {
@@ -1110,8 +1139,11 @@ async function turnMarker(actor: UserActor, conversationId: string) {
 }
 
 export async function connectedSources(actor: UserActor): Promise<ModelSource[]> {
-  const [providers, companions] = await Promise.all([connectedProviders(actor), listCompanions(actor)]);
-  return [...providers, ...(companions.length > 0 ? (["claude"] as const) : [])];
+  const companions = await listCompanions(actor);
+  return [
+    ...(companions.some((companion) => companion.accounts.claude !== false) ? (["claude"] as const) : []),
+    ...(companions.some((companion) => companion.accounts.codex) ? (["chatgpt"] as const) : []),
+  ];
 }
 
 export async function lastChatSettings(actor: UserActor): Promise<{ model: string; reasoning: string } | null> {
@@ -1169,7 +1201,7 @@ async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Em
     const failed = await insertMessage(actor, conversation.id, {
       role: "assistant",
       content: failureReply(error.message),
-      ...(assistantModel(conversation.model)?.source === "claude" ? { model: ORBIT_NOTICE_MODEL } : {}),
+      ...(agentProvider(conversation.model) ? { model: ORBIT_NOTICE_MODEL } : {}),
     });
     emit({ type: "message", message: display(failed) });
     return true;
@@ -1200,9 +1232,10 @@ async function runRounds(actor: UserActor, conversation: ConversationRow, emit: 
     if (ids.length > 0) emit({ type: "steered", ids });
     return true;
   };
-  if (chosen?.source === "claude") {
+  const provider = agentProvider(conversation.model);
+  if (chosen && provider) {
     if (!(await pickUp())) return;
-    return runCompanionTurn(actor, conversation, chosen.apiModel, emit, deadline, signal, options.headless, fetchImpl, options.detach);
+    return runCompanionTurn(actor, conversation, provider, chosen.apiModel, emit, deadline, signal, options.headless, fetchImpl, options.detach);
   }
   if (options.headless) throw new AssistantError(HEADLESS_MODEL_ERROR);
   const prompt = await promptFor(actor, conversation, { fetchImpl });
@@ -1400,10 +1433,13 @@ export async function sendMessage(
   if (picked && picked.source !== "orbit") {
     const connected = await connectedSources(actor).catch(() => null);
     if (connected && !connected.includes(picked.source)) {
+      const paired = (await listCompanions(actor).catch(() => [])).length > 0;
       throw new AssistantError(
-        picked.source === "claude"
-          ? "To use your Claude account, pair your Mac in Settings › Connections, or pick one of Orbit's models."
-          : "To use your ChatGPT account, connect it in Settings › Connections, or pick one of Orbit's models.",
+        !paired
+          ? `To use your ${picked.source === "claude" ? "Claude" : "ChatGPT"} account, pair your Mac in Settings › Connections, or pick one of Orbit's models.`
+          : picked.source === "claude"
+            ? "To use your Claude account, sign in to Claude on Orbit Agent. See Settings › Connections."
+            : "To use your ChatGPT account, sign in to ChatGPT on Orbit Agent. See Settings › Connections.",
       );
     }
   }
@@ -1423,7 +1459,7 @@ export async function sendMessage(
     const earlier = (await takeWaiting(actor, conversation.id, null)) ?? [];
     if (earlier.length > 0) emit({ type: "steered", ids: earlier });
   }
-  if (assistantModel(conversation.model)?.source === "claude") await withActor(actor, (db) => cancelConversationJobs(db, conversation.id));
+  if (agentProvider(conversation.model)) await withActor(actor, (db) => cancelConversationJobs(db, conversation.id));
   const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, pageContext: page });
   emit({ type: "user", message: display(user) });
   await runTurns(actor, conversation, emit, options, "turn");
@@ -1457,12 +1493,12 @@ async function stoppedTurn(actor: UserActor, conversation: ConversationRow) {
   });
 }
 
-async function answerWaiting(actor: UserActor, conversationId: string, deadline: number, onlyClaude: boolean, fetchImpl?: typeof fetch) {
+async function answerWaiting(actor: UserActor, conversationId: string, deadline: number, onlyAgent: boolean, fetchImpl?: typeof fetch) {
   const conversation = await withActor(actor, (db) => readConversation(db, actor, conversationId));
-  const claude = assistantModel(conversation.model)?.source === "claude";
-  if ((onlyClaude && !claude) || conversation.email) return false;
+  const onAgent = agentProvider(conversation.model) !== null;
+  if ((onlyAgent && !onAgent) || conversation.email) return false;
   if (!(await steersReady(actor, conversationId))) return false;
-  return runTurns(actor, conversation, () => undefined, { deadline, detach: claude, fetchImpl }, "steers");
+  return runTurns(actor, conversation, () => undefined, { deadline, detach: onAgent, fetchImpl }, "steers");
 }
 
 const SWEEP_TURN_MS = 240_000;

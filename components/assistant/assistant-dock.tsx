@@ -1,5 +1,6 @@
 "use client";
 
+import type { GrantedPermission } from "@/companion/src/protocol";
 import WorkspaceTile from "@/components/workspaces/workspace-tile";
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -41,6 +42,7 @@ import {
   startingSettings,
   type ModelSource,
   type ReasoningLevel,
+  agentProvider,
 } from "@/lib/assistant/models";
 import { relativeWhen } from "@/lib/companies";
 import { pageHref, TEAM_HREF } from "@/lib/docs/routes";
@@ -277,11 +279,20 @@ function ActionCard({ action, busy, onDecide }: { action: AssistantAction; busy:
   );
 }
 
+function ruleOf(granted: GrantedPermission[] | undefined) {
+  const rule = (granted ?? []).find((entry) => entry.type === "codexRule");
+  return rule && rule.type === "codexRule" ? rule.command.join(" ") : null;
+}
+
 function agentStatus(action: AssistantAction) {
   if (action.status === "declined") return action.agent?.kind === "plan" ? "Kept planning" : "Declined";
   if (action.status === "done" && action.agent?.kind === "question") return "Answered";
   if (action.status === "done" && action.agent?.kind === "plan") return "Approved";
-  if (action.status === "done" && action.agent?.kind === "tool") return action.agent.decision?.behavior === "allow" && action.agent.decision.granted?.length ? "Always allowed" : "Allowed";
+  if (action.status === "done" && action.agent?.kind === "tool") {
+    const granted = action.agent.decision?.behavior === "allow" ? (action.agent.decision.granted ?? []) : [];
+    if (granted.some((entry) => entry.type === "codexSession")) return "Allowed for this answer";
+    return granted.length > 0 ? "Always allowed" : "Allowed";
+  }
   return statusLabel(action);
 }
 
@@ -366,6 +377,7 @@ function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: An
           <Markdown text={agent.plan} />
         </div>
       )}
+      {agent.kind === "question" && action.lines.length > 0 && <p className="text-soft text-[13px] leading-5 break-words whitespace-pre-wrap">{action.lines.join("\n")}</p>}
       {agent.kind === "question" && pending && <QuestionFields questions={questions} picks={picks} disabled={busy} onChange={(question, pick) => setPicks((current) => ({ ...current, [question]: pick }))} />}
       {agent.kind === "question" && !pending && agent.answers && (
         <ul className="text-soft flex flex-col gap-1 text-[13px] leading-5">
@@ -413,12 +425,13 @@ function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: An
               </Button>
               {(agent.granted ?? []).length > 0 && (
                 <Button variant="secondary" size="sm" disabled={busy} onClick={() => answer({ approve: true, always: true })}>
-                  Always allow
+                  {(agent.granted ?? []).some((entry) => entry.type === "codexSession") ? "Allow for this answer" : "Always allow"}
                 </Button>
               )}
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
                 Decline
               </Button>
+              {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat and emailed job.</span>}
             </>
           )}
           {agent.kind === "question" && (
@@ -904,7 +917,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
   useEffect(() => {
     conversationId.current = conversation?.id ?? null;
-    agentChat.current = assistantModel(conversation?.model)?.source === "claude";
+    agentChat.current = agentProvider(conversation?.model) !== null;
     try {
       if (conversation) sessionStorage.setItem(CONVERSATION_KEY, conversation.id);
       else sessionStorage.removeItem(CONVERSATION_KEY);
@@ -987,7 +1000,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const onEvent = useCallback((event: AssistantEvent) => {
     if (event.type === "conversation") {
       conversationId.current = event.conversation.id;
-      agentChat.current = assistantModel(event.conversation.model)?.source === "claude";
+      agentChat.current = agentProvider(event.conversation.model) !== null;
       setConversation(event.conversation);
     }
     if (event.type === "user") {
@@ -1272,6 +1285,13 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
           setMessages(result.messages);
           setWorking(result.working);
           if (!result.working) resumeOnLoad(result.messages, result.conversation.id);
+          const kept = result.conversation.agentProvider ?? agentProvider(result.conversation.model);
+          if (!linked && kept && agentProvider(saved.model) !== kept) {
+            const settings = settingsFor(result.conversation.model, result.conversation.reasoning);
+            modelChosen.current = true;
+            setModel(settings.model);
+            setReasoning(settings.reasoning);
+          }
           if (linked) {
             const settings = settingsFor(result.conversation.model, result.conversation.reasoning);
             setModel(settings.model);
@@ -1471,7 +1491,11 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
   const active = connected ? settingsFor(model, reasoning, connected) : { model, reasoning };
   const chosen = assistantModel(active.model) ?? ASSISTANT_MODELS[0];
-  const offered = availableModels(connected ?? (chosen.source === "orbit" ? [] : [chosen.source]));
+  const keptProvider = conversation ? (conversation.agentProvider ?? agentProvider(conversation.model)) : null;
+  const chatSource = keptProvider === "claude" ? "claude" : keptProvider === "codex" ? "chatgpt" : null;
+  const offered = availableModels(connected ?? (chosen.source === "orbit" ? [] : [chosen.source])).filter(
+    (option) => !chatSource || !agentProvider(option.id) || option.source === chatSource,
+  );
   const groups = MODEL_SOURCES.map((source) => ({ ...source, models: offered.filter((option) => option.source === source.id) })).filter(
     (group) => group.models.length > 0,
   );

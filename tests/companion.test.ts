@@ -1554,7 +1554,7 @@ describe("Round one review rules", () => {
     );
     for (const row of rows.rows) {
       assert.ok(row.size <= CONTENT_MAX, row.agent_key);
-      assert.match(row.tail, /\[Cut [\d,]+ characters from Orbit's copy\. Claude received all of it\.\]$/, row.agent_key);
+      assert.match(row.tail, /\[Cut [\d,]+ characters from Orbit's copy\. The model received all of it\.\]$/, row.agent_key);
     }
     assert.ok(rows.rows[1].tail.includes(`Cut ${(total - (CONTENT_MAX - 200)).toLocaleString("en-GB")} characters`));
     assert.equal(kept("short"), "short");
