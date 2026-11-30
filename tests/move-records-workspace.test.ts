@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { crossWorkspaceRefusal, describeAction, recordNames, runTool, toolDefinitions } from "@/lib/assistant/tools";
+import { crossWorkspaceRefusal, describeAction, recordNames, runTool } from "@/lib/assistant/tools";
+import { companionTools } from "@/lib/assistant/chat";
 import { logActivity } from "@/lib/crm/activities";
 import { createBoard } from "@/lib/crm/boards";
 import { createCompany, getCompany, listCompanies } from "@/lib/crm/companies";
@@ -486,7 +487,7 @@ describe("moving records to another workspace", () => {
   });
 
   it("offers the assistant tool only to someone in more than one workspace", async () => {
-    const names = (options: { multiWorkspace?: boolean }) => toolDefinitions(options).map((tool) => tool.function.name);
+    const names = (options: { multiWorkspace?: boolean }) => companionTools(options).map((tool) => tool.name);
     assert.ok(names({ multiWorkspace: true }).includes("move_records_to_workspace"));
     assert.ok(!names({ multiWorkspace: false }).includes("move_records_to_workspace"));
     const solo = await runTool(priya, "move_records_to_workspace", { toWorkspace: "Mark Ridgeon", companyIds: [] });
@@ -954,8 +955,8 @@ describe("moving records to another workspace", () => {
   });
 
   it("shows what moves and what stays on the assistant card and the MCP dry run", async () => {
-    const tool = toolDefinitions({ multiWorkspace: true }).find((item) => item.function.name === "move_records_to_workspace");
-    const properties = (tool?.function.parameters as { properties: Record<string, unknown> }).properties;
+    const tool = companionTools({ multiWorkspace: true }).find((item) => item.name === "move_records_to_workspace");
+    const properties = (tool?.parameters as { properties: Record<string, unknown> }).properties;
     assert.ok("includeCompany" in properties && "includeContacts" in properties);
 
     const orion = await company(eclipse, "Orion", { domain: "orion-move.test" });

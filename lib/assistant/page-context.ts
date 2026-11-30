@@ -560,7 +560,7 @@ async function focusedChatThread(actor: UserActor, id: string | null): Promise<L
     const where = conversation.kind === "dm" ? `their direct messages with ${quoted(conversation.name, "a teammate")}` : conversation.kind === "group_dm" ? `their group message with ${quoted(conversation.name, "teammates")}` : `the room ${quoted(`#${conversation.name}`, "a room")}`;
     const replies = root.replyCount === 0 ? "no replies, so the thread is that one message" : root.replyCount === 1 ? "1 reply" : `${root.replyCount} replies`;
     return [
-      `${lead}: started by ${quoted(root.author.name, "someone")} in ${where} [conversation id ${conversation.id}], ${replies} [thread id ${root.id}]. Read it with team_chat (in the chat area, so load that with find_tools first) and that threadId.`,
+      `${lead}: started by ${quoted(root.author.name, "someone")} in ${where} [conversation id ${conversation.id}], ${replies} [thread id ${root.id}]. Read it with team_chat and that threadId.`,
     ];
   } catch (error) {
     if (error instanceof CrmError && error.code === "not_found") return [`The ${lead.toLowerCase()} ${CHAT_MISSING}.`];

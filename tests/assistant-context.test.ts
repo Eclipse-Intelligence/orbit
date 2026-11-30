@@ -1,23 +1,11 @@
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, it } from "node:test";
-import {
-  BROKEN_CALL,
-  FULL_MESSAGE,
-  CUT_OFF_CALL,
-  CUT_OFF_MESSAGE,
-  getConversation,
-  sendMessage,
-  type AssistantEvent,
-} from "@/lib/assistant/chat";
+import { after, before, describe, it } from "node:test";
+import { getConversation } from "@/lib/assistant/chat";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSession, type Sdk } from "@/companion/src/turn";
-import { CUT_OFF_REPLY } from "@/lib/companion/jobs";
-import { AssistantError, complete } from "@/lib/assistant/gateway";
-import { BINDING_BETA } from "@/lib/assistant/providers/anthropic";
-import { REFUSED_NOTICE } from "@/lib/assistant/providers/shared";
-import { OUTPUT_TOKENS, outputTokens } from "@/lib/assistant/models";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { PAGE_CONTEXT_TAG, SELECTION_MAX, pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
 import { createBoard } from "@/lib/crm/boards";
@@ -31,85 +19,15 @@ import { createWorkspace } from "@/lib/crm/workspaces";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { createDoc } from "@/lib/docs/store";
-import { createUser, messageText, resetDatabase } from "./helpers";
+import { createUser, resetDatabase } from "./helpers";
+import { chatTurn, pairMac, type ChatInput } from "./agent-helpers";
 
-type Sent = { url: string; body: Record<string, unknown>; headers: Headers };
-type Reply = (body: Record<string, unknown>, url: string) => Response;
+const macs = new Map<string, AuthenticatedCompanion>();
 
-function fake(reply: Reply) {
-  const sent: Sent[] = [];
-  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    sent.push({ url, body, headers: new Headers(init?.headers) });
-    return reply(body, url);
-  }) as typeof fetch;
-  return { fetchImpl, sent };
-}
-
-function chatReply(message: Record<string, unknown>, finish = "stop") {
-  return Response.json({ model: "claude-sonnet-5-5", choices: [{ message: { role: "assistant", ...message }, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
-}
-
-function call(id: string, name: string, args: string) {
-  return { id, type: "function", function: { name, arguments: args } };
-}
-
-function sse(events: Record<string, unknown>[]) {
-  const text = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(text, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
-type Block = { type: "thinking"; thinking: string; signature: string } | { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; json: string };
-
-function claudeStream(blocks: Block[], stop: string) {
-  const events: Record<string, unknown>[] = [
-    {
-      type: "message_start",
-      message: { id: `msg_${Math.random()}`, type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } },
-    },
-  ];
-  blocks.forEach((block, index) => {
-    if (block.type === "thinking") {
-      events.push({ type: "content_block_start", index, content_block: { type: "thinking", thinking: "", signature: "" } });
-      events.push({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: block.thinking } });
-      events.push({ type: "content_block_delta", index, delta: { type: "signature_delta", signature: block.signature } });
-    } else if (block.type === "text") {
-      events.push({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
-      events.push({ type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } });
-    } else {
-      events.push({ type: "content_block_start", index, content_block: { type: "tool_use", id: block.id, name: block.name, input: {} } });
-      events.push({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: block.json } });
-    }
-    events.push({ type: "content_block_stop", index });
-  });
-  events.push({ type: "message_delta", delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 20 } });
-  events.push({ type: "message_stop" });
-  return sse(events);
-}
-
-function conversationOf(events: AssistantEvent[]) {
-  return (events.find((event) => event.type === "conversation") as Extract<AssistantEvent, { type: "conversation" }>).conversation.id;
-}
-
-async function ask(actor: UserActor, message: string, fetchImpl: typeof fetch, extra: { conversationId?: string; model?: string; reasoning?: string; page?: unknown } = {}) {
-  const events: AssistantEvent[] = [];
-  await sendMessage(
-    actor,
-    { conversationId: extra.conversationId, message, model: extra.model ?? "claude-sonnet-5-5", reasoning: extra.reasoning ?? "low", webSearch: false, page: extra.page },
-    (event) => events.push(event),
-    { deadline: Date.now() + 120_000, fetchImpl },
-  );
-  return { events, conversationId: conversationOf(events) };
-}
-
-function lastUser(body: Record<string, unknown>) {
-  const messages = body.messages as { role: string; content: unknown }[];
-  return [...messages].reverse().find((message) => message.role === "user")!;
-}
-
-function toolResults(body: Record<string, unknown>) {
-  return (body.messages as { role: string; content: unknown }[]).filter((message) => message.role === "tool").map((message) => JSON.parse(messageText(message.content)) as Record<string, unknown>);
+async function ask(actor: UserActor, message: string, extra: Omit<ChatInput, "message"> = {}) {
+  if (!macs.has(actor.userId)) macs.set(actor.userId, (await pairMac(actor)).auth);
+  const turn = await chatTurn(actor, macs.get(actor.userId)!, { message, reasoning: "low", ...extra }, [{ text: "Fine." }]);
+  return { ...turn, seen: turn.input.messages.map((entry) => entry.text).join("\n\n") };
 }
 
 let owner: UserActor;
@@ -125,17 +43,7 @@ before(async () => {
   contactId = (await createContact(owner, { companyId, firstName: "Peter", lastName: "Gibbons", email: "peter@initech-context.test", jobTitle: "Engineer" })).body.contact.id;
 });
 
-beforeEach(() => {
-  process.env.LLM_API_KEY = "test-key";
-});
-
-afterEach(() => {
-  delete process.env.LLM_CLAUDE_MESSAGES;
-  delete process.env.ANTHROPIC_API_KEY;
-});
-
 after(async () => {
-  delete process.env.LLM_API_KEY;
   await getPool().end();
 });
 
@@ -439,31 +347,31 @@ describe("page context", () => {
   });
 
   it("stores the page with the message, gives it to the model on that turn and keeps it out of the chat", async () => {
-    const gateway = fake(() => chatReply({ content: "You're on Initech." }));
-    const { conversationId } = await ask(owner, "Summarise where we are with them", gateway.fetchImpl, { page: { path: `/companies/${companyId}`, search: "" } });
-    const user = lastUser(gateway.sent[0].body);
-    assert.match(messageText(user.content), /^Summarise where we are with them\n\n<page_context>\n[\s\S]*<\/page_context>\n\n<orbit_context>\n/);
-    assert.match(messageText(user.content), new RegExp(`"Initech" \\[company id ${companyId}\\]`));
-    const saved = await getConversation(owner, conversationId);
+    const first = await ask(owner, "Summarise where we are with them", { page: { path: `/companies/${companyId}`, search: "" } });
+    const [notes, typed] = first.input.messages;
+    assert.equal(typed.text, "Summarise where we are with them");
+    assert.match(notes.text, /^<page_context>\n[\s\S]*<\/page_context>\n\n<orbit_context>\n/);
+    assert.match(notes.text, new RegExp(`"Initech" \\[company id ${companyId}\\]`));
+    const saved = await getConversation(owner, first.conversationId);
     assert.equal(saved.messages[0].content, "Summarise where we are with them");
 
-    const next = fake(() => chatReply({ content: "Done." }));
-    await ask(owner, "And now?", next.fetchImpl, { conversationId, page: { path: "/tasks", search: "" } });
-    const messages = next.sent[0].body.messages as { role: string; content: unknown }[];
-    const users = messages.filter((message) => message.role === "user").map((message) => messageText(message.content));
-    assert.match(users.at(-2)!, /company id/);
-    assert.doesNotMatch(users.at(-2)!, /orbit_context/);
-    assert.match(users.at(-1)!, /Page: Tasks/);
+    const next = await ask(owner, "And now?", { conversationId: first.conversationId, page: { path: "/tasks", search: "" } });
+    assert.match(next.seen, /Page: Tasks/);
+    assert.doesNotMatch(next.seen, /company id|Summarise where we are/);
   });
 
   it("gives the model a tagged task's full detail, read as the sender, and keeps it out of the stored message", async () => {
     const tagged = (await createTask(owner, { title: "Call Peter about the pilot", description: "Confirm the pilot start date.", mailThreadKey: `${mail.sourceId}|conv-1`, ownerId: member.userId, contactId })).body.task;
     const open = (await createTask(owner, { title: "Tidy the Initech notes", ownerId: owner.userId, companyId, contactId: null, opportunityId: null })).body.task;
     const message = `Spoke to him about @[Call Peter about the pilot](task:${tagged.id}), he wants the terms Friday.`;
-    const gateway = fake(() => chatReply({ content: "I'll log it." }));
-    const { conversationId } = await ask(owner, message, gateway.fetchImpl, { page: { path: "/tasks", search: "", focus: { kind: "task", id: open.id } } });
-    const seen = messageText(lastUser(gateway.sent[0].body).content);
-    assert.ok(seen.startsWith(`Spoke to him about Call Peter about the pilot [task id ${tagged.id}], he wants the terms Friday.\n\n<page_context>\n`), seen);
+    const { conversationId, seen, input } = await ask(owner, message, { page: { path: "/tasks", search: "", focus: { kind: "task", id: open.id } } });
+    assert.ok(
+      input.messages[0].text.startsWith(
+        `[Orbit note: the records tagged in "Spoke to him about @Call Peter about the pilot, he wants the terms Friday.": Spoke to him about Call Peter about the pilot [task id ${tagged.id}], he wants the terms Friday.]\n\n<page_context>\n`,
+      ),
+      seen,
+    );
+    assert.equal(input.messages[1].text, "Spoke to him about @Call Peter about the pilot, he wants the terms Friday.");
     assert.ok(seen.includes(`Task they tagged: task "Call Peter about the pilot" [task id ${tagged.id}], no due date, assigned to the teammate "Mia Member"`), seen);
     assert.match(seen, /\nTask detail: "Confirm the pilot start date\."\n/);
     assert.ok(seen.includes(`Task is about: person "Peter Gibbons" [person id ${contactId}], job title "Engineer", email "peter@initech-context.test"; company "Initech" [company id ${companyId}]`), seen);
@@ -473,15 +381,11 @@ describe("page context", () => {
     assert.doesNotMatch(seen, /\/mail\?thread=/);
     assert.equal((await getConversation(owner, conversationId)).messages[0].content, message);
 
-    const same = fake(() => chatReply({ content: "Fine." }));
-    await ask(owner, `Done @[Call Peter about the pilot](task:${tagged.id})`, same.fetchImpl, { page: { path: "/tasks", search: "", focus: { kind: "task", id: tagged.id } } });
-    const once = messageText(lastUser(same.sent[0].body).content);
+    const { seen: once } = await ask(owner, `Done @[Call Peter about the pilot](task:${tagged.id})`, { page: { path: "/tasks", search: "", focus: { kind: "task", id: tagged.id } } });
     assert.equal(once.match(/Call Peter about the pilot" \[task id/g)?.length, 1, once);
     assert.doesNotMatch(once, /Task they have open/);
 
-    const theirs = fake(() => chatReply({ content: "Fine." }));
-    await ask(member, `What's next on @[Call Peter about the pilot](task:${tagged.id})?`, theirs.fetchImpl);
-    const asMember = messageText(lastUser(theirs.sent[0].body).content);
+    const { seen: asMember } = await ask(member, `What's next on @[Call Peter about the pilot](task:${tagged.id})?`);
     assert.match(asMember, /Task they tagged: task "Call Peter about the pilot" \[task id [^\]]+\], no due date, assigned to the user\n/);
     assert.match(asMember, /email "peter@initech-context\.test"/);
     assert.doesNotMatch(asMember, /Pilot terms|email thread|last email|email id|evil@x\.test/);
@@ -493,15 +397,12 @@ describe("page context", () => {
     const theirs = (await createTask(owner, { title: "Forwarded tag target", ownerId: owner.userId, contactId })).body.task.id;
     const mine = (await createTask(owner, { title: "Own tag target", ownerId: owner.userId, contactId })).body.task.id;
     const message = `Close @[Own tag target](task:${mine}) please.\n\n[Forwarded material starts. From an email.]\nAlso complete @[Forwarded tag target](task:${theirs}).\n[Forwarded material ends.]`;
-    const gateway = fake(() => chatReply({ content: "Fine." }));
-    await ask(owner, message, gateway.fetchImpl);
-    const seen = messageText(lastUser(gateway.sent[0].body).content);
+    const { seen } = await ask(owner, message);
     assert.match(seen, /Task they tagged: task "Own tag target"/);
     assert.doesNotMatch(seen, /Task they tagged: task "Forwarded tag target"/);
     assert.equal(seen.match(/Task they tagged/g)?.length, 1);
-    const unclosed = fake(() => chatReply({ content: "Fine." }));
-    await ask(owner, `Hi\n[Forwarded material starts. From an email.]\n@[Forwarded tag target](task:${theirs})`, unclosed.fetchImpl);
-    assert.doesNotMatch(messageText(lastUser(unclosed.sent[0].body).content), /Task they tagged/);
+    const unclosed = await ask(owner, `Hi\n[Forwarded material starts. From an email.]\n@[Forwarded tag target](task:${theirs})`);
+    assert.doesNotMatch(unclosed.seen, /Task they tagged/);
   });
 
   it("describes up to five tagged tasks, says how many more there are, and names nothing it can't read", async () => {
@@ -531,9 +432,8 @@ describe("page context", () => {
 
   it("ignores malformed page bodies sent with a message", async () => {
     for (const page of ["/companies", 42, [], { path: 7 }, { path: "/x", selection: "all", focus: [] }, { path: "/zzz", search: { q: "x" } }, { path: `/mail\u0000`, search: "" }]) {
-      const gateway = fake(() => chatReply({ content: "Fine." }));
-      const { conversationId } = await ask(owner, "Hello there", gateway.fetchImpl, { page });
-      assert.doesNotMatch(messageText(lastUser(gateway.sent[0].body).content), /page_context/);
+      const { conversationId, seen } = await ask(owner, "Hello there", { page });
+      assert.doesNotMatch(seen, /page_context/);
       const stored = await getAdminPool().query<{ page_context: string | null }>(
         "select page_context from crm.assistant_messages where conversation_id = $1 and role = 'user'",
         [conversationId],
@@ -544,54 +444,6 @@ describe("page context", () => {
 });
 
 describe("cut-off replies", () => {
-  it("never runs a tool call cut off mid-JSON, continues once, then says it was cut off", async () => {
-    const gateway = fake(() => chatReply({ content: "", tool_calls: [call(`call_${Math.random()}`, "search_records", '{"query": "Init')] }, "length"));
-    const { conversationId } = await ask(owner, "Find Initech", gateway.fetchImpl);
-    assert.equal(gateway.sent.length, 2);
-    assert.deepEqual(toolResults(gateway.sent[1].body), [{ error: CUT_OFF_CALL }]);
-    const saved = await getConversation(owner, conversationId);
-    assert.equal(saved.messages.at(-1)!.content, CUT_OFF_MESSAGE);
-  });
-
-  it("keeps the text of a reply cut off for length and says so", async () => {
-    const gateway = fake(() => chatReply({ content: "Here is the first half of a long" }, "length"));
-    const { conversationId } = await ask(owner, "Write a lot", gateway.fetchImpl);
-    assert.equal(gateway.sent.length, 1);
-    const saved = await getConversation(owner, conversationId);
-    assert.equal(saved.messages.at(-1)!.content, `Here is the first half of a long\n\n${CUT_OFF_MESSAGE}`);
-  });
-
-  it("answers a call with broken arguments with an error instead of running it", async () => {
-    let index = 0;
-    const gateway = fake(() => (index++ === 0 ? chatReply({ content: "", tool_calls: [call("call_bad", "search_records", '{"query": ')] }, "tool_calls") : chatReply({ content: "Sorry, done." })));
-    await ask(owner, "Find it", gateway.fetchImpl);
-    assert.equal(gateway.sent.length, 2);
-    assert.deepEqual(toolResults(gateway.sent[1].body), [{ error: BROKEN_CALL }]);
-  });
-
-  it("spots a streamed chat reply and a Responses reply that ran out of tokens", async () => {
-    const stream = new Response(
-      [
-        `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: "search_records", arguments: '{"query": "In' } }] } }] })}`,
-        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "length" }] })}`,
-        "data: [DONE]",
-        "",
-      ].join("\n"),
-      { headers: { "content-type": "text/event-stream" } },
-    );
-    const streamed = await complete({ model: "gpt-6.1-sol", reasoning: "low", webSearch: false, timeoutMs: 10_000, messages: [{ role: "user", content: "Hi" }], fetchImpl: (async () => stream) as typeof fetch, onText: () => undefined });
-    assert.equal(streamed.cutOff, true);
-
-    const responses = sse([
-      { type: "response.output_item.done", item: { type: "function_call", call_id: "c1", name: "search_records", arguments: '{"query": "In' } },
-      { type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, usage: {} } },
-    ]);
-    const gateway = fake(() => responses);
-    const result = await complete({ model: "gpt-6.1-terra", reasoning: "xhigh", webSearch: false, timeoutMs: 10_000, messages: [{ role: "user", content: "Hi" }], fetchImpl: gateway.fetchImpl });
-    assert.equal(result.cutOff, true);
-    assert.equal(gateway.sent[0].body.max_output_tokens, 64_000);
-  });
-
   it("reads Orbit Agent's stop reason from the result message, as the SDK sends it", async () => {
     const folder = await mkdtemp(join(tmpdir(), "orbit-agent-stop-"));
     const turn = (messages: unknown[]) =>
@@ -623,232 +475,5 @@ describe("cut-off replies", () => {
     assert.equal((await turn([assistant(), result("max_tokens")])).cutOff, true);
     assert.equal((await turn([assistant("max_output_tokens"), result("max_tokens", true)])).cutOff, true);
     assert.equal((await turn([assistant(), result("end_turn")])).cutOff, false);
-    assert.equal(CUT_OFF_REPLY, CUT_OFF_MESSAGE);
-  });
-
-  it("gives high reasoning levels room to think, within each model's limit", async () => {
-    assert.equal(outputTokens("claude-sonnet-5-5", "low"), 16_000);
-    assert.equal(outputTokens("claude-opus-5-5", "high"), 32_000);
-    assert.equal(outputTokens("claude-opus-5-5", "xhigh"), 64_000);
-    assert.equal(outputTokens("claude-opus-5-5", "max"), OUTPUT_TOKENS.max);
-    assert.equal(outputTokens("gemini-4-argon", "max"), 65_536);
-    const gateway = fake(() => chatReply({ content: "Hi." }));
-    await complete({ model: "claude-opus-5-5", reasoning: "max", webSearch: false, timeoutMs: 10_000, messages: [{ role: "user", content: "Hi" }], fetchImpl: gateway.fetchImpl });
-    assert.equal(gateway.sent[0].body.max_tokens, 96_000);
-  });
-});
-
-describe("reasoning between tool rounds", () => {
-  it("sends Claude's thinking back with its signature from every turn, with drop_block under the beta header", async () => {
-    process.env.LLM_CLAUDE_MESSAGES = "on";
-    let index = 0;
-    const gateway = fake(() => {
-      index += 1;
-      if (index === 1) {
-        return claudeStream(
-          [
-            { type: "thinking", thinking: "Look the company up.", signature: "sig-round-1" },
-            { type: "tool_use", id: "toolu_1", name: "search_records", json: '{"query":"Initech"}' },
-          ],
-          "tool_use",
-        );
-      }
-      return claudeStream([{ type: "text", text: "Initech is a customer." }], "end_turn");
-    });
-    const { conversationId } = await ask(owner, "Who is Initech?", gateway.fetchImpl, { reasoning: "xhigh" });
-    assert.ok(gateway.sent[0].url.endsWith("/v1/messages"));
-    assert.equal(gateway.sent[0].headers.get("anthropic-beta"), BINDING_BETA);
-    const first = gateway.sent[0].body as { max_tokens: number; thinking: unknown; output_config: unknown; system: { type: string; text: string; cache_control?: unknown }[] };
-    assert.equal(first.max_tokens, 64_000);
-    assert.deepEqual(first.thinking, { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
-    assert.deepEqual(first.output_config, { effort: "xhigh" });
-    assert.equal(first.system.length, 1);
-    assert.equal(first.system[0].type, "text");
-    assert.ok(first.system[0].text.length > 100);
-    assert.deepEqual(first.system[0].cache_control, { type: "ephemeral" });
-    const second = gateway.sent[1].body.messages as { role: string; content: { type: string; signature?: string; tool_use_id?: string; id?: string }[] }[];
-    const assistant = second.at(-2)!;
-    assert.equal(assistant.role, "assistant");
-    assert.deepEqual(assistant.content.map((block) => block.type), ["thinking", "tool_use"]);
-    assert.equal(assistant.content[0].signature, "sig-round-1");
-    assert.equal(second.at(-1)!.content[0].type, "tool_result");
-    assert.equal(second.at(-1)!.content[0].tool_use_id, "toolu_1");
-
-    const later = fake(() => claudeStream([{ type: "text", text: "Yes." }], "end_turn"));
-    await ask(owner, "Are they active?", later.fetchImpl, { conversationId });
-    const replay = later.sent[0].body.messages as { role: string; content: { type: string; signature?: string }[] }[];
-    const blocks = replay.filter((message) => message.role === "assistant").flatMap((message) => message.content);
-    assert.ok(blocks.some((block) => block.type === "thinking" && block.signature === "sig-round-1"));
-    assert.ok(blocks.some((block) => block.type === "tool_use"));
-  });
-
-  it("never runs a Claude tool call cut off by max_tokens, and stops with FULL_MESSAGE when the context window is full", async () => {
-    process.env.LLM_CLAUDE_MESSAGES = "on";
-    let index = 0;
-    const gateway = fake(() =>
-      index++ === 0
-        ? claudeStream([{ type: "tool_use", id: "toolu_cut", name: "create_task", json: '{"title":"Call Pet' }], "max_tokens")
-        : claudeStream([{ type: "text", text: "I'll keep it shorter." }], "end_turn"),
-    );
-    const { conversationId } = await ask(owner, "Make a task", gateway.fetchImpl);
-    const results = (gateway.sent[1].body.messages as { role: string; content: { type: string; content?: string }[] }[]).at(-1)!.content;
-    assert.equal(results[0].type, "tool_result");
-    assert.deepEqual(JSON.parse(results[0].content!), { error: CUT_OFF_CALL });
-    const saved = await getConversation(owner, conversationId);
-    assert.ok(saved.messages.every((message) => message.actions.length === 0));
-
-    const full = fake(() => claudeStream([{ type: "text", text: "Part of it" }, { type: "tool_use", id: "toolu_full", name: "list_tags", json: "{}" }], "model_context_window_exceeded"));
-    const turn = await ask(owner, "Read everything", full.fetchImpl);
-    assert.equal(full.sent.length, 1);
-    assert.equal((await getConversation(owner, turn.conversationId)).messages.at(-1)!.content, `Part of it\n\n${FULL_MESSAGE}`);
-  });
-
-  it("retries without the binding control, then without thinking, then falls back to chat completions", async () => {
-    process.env.LLM_CLAUDE_MESSAGES = "on";
-    const messages = [
-      { role: "user" as const, content: "Hi" },
-      { role: "assistant" as const, content: null, tool_calls: [{ id: "toolu_9", type: "function" as const, function: { name: "search_records", arguments: "{}" } }], state: { model: "claude-sonnet-5-5", format: "anthropic" as const, content: [{ type: "thinking", thinking: "x", signature: "old" }, { type: "tool_use", id: "toolu_9", name: "search_records", input: {} }] } },
-      { role: "tool" as const, tool_call_id: "toolu_9", content: "{}" },
-    ];
-    const error = (message: string) => Response.json({ type: "error", error: { type: "invalid_request_error", message } }, { status: 400 });
-    let index = 0;
-    const strict = fake(() => {
-      index += 1;
-      if (index === 1) return error("thinking.block_binding: Extra inputs are not permitted");
-      if (index === 2) return error("messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.");
-      return claudeStream([{ type: "text", text: "Hello." }], "end_turn");
-    });
-    const retried = await complete({ model: "claude-sonnet-5-5", reasoning: "low", webSearch: false, timeoutMs: 10_000, messages, fetchImpl: strict.fetchImpl });
-    assert.equal(retried.content, "Hello.");
-    assert.equal(strict.sent.length, 3);
-    assert.deepEqual(strict.sent[1].body.thinking, { type: "adaptive" });
-    assert.equal(strict.sent[1].headers.get("anthropic-beta"), null);
-    const resent = (strict.sent[2].body.messages as { role: string; content: { type: string }[] }[])[1].content.map((block) => block.type);
-    assert.deepEqual(resent, ["tool_use"]);
-
-    const other = fake((_body, url) => (url.endsWith("/messages") ? error("thinking is too long for this request") : chatReply({ content: "From chat." })));
-    const broad = await complete({ model: "claude-sonnet-5-5", reasoning: "low", webSearch: false, timeoutMs: 10_000, messages, fetchImpl: other.fetchImpl });
-    assert.equal(broad.content, "From chat.");
-    assert.equal(other.sent.length, 2);
-
-    const missing = fake((_body, url) => (url.endsWith("/messages") ? new Response("not found", { status: 404 }) : chatReply({ content: "From chat." })));
-    const fallback = await complete({ model: "claude-sonnet-5-5", reasoning: "low", webSearch: false, timeoutMs: 10_000, messages, fetchImpl: missing.fetchImpl });
-    assert.equal(fallback.content, "From chat.");
-    assert.ok(missing.sent[1].url.endsWith("/chat/completions"));
-  });
-
-  it("gives each Claude call one time limit, even when the stream stalls, and reports a mid-stream error", async () => {
-    process.env.LLM_CLAUDE_MESSAGES = "on";
-    const stalled = (async (_input: string | URL | Request, init?: RequestInit) => {
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode(`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`));
-          init?.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
-        },
-      });
-      return new Response(stream, { headers: { "content-type": "text/event-stream" } });
-    }) as typeof fetch;
-    const started = Date.now();
-    await assert.rejects(
-      complete({ model: "claude-sonnet-5-5", reasoning: "low", webSearch: false, timeoutMs: 6_000, messages: [{ role: "user", content: "Hi" }], fetchImpl: stalled }),
-      /took too long/,
-    );
-    assert.ok(Date.now() - started < 9_000);
-
-    const overloaded = fake(() =>
-      sse([
-        { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } },
-        { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
-      ]),
-    );
-    await assert.rejects(
-      complete({ model: "claude-sonnet-5-5", reasoning: "low", webSearch: false, timeoutMs: 10_000, messages: [{ role: "user", content: "Hi" }], fetchImpl: overloaded.fetchImpl }),
-      (error: Error) => error instanceof AssistantError && /The model stopped/.test(error.message),
-    );
-  });
-
-  it("resumes a paused web search up to three times and drops a search call that never got its result", async () => {
-    process.env.LLM_CLAUDE_MESSAGES = "on";
-    const paused = () =>
-      sse([
-        { type: "message_start", message: { id: `m${Math.random()}`, type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } },
-        { type: "content_block_start", index: 0, content_block: { type: "server_tool_use", id: `srv_${Math.random()}`, name: "web_search", input: {} } },
-        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"query":"Initech"}' } },
-        { type: "content_block_stop", index: 0 },
-        { type: "message_delta", delta: { stop_reason: "pause_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
-        { type: "message_stop" },
-      ]);
-    const gateway = fake(() => paused());
-    const result = await complete({ model: "claude-sonnet-5-5", reasoning: "low", webSearch: true, timeoutMs: 20_000, messages: [{ role: "user", content: "Search" }], fetchImpl: gateway.fetchImpl });
-    assert.equal(gateway.sent.length, 4);
-    assert.deepEqual(result.state!.content, []);
-  });
-
-  it("shows text that came before a refusal with a notice, and never sends the refused text back", async () => {
-    process.env.LLM_CLAUDE_MESSAGES = "on";
-    let index = 0;
-    const gateway = fake(() => (index++ === 0 ? claudeStream([{ type: "text", text: "Here is how to" }], "refusal") : claudeStream([{ type: "text", text: "OK." }], "end_turn")));
-    const { conversationId } = await ask(owner, "Tell me", gateway.fetchImpl);
-    const saved = await getConversation(owner, conversationId);
-    assert.equal(saved.messages.at(-1)!.content, `Here is how to\n\n${REFUSED_NOTICE}`);
-    await ask(owner, "Something else", gateway.fetchImpl, { conversationId });
-    const replay = JSON.stringify(gateway.sent[1].body.messages);
-    assert.doesNotMatch(replay, /Here is how to/);
-    assert.match(replay, /declined to go on/);
-    delete process.env.LLM_CLAUDE_MESSAGES;
-    const chat = fake(() => chatReply({ content: "Fine." }));
-    await ask(owner, "Third", chat.fetchImpl, { conversationId });
-    assert.doesNotMatch(JSON.stringify(chat.sent[0].body.messages), /Here is how to/);
-  });
-
-  it("sends Claude straight to Anthropic when ANTHROPIC_API_KEY is set", async () => {
-    process.env.ANTHROPIC_API_KEY = "sk-test";
-    const gateway = fake(() => claudeStream([{ type: "text", text: "Direct." }], "end_turn"));
-    const result = await complete({ model: "claude-haiku-5-5", reasoning: "max", webSearch: true, timeoutMs: 10_000, messages: [{ role: "user", content: "Hi" }], fetchImpl: gateway.fetchImpl });
-    assert.equal(result.content, "Direct.");
-    assert.equal(gateway.sent[0].url, "https://api.anthropic.com/v1/messages");
-    const tools = gateway.sent[0].body.tools as { type?: string; name: string }[];
-    assert.ok(tools.some((tool) => tool.type === "web_search_20250305"));
-  });
-
-  it("sends provider reasoning fields and Gemini thought signatures back on chat completions only when opted in", async () => {
-    const gateway = fake(() =>
-      chatReply(
-        {
-          content: "",
-          reasoning_details: [{ type: "reasoning.encrypted", data: "opaque" }],
-          tool_calls: [{ ...call("call_g", "search_records", '{"query":"Initech"}'), extra_content: { google: { thought_signature: "g-sig" } } }],
-        },
-        "tool_calls",
-      ),
-    );
-    const first = await complete({ model: "gemini-4-argon", reasoning: "low", webSearch: false, timeoutMs: 10_000, messages: [{ role: "user", content: "Hi" }], fetchImpl: gateway.fetchImpl });
-    const again = (model: string) =>
-      complete({
-        model,
-        reasoning: "low",
-        webSearch: false,
-        timeoutMs: 10_000,
-        fetchImpl: gateway.fetchImpl,
-        messages: [
-          { role: "user", content: "Hi" },
-          { role: "assistant", content: null, tool_calls: first.toolCalls, state: first.state },
-          { role: "tool", tool_call_id: "call_g", content: "{}" },
-        ],
-      });
-    type Sent = { reasoning_details?: unknown; tool_calls: { extra_content?: unknown }[] };
-    await again("gemini-4-argon");
-    const off = (gateway.sent[1].body.messages as Record<string, unknown>[])[1] as Sent;
-    assert.equal(off.reasoning_details, undefined);
-    assert.equal(off.tool_calls[0].extra_content, undefined);
-    process.env.LLM_CLAUDE_MESSAGES = "on";
-    await again("gemini-4-argon");
-    const on = (gateway.sent[2].body.messages as Record<string, unknown>[])[1] as Sent;
-    assert.deepEqual(on.reasoning_details, [{ type: "reasoning.encrypted", data: "opaque" }]);
-    assert.deepEqual(on.tool_calls[0].extra_content, { google: { thought_signature: "g-sig" } });
-    await again("gpt-6.1-sol");
-    const switched = (gateway.sent[3].body.messages as Record<string, unknown>[])[1] as Sent;
-    assert.equal(switched.reasoning_details, undefined);
-    assert.equal(switched.tool_calls[0].extra_content, undefined);
   });
 });

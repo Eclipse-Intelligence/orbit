@@ -226,10 +226,7 @@ export type Names = (id: unknown) => string;
 
 type Defer = (work: () => Promise<unknown>) => void;
 
-export const UNSEEN_IMAGE_LINE = "Images can't be seen: the result says so.";
-export const SEEN_IMAGE_LINE = "Images have no text to read: they come with the user's message.";
-
-type ToolContext = { callId?: string; deadline?: number; defer?: Defer; unattended?: boolean; approval?: DocApproval; multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean; fence?: string; loaded?: readonly ToolDomain[]; seesImages?: boolean };
+type ToolContext = { callId?: string; deadline?: number; defer?: Defer; unattended?: boolean; approval?: DocApproval; multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean; fence?: string };
 
 function undoRefusal(reason: string) {
   return /^Can't undo:|can't be undone/i.test(reason) ? reason : `Can't be undone: ${reason}`;
@@ -1780,38 +1777,6 @@ function hiddenTool(name: string, options: ToolSwitches) {
   );
 }
 
-export const CORE_TOOLS: readonly string[] = [
-  "get_overview",
-  "search_records",
-  "list_companies",
-  "get_company",
-  "create_company",
-  "update_company",
-  "list_contacts",
-  "get_contact",
-  "create_contact",
-  "update_contact",
-  "list_team_members",
-  "list_opportunities",
-  "update_opportunity",
-  "list_calendar_events",
-  "search_knowledge",
-  "read_web_page",
-  "search_email",
-  "get_email_thread",
-  "send_email",
-  "list_tasks",
-  "create_task",
-  "update_task",
-  "list_activities",
-  "log_activity",
-  "read_chat_file",
-  "recall",
-  "get_daily_brief",
-  "guide",
-  "find_tools",
-];
-
 export const TOOL_DOMAINS = {
   records: {
     summary: "merging, tagging and archiving records, relationship labels, contact details, verify_email, undo, activities and transcripts",
@@ -1957,8 +1922,6 @@ export type ToolDomain = keyof typeof TOOL_DOMAINS;
 
 export const TOOL_DOMAIN_NAMES = Object.keys(TOOL_DOMAINS) as ToolDomain[];
 
-const DOMAIN_OF = new Map<string, ToolDomain>(TOOL_DOMAIN_NAMES.flatMap((domain) => TOOL_DOMAINS[domain].tools.map((name) => [name, domain] as const)));
-
 export function domainTools(domain: ToolDomain, options: ToolSwitches = {}): string[] {
   return TOOL_DOMAINS[domain].tools.filter((name) => !hiddenTool(name, options));
 }
@@ -1971,58 +1934,6 @@ export function toolDomainNames(options: ToolSwitches = {}) {
   return TOOL_DOMAIN_NAMES.filter((domain) => domainTools(domain, options).length > 0);
 }
 
-export const REQUEST_TOOL_LIMIT = 128;
-export const PROVIDER_ADDED_TOOLS = 2;
-export const ORBIT_TOOL_LIMIT = REQUEST_TOOL_LIMIT - PROVIDER_ADDED_TOOLS;
-export const TOO_MANY_TOOLS = "This chat has too many tools loaded to add these. Start a new chat for them.";
-export const UNLOADED_AREAS = "This chat had too many tools, so these areas, used least recently, are no longer loaded. Load one again with find_tools when you need it.";
-
-export const NEVER_DROPPED: readonly ToolDomain[] = ["web", "settings"];
-
-export function fittingDomains(domains: readonly ToolDomain[], options: ToolSwitches = {}, used: readonly ToolDomain[] = []) {
-  const allowed = toolDomainNames(options);
-  const wanted = [...new Set(domains)].filter((domain) => allowed.includes(domain));
-  const size = (domain: ToolDomain) => domainTools(domain, options).length;
-  const core = CORE_TOOLS.filter((name) => !hiddenTool(name, options)).length;
-  let count = core + wanted.reduce((sum, domain) => sum + size(domain), 0);
-  if (count <= ORBIT_TOOL_LIMIT) return wanted;
-  const recent = [...new Set(used)].filter((domain) => wanted.includes(domain));
-  const unused = wanted.filter((domain) => !recent.includes(domain)).sort((a, b) => TOOL_DOMAIN_NAMES.indexOf(b) - TOOL_DOMAIN_NAMES.indexOf(a));
-  const dropOrder = [...unused, ...recent].filter((domain) => !NEVER_DROPPED.includes(domain));
-  const dropped: ToolDomain[] = [];
-  for (const domain of dropOrder) {
-    if (count <= ORBIT_TOOL_LIMIT) break;
-    dropped.push(domain);
-    count -= size(domain);
-  }
-  for (const domain of [...dropped].reverse()) {
-    if (count + size(domain) > ORBIT_TOOL_LIMIT) continue;
-    dropped.splice(dropped.indexOf(domain), 1);
-    count += size(domain);
-  }
-  return wanted.filter((domain) => !dropped.includes(domain));
-}
-
-export function usedDomains(calls: { name: string; arguments: string }[]) {
-  const order: ToolDomain[] = [];
-  const touch = (domain: ToolDomain | null | undefined) => {
-    if (!domain) return;
-    const at = order.indexOf(domain);
-    if (at >= 0) order.splice(at, 1);
-    order.push(domain);
-  };
-  for (const call of calls) {
-    if (call.name === "find_tools") {
-      let args: unknown = null;
-      try {
-        args = JSON.parse(call.arguments || "{}");
-      } catch {}
-      for (const domain of strings((args as Args | null)?.domains)) touch(oneOf(domain, TOOL_DOMAIN_NAMES));
-    } else touch(toolDomain(call.name));
-  }
-  return order;
-}
-
 export function guideTopics(options: ToolSwitches = {}) {
   return GUIDE_TOPICS.filter((topic) => !(topic === "eclipse" && options.eclipse === false) && !(topic === "linear" && options.linear === false));
 }
@@ -2030,7 +1941,7 @@ export function guideTopics(options: ToolSwitches = {}) {
 function guideSchema(options: ToolSwitches) {
   const topics = guideTopics(options);
   return {
-    description: `A guide to one kind of job in Orbit. Read the right one before that job: ${topics.map((topic) => `${topic} (${GUIDE_SUMMARIES[topic]})`).join("; ")}. Each guide is written for you and names the find_tools domain its tools are in.`,
+    description: `A guide to one kind of job in Orbit. Read the right one before that job: ${topics.map((topic) => `${topic} (${GUIDE_SUMMARIES[topic]})`).join("; ")}. Each guide is written for you.`,
     parameters: {
       type: "object",
       properties: {
@@ -2043,29 +1954,6 @@ function guideSchema(options: ToolSwitches) {
       required: ["topic"],
     },
   };
-}
-
-function findToolsSchema(options: ToolSwitches) {
-  const offered = toolDomainNames(options);
-  return {
-    description: `Load the tools for one or more areas so you can call them. Only the main tools are loaded at the start; the rest are grouped by area: ${offered.map((domain) => `${domain} (${domainSummary(domain, options)})`).join("; ")}. Loaded tools stay available for the rest of the conversation. Load every area a task needs in one call.`,
-    parameters: {
-      type: "object",
-      properties: {
-        domains: {
-          type: "array",
-          items: { type: "string", enum: [...offered] },
-          minItems: 1,
-          description: "The areas to load, for example [\"proposals\"] or [\"web\", \"knowledge\"].",
-        },
-      },
-      required: ["domains"],
-    },
-  };
-}
-
-function firstSentence(text: string) {
-  return text.split(/(?<=\.)\s/)[0] ?? text;
 }
 
 async function coldEmailPlaybook(actor: UserActor) {
@@ -3802,7 +3690,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "read_chat_file",
     label: "Reading an attached file",
     description:
-      `Read the text of a file the user attached in this chat, by its chat file id, 100,000 characters at a time. Works for PDF, Word, PowerPoint, Excel, text, CSV and HTML files. Start at offset 0 and pass nextOffset to keep reading. To read, review or check a whole file, keep going until nextOffset is null before answering. ${UNSEEN_IMAGE_LINE}`,
+      `Read the text of a file the user attached in this chat, by its chat file id, 100,000 characters at a time. Works for PDF, Word, PowerPoint, Excel, text, CSV and HTML files. Start at offset 0 and pass nextOffset to keep reading. To read, review or check a whole file, keep going until nextOffset is null before answering. Images have no text to read: they come with the user's message.`,
     parameters: {
       type: "object",
       properties: {
@@ -3811,7 +3699,7 @@ const TOOL_LIST: AssistantTool[] = [
       },
       required: ["fileId"],
     },
-    run: async (actor, args, context) => readChatFile(actor, required(args.fileId, "A chat file id"), int(args.offset, 0, 0, CONTENT_LIMIT), fetch, { seesImages: context.seesImages === true }),
+    run: async (actor, args) => readChatFile(actor, required(args.fileId, "A chat file id"), int(args.offset, 0, 0, CONTENT_LIMIT)),
   },
   {
     name: "remove_knowledge",
@@ -4021,32 +3909,6 @@ const TOOL_LIST: AssistantTool[] = [
         recall: RECALL_GUIDE,
       };
       return { topic, guide: texts[topic] };
-    },
-  },
-  {
-    name: "find_tools",
-    label: "Loading tools",
-    ...findToolsSchema({}),
-    run: async (_actor, args, context) => {
-      const offered = toolDomainNames(context);
-      const wanted = strings(args.domains).map((domain) => oneOf(domain, offered)).filter((domain): domain is ToolDomain => Boolean(domain));
-      if (wanted.length === 0) return { error: `Choose at least one area: ${offered.join(", ")}.`, field: "domains" };
-      const before = context.loaded ?? [];
-      const used = [...before.filter((domain) => !wanted.includes(domain)), ...new Set(wanted)];
-      const fits = fittingDomains(used, context, used);
-      const loading = [...new Set(wanted)].filter((domain) => fits.includes(domain));
-      const left = [...new Set(wanted)].filter((domain) => !fits.includes(domain));
-      const unloaded = fittingDomains(before, context, before).filter((domain) => !fits.includes(domain));
-      if (loading.length === 0) return { error: TOO_MANY_TOOLS, notLoaded: left, field: "domains" };
-      return {
-        loaded: loading.map((domain) => ({
-          domain,
-          tools: domainTools(domain, context).map((name) => ({ name, description: firstSentence(TOOL_LIST.find((tool) => tool.name === name)?.description ?? "") })),
-        })),
-        ...(left.length > 0 ? { notLoaded: left, notLoadedReason: TOO_MANY_TOOLS } : {}),
-        ...(unloaded.length > 0 ? { unloaded, unloadedReason: UNLOADED_AREAS } : {}),
-        note: "These tools are now loaded, with their full inputs, from your next step for the rest of this conversation.",
-      };
     },
   },
   {
@@ -6963,51 +6825,22 @@ export const RETIRED_TOOLS: Record<string, { label: string; error: string }> = {
     error:
       "eclipse_articles is no longer available. This brand's published articles are in its Eclipse client. Find the content or articles tools with eclipse_tools, then read them with eclipse_read.",
   },
+  find_tools: {
+    label: "Loading tools",
+    error: "find_tools is no longer needed. Every tool is already available, so call the one you need directly.",
+  },
 };
 
 export function toolLabel(name: string) {
   return findTool(name)?.label ?? (Object.hasOwn(RETIRED_TOOLS, name) ? RETIRED_TOOLS[name].label : name);
 }
 
-export type ToolOptions = { multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean; domains?: readonly ToolDomain[]; used?: readonly ToolDomain[] };
-
-export function toolDomain(name: string) {
-  const tool = findTool(name);
-  return tool ? (DOMAIN_OF.get(tool.name) ?? null) : null;
-}
-
-export function loadedDomains(calls: { name: string; arguments: string }[]) {
-  const loaded: ToolDomain[] = [];
-  const add = (domain: ToolDomain | null | undefined) => {
-    if (domain && !loaded.includes(domain)) loaded.push(domain);
-  };
-  for (const call of calls) {
-    if (call.name === "find_tools") {
-      let args: unknown = null;
-      try {
-        args = JSON.parse(call.arguments || "{}");
-      } catch {}
-      for (const domain of strings((args as Args | null)?.domains)) add(oneOf(domain, TOOL_DOMAIN_NAMES));
-    } else add(toolDomain(call.name));
-  }
-  return loaded;
-}
+export type ToolOptions = { multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean };
 
 export function assistantTools(options: ToolOptions = {}) {
-  const offered = ASSISTANT_TOOLS.filter((tool) => !hiddenTool(tool.name, options))
+  return ASSISTANT_TOOLS.filter((tool) => !hiddenTool(tool.name, options))
     .map((tool) => (options.multiWorkspace === true ? tool : withoutWorkspaceParam(tool)))
-    .map((tool) => (tool.name === "find_tools" ? { ...tool, ...findToolsSchema(options) } : tool.name === "guide" ? { ...tool, ...guideSchema(options) } : tool));
-  if (!options.domains) return offered;
-  const order = [...CORE_TOOLS, ...fittingDomains(options.domains, options, options.used ?? []).flatMap((domain) => domainTools(domain, options))];
-  const byName = new Map(offered.map((tool) => [tool.name, tool]));
-  return [...new Set(order)].flatMap((name) => byName.get(name) ?? []);
-}
-
-export function toolDefinitions(options: ToolOptions = {}) {
-  return assistantTools({ ...options, domains: options.domains ?? TOOL_DOMAIN_NAMES }).map((tool) => ({
-    type: "function" as const,
-    function: { name: tool.name, description: toolDescription(tool), parameters: tool.parameters },
-  }));
+    .map((tool) => (tool.name === "guide" ? { ...tool, ...guideSchema(options) } : tool));
 }
 
 export const EXTERNAL_NOTICE =
@@ -7328,8 +7161,6 @@ export async function runTool(
     eclipse?: boolean;
     linear?: boolean;
     mcp?: boolean;
-    loaded?: readonly ToolDomain[];
-    seesImages?: boolean;
   } = {},
 ) {
   if (options.unattended && name !== "save_doc") return { error: "Only doc edits can run without approval. Propose this for approval instead." };
@@ -7380,8 +7211,6 @@ export async function runTool(
           linear: options.linear,
           mcp: options.mcp,
           fence: options.fence,
-          loaded: options.loaded,
-          seesImages: options.seesImages === true,
         };
         return scope ? runAcross(tool, actor, scope, cleaned, context) : tool.run(actor, cleaned, context);
       }),

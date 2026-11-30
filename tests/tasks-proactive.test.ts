@@ -123,7 +123,7 @@ describe("tasks, proactive", () => {
     assert.equal(suggestsTasks(samBody), false);
 
     const brief = (await getAdminPool().query<{ id: string }>("select id from crm.daily_briefs where user_id = $1", [owner.userId])).rows[0];
-    const opened = await openBrief(owner, brief.id, { model: "claude-sonnet-5-5", reasoning: "low" });
+    const opened = await openBrief(owner, brief.id, { model: "claude/claude-sonnet-5-5", reasoning: "low" });
     assert.equal(opened.messages.length, 1);
     assert.equal(opened.messages[0].suggestsTasks, true);
     assert.equal(offersCreateThose({ messages: opened.messages, busy: false, working: false }), true);
@@ -287,7 +287,7 @@ describe("tasks, proactive", () => {
 
     const admin = getAdminPool();
     const brief = (await admin.query<{ id: string }>("select id from crm.daily_briefs where user_id = $1 and workspace_id = $2", [owner.userId, owner.workspaceId])).rows[0];
-    const opened = await openBrief(owner, brief.id, { model: "claude-sonnet-5-5", reasoning: "low" });
+    const opened = await openBrief(owner, brief.id, { model: "claude/claude-sonnet-5-5", reasoning: "low" });
     assert.equal(opened.messages[0].suggestsTasks, true);
     await admin.query("update crm.daily_briefs set day = day - 1 where id = $1", [brief.id]);
     const later = await getConversation(owner, opened.conversation.id);

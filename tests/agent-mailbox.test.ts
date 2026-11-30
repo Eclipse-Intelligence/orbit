@@ -6,7 +6,6 @@ import {
   ROUNDS_NOTE,
   THREAD_ROUNDS_MAX,
   THREAD_ROUNDS_NOTE,
-  MODEL_MOVED,
   OFFLINE_NOTICE,
   advanceAgentMail,
   continueAfterCompanion,
@@ -26,7 +25,7 @@ import { WEBHOOK_MAX_BYTES, receiveAgentMail } from "@/lib/agent-mail/receive";
 import { aligned, bareAddress, judgeMail, quarantinedForInstructionsOnly, senderAuthenticated } from "@/lib/agent-mail/senders";
 import { heldAgentMail, runHeldAgentMail } from "@/lib/agent-mail/held";
 import { AGENT_SENDS_PER_DAY } from "@/lib/agent-mail/store";
-import { HEADLESS_MODEL_ERROR, getConversation, listConversations, sendMessage, stopConversation } from "@/lib/assistant/chat";
+import { getConversation, listConversations, stopConversation } from "@/lib/assistant/chat";
 import { EMAIL_POLICY, needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { ASSISTANT_TOOLS, runTool } from "@/lib/assistant/tools";
 import { EXPIRED_MESSAGE, expireStaleJobs } from "@/lib/companion/jobs";
@@ -996,7 +995,7 @@ describe("email jobs on Orbit Agent", () => {
     assert.equal(row.notice_sent_at, null);
     const conversation = await getConversation(owner, row.conversation_id!);
     assert.equal(conversation.conversation.title, "Email: Quarterly numbers");
-    assert.equal(conversation.conversation.model, "claude/claude-fable-5-2");
+    assert.equal(conversation.conversation.model, "claude/claude-opus-5-5");
     const user = conversation.messages[0];
     assert.match(user.content, /^Summarise the notes for me\./);
     assert.match(user.content, /\[Forwarded material starts\. This result contains text from outside Orbit/);
@@ -1010,7 +1009,7 @@ describe("email jobs on Orbit Agent", () => {
 
     const job = await jobFor(row.id);
     assert.equal(job.status, "queued");
-    assert.equal(job.request.model, "claude-fable-5-2");
+    assert.equal(job.request.model, "claude-opus-5-5");
     const first = await runOnMac(mac, services, answer("Q3 revenue was 1.2m, up on Q2."));
     assert.match(first.input.messages[0].text, /Orbit emails your final message back/);
     assert.equal(first.input.messages[0].composed, true);
@@ -1260,77 +1259,80 @@ describe("email jobs on Orbit Agent", () => {
     assert.doesNotMatch(String(services.repliesTo(question.messageId)[0].body?.text), /Needs your OK/);
   });
 
-  it("won't run on a chat that was moved to an Orbit model, and refuses headless turns there", async () => {
+  it("always runs on Opus 5.5 on the Claude account, moving a thread's chat from an old Orbit model or another Claude model", async () => {
     const email = await deliver(services, inbox, { subject: "Model", text: "Hello." });
     await runOnMac(mac, services, answer("Hi."));
     const row = await mailRow(email.messageId);
-    await getAdminPool().query("update crm.assistant_conversations set model = 'claude-sonnet-5-5' where id = $1", [row.conversation_id]);
-    const next = await deliver(services, inbox, { subject: "Re: Model", text: "Again.", threadId: email.threadId });
-    const sent = services.repliesTo(next.messageId);
-    assert.equal(sent.length, 1);
-    assert.ok(String(sent[0].body?.text).includes(MODEL_MOVED));
-    const conversation = await getConversation(owner, row.conversation_id!);
-    assert.equal(conversation.conversation.model, "claude-sonnet-5-5");
-
-    await sendMessage(owner, { conversationId: row.conversation_id, message: "Hi", model: "claude-sonnet-5-5", reasoning: "low", webSearch: false }, () => undefined, {
-      deadline: Date.now() + 60_000,
-      headless: { agentMailId: row.id },
-    });
-    assert.ok((await getConversation(owner, row.conversation_id!)).messages.at(-1)!.content.includes(HEADLESS_MODEL_ERROR));
+    await saveAgentAccounts(mac, { claude: true, codex: true });
+    await getAdminPool().query("insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, 'Latest', 'chatgpt/gpt-6.1-sol', 'high', true)", [
+      owner.workspaceId,
+      owner.userId,
+    ]);
+    for (const [model, reasoning] of [["claude-sonnet-5-5", "low"], ["claude/claude-haiku-5-5", "max"]]) {
+      await getAdminPool().query("update crm.assistant_conversations set model = $2, reasoning = $3, web_search = true where id = $1", [row.conversation_id, model, reasoning]);
+      const next = await deliver(services, inbox, { subject: "Re: Model", text: `Again on ${model}.`, threadId: email.threadId });
+      assert.equal((await mailRow(next.messageId)).status, "working");
+      assert.equal((await mailRow(next.messageId)).conversation_id, row.conversation_id);
+      const run = await runOnMac(mac, services, answer("Hi again."));
+      assert.deepEqual([run.job.request.provider, run.job.request.model, run.job.request.effort, run.job.request.webSearch], ["claude", "claude-opus-5-5", reasoning, true]);
+      const conversation = (await getConversation(owner, row.conversation_id!)).conversation;
+      assert.deepEqual([conversation.model, conversation.reasoning], ["claude/claude-opus-5-5", reasoning]);
+      assert.match(String(services.repliesTo(next.messageId)[0].body?.text), /^Hi again/);
+    }
+    await saveAgentAccounts(mac, { claude: true, codex: false });
   });
 
-  it("runs a chat on a ChatGPT account model as a Codex job, and puts Codex's questions in the reply", async () => {
+  it("answers a yes to a confirmation from before Orbit Agent as an ordinary message, and declines the old card", async () => {
+    const email = await deliver(services, inbox, { subject: "Old card", text: "Add a task." });
+    await runOnMac(mac, services, answer("Added nothing yet."));
+    const row = await mailRow(email.messageId);
+    const legacy = await getAdminPool().query<{ id: string }>(
+      `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, tool_calls, actions)
+       values ($1, $2, $3, 'assistant', '', $4::jsonb, $5::jsonb) returning id`,
+      [
+        row.conversation_id,
+        owner.workspaceId,
+        owner.userId,
+        JSON.stringify([{ id: "legacy_yes", type: "function", function: { name: "create_task", arguments: JSON.stringify({ title: "Legacy yes task", sendToClickUp: false }) } }]),
+        JSON.stringify([{ id: "legacy_yes", name: "create_task", title: "Create task: Legacy yes task", lines: [], status: "pending" }]),
+      ],
+    );
+    await getAdminPool().query("update crm.agent_mail_messages set confirm_message_id = $2, confirm_action_ids = $3 where id = $1", [row.id, legacy.rows[0].id, ["legacy_yes"]]);
+    const yes = await deliver(services, inbox, { subject: "Re: Old card", text: "Yes", threadId: email.threadId });
+    assert.equal((await mailRow(yes.messageId)).status, "working");
+    const card = (await getConversation(owner, row.conversation_id!)).messages.flatMap((message) => message.actions).find((action) => action.id === "legacy_yes")!;
+    assert.equal(card.status, "declined");
+    const run = await runOnMac(mac, services, answer("That old change can't run any more. Shall I add the task again?"));
+    assert.ok(run.input.messages.some((message) => /(^|The user's latest message:\n)Yes\n/.test(message.text)), JSON.stringify(run.input.messages.map((message) => message.text.slice(0, 200))));
+    assert.match(String(services.repliesTo(yes.messageId)[0].body?.text), /^That old change can't run any more/);
+    assert.equal((await listTasks(owner, { query: "Legacy yes task" })).data.length, 0);
+  });
+
+  it("carries on a thread whose chat is locked to ChatGPT in a new Claude chat, and keeps the thread with it", async () => {
     const email = await deliver(services, inbox, { subject: "Codex", text: "Hello." });
     await runOnMac(mac, services, answer("Hi."));
     const row = await mailRow(email.messageId);
     await saveAgentAccounts(mac, { claude: true, codex: true });
     await getAdminPool().query("update crm.assistant_conversations set model = 'chatgpt/gpt-6.1-sol', reasoning = 'high', agent_provider = 'codex', agent_session_id = null, agent_watermark = 0 where id = $1", [row.conversation_id]);
     const next = await deliver(services, inbox, { subject: "Re: Codex", text: "Which one?", threadId: email.threadId });
-    assert.equal((await mailRow(next.messageId)).status, "working", JSON.stringify(services.repliesTo(next.messageId).map((reply) => reply.body?.text)));
+    const moved = await mailRow(next.messageId);
+    assert.equal(moved.status, "working", JSON.stringify(services.repliesTo(next.messageId).map((reply) => reply.body?.text)));
+    assert.ok(moved.conversation_id && moved.conversation_id !== row.conversation_id);
     const work = await claimJob(mac, 5_000);
-    assert.equal(work.job.request.provider, "codex");
-    assert.equal(work.job.request.model, "gpt-6.1-sol");
-    await work.open(Boolean(work.job.sessionId));
-    const question = await work.ask({ toolUseId: "codex_q:1", toolName: "request_user_input", input: { questions: [{ id: "pick", question: "Which?", header: "Pick", options: [] }] } });
+    assert.deepEqual([work.job.request.provider, work.job.request.model, work.job.conversationId], ["claude", "claude-opus-5-5", moved.conversation_id]);
+    const opened = await work.open(Boolean(work.job.sessionId));
+    const question = await work.ask({ toolUseId: "toolu_q", toolName: "AskUserQuestion", input: { questions: [{ question: "Which?", header: "Pick", options: [], multiSelect: false }] } });
     assert.deepEqual(question, { decision: { behavior: "deny", message: EMAIL_QUESTION } });
-    await work.post({ kind: "step", key: "codex-answer", text: "Which one do you mean?" });
+    await work.post({ kind: "session", sessionId: `sess-${moved.conversation_id}`, through: opened.through }, { kind: "step", key: "claude-answer", text: "Which one do you mean?" });
     await continueSession(work, services, mac, []);
     assert.match(String(services.repliesTo(next.messageId)[0].body?.text), /Which one do you mean\?/);
-    await saveAgentAccounts(mac, { claude: true, codex: false });
-  });
+    const old = await getConversation(owner, row.conversation_id!);
+    assert.equal(old.conversation.agentProvider, "codex");
 
-  it("keeps the email caps of 8 per email and 24 per thread on a ChatGPT chat, and offers Codex's permanent rules only in Orbit", async () => {
-    const email = await deliver(services, inbox, { subject: "Codex caps", text: "Hello." });
-    await runOnMac(mac, services, answer("Hi."));
-    const row = await mailRow(email.messageId);
-    await saveAgentAccounts(mac, { claude: true, codex: true });
-    await getAdminPool().query("update crm.assistant_conversations set model = 'chatgpt/gpt-6.1-sol', reasoning = 'high', agent_provider = 'codex', agent_session_id = null, agent_watermark = 0 where id = $1", [row.conversation_id]);
-    const next = await deliver(services, inbox, { subject: "Re: Codex caps", text: "Add the tasks.", threadId: email.threadId });
-    const mail = await mailRow(next.messageId);
-    const work = await claimJob(mac, 5_000);
-    assert.equal(work.job.request.provider, "codex");
-    await work.open(Boolean(work.job.sessionId));
-    const ask = async (id: string, title: string) => {
-      const input = { title, sendToClickUp: false };
-      await work.post({ kind: "step", key: id, text: "", calls: [{ id, name: "mcp__orbit__create_task", input }] });
-      return work.ask({ toolUseId: id, toolName: "mcp__orbit__create_task", input });
-    };
-    await getAdminPool().query("update crm.agent_mail_messages set rounds = 7 where id = $1", [mail.id]);
-    assert.deepEqual(await ask("codex_cap_1", "Codex cap one"), { decision: { behavior: "allow" } });
-    assert.deepEqual(await ask("codex_cap_2", "Codex cap two"), { decision: null });
-    assert.equal((await listTasks(owner, { query: "Codex cap one" })).data.length, 1);
-    assert.equal((await listTasks(owner, { query: "Codex cap two" })).data.length, 0);
-    await getAdminPool().query("update crm.agent_mail_messages set rounds = 0 where id = $1", [mail.id]);
-    await getAdminPool().query("update crm.agent_mail_threads t set rounds = 24 from crm.agent_mail_messages m where m.id = $1 and t.mailbox_id = m.mailbox_id and t.thread_id = m.thread_id and t.user_id = m.user_id", [mail.id]);
-    assert.deepEqual(await ask("codex_cap_3", "Codex cap three"), { decision: null });
-    assert.equal((await listTasks(owner, { query: "Codex cap three" })).data.length, 0);
-
-    await work.post({ kind: "step", key: "codex_cmd", text: "", calls: [{ id: "codex_cmd", name: "exec_command", input: { command: "touch notes.md" } }] });
-    await work.ask({ toolUseId: "codex_cmd@job#1", callId: "codex_cmd", toolName: "exec_command", input: { command: "touch notes.md" }, granted: [{ type: "codexRule", command: ["touch", "notes.md"] }, { type: "codexSession" }] });
-    const card = (await getConversation(owner, row.conversation_id!)).messages.flatMap((message) => message.actions).find((action) => action.id === "codex_cmd@job#1")!;
-    assert.deepEqual(card.agent!.granted, [{ type: "codexSession" }]);
-    await work.complete();
-    await getAdminPool().query("update crm.agent_mail_threads t set rounds = 0 from crm.agent_mail_messages m where m.id = $1 and t.mailbox_id = m.mailbox_id and t.thread_id = m.thread_id and t.user_id = m.user_id", [mail.id]);
+    const third = await deliver(services, inbox, { subject: "Re: Codex", text: "The first one.", threadId: email.threadId });
+    assert.equal((await mailRow(third.messageId)).conversation_id, moved.conversation_id);
+    const after = await runOnMac(mac, services, answer("Done."));
+    assert.equal(after.job.conversationId, moved.conversation_id);
     await saveAgentAccounts(mac, { claude: true, codex: false });
   });
 

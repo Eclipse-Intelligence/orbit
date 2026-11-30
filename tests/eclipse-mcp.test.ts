@@ -2,16 +2,17 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { z } from "zod";
 import { shapeFor } from "@/companion/src/schema";
-import { sendMessage } from "@/lib/assistant/chat";
+import { companionTools, sendMessage } from "@/lib/assistant/chat";
 import { ECLIPSE_UNAVAILABLE, eclipseScopeFor } from "@/lib/assistant/eclipse-scope";
 import { systemPrompt, UNBRANDED } from "@/lib/assistant/prompt";
-import { describeAction, runTool, toolDefinitions } from "@/lib/assistant/tools";
+import { describeAction, runTool } from "@/lib/assistant/tools";
 import { scopesForRole } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
 import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { callEclipseTool, clearEclipseToolCache, eclipseGuide, findEclipseTools, OUT_OF_SCOPE, readClients, sameName } from "@/lib/eclipse-mcp";
-import { createUser, messageText, resetDatabase } from "./helpers";
+import { createUser, resetDatabase } from "./helpers";
+import { claimJob, pairMac } from "./agent-helpers";
 import { eclipseGuideText } from "@/lib/assistant/guides";
 
 let actor: UserActor;
@@ -164,7 +165,7 @@ describe("Eclipse MCP", () => {
     } finally {
       globalThis.fetch = original;
     }
-    const definition = toolDefinitions().find((tool) => tool.function.name === "eclipse_read")!.function.parameters;
+    const definition = companionTools().find((tool) => tool.name === "eclipse_read")!.parameters;
     const parsed = z.object(shapeFor(definition)).parse({ tool: "get_canvas", argumentsJson: '{"canvasId": 12}' });
     assert.equal(parsed.argumentsJson, '{"canvasId": 12}');
     const loose = z.object(shapeFor({ type: "object", properties: { arguments: { type: "object" } } })).parse({ arguments: { canvasId: 12 } });
@@ -227,7 +228,7 @@ describe("Eclipse MCP", () => {
 
   it("gives every workspace the same Eclipse tools and names its own client in the prompt and the guide", async () => {
     for (const multiWorkspace of [false, true]) {
-      const names = toolDefinitions({ multiWorkspace }).map((tool) => tool.function.name);
+      const names = companionTools({ multiWorkspace }).map((tool) => tool.name);
       for (const name of ["eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action", "eclipse_docs"]) assert.ok(names.includes(name), name);
       assert.ok(!names.includes("eclipse_articles"));
     }
@@ -250,7 +251,7 @@ describe("Eclipse MCP", () => {
   });
 
   it("gives the assistant the guide, discovery, reads and approved actions", () => {
-    const tools = Object.fromEntries(toolDefinitions().map((tool) => [tool.function.name, tool]));
+    const tools = Object.fromEntries(companionTools().map((tool) => [tool.name, tool]));
     for (const name of ["eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action"]) assert.ok(tools[name], name);
     const card = describeAction("eclipse_action", { tool: "start_deep_research", summary: "Starts deep research on AI search leaders, costing about £0.28.", argumentsJson: '{"question": "Who leads?", "confirm": true}' });
     assert.equal(card.title, "Eclipse: start_deep_research");
@@ -324,7 +325,7 @@ describe("Eclipse MCP", () => {
       for (const name of ["eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action"]) {
         assert.deepEqual(await runTool(initech, name, { query: "clients", tool: "list_clients", argumentsJson: "{}", summary: "x" }), { error: ECLIPSE_UNAVAILABLE }, name);
       }
-      const hidden = toolDefinitions({ eclipse: false }).map((tool) => tool.function.name);
+      const hidden = companionTools({ eclipse: false }).map((tool) => tool.name);
       for (const name of ["eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action"]) assert.ok(!hidden.includes(name), name);
       assert.ok(hidden.includes("eclipse_docs"));
       delete process.env.ECLIPSE_MCP_TOKEN;
@@ -441,39 +442,24 @@ describe("Eclipse MCP", () => {
   });
 
   it("offers the Eclipse tools and prompt section to the model only where the workspace has a client", async () => {
-    process.env.LLM_API_KEY = "llm-test";
     const eclipse = server().fetchImpl;
-    type SentTool = { function?: { name: string; description: string; parameters: { properties?: Record<string, { items?: { enum?: string[] } }> } } };
-    const seen: { tools: string[]; areas: string[]; guides: string[]; system: string }[] = [];
-    const fetchImpl: typeof fetch = async (input, init) => {
-      if (String(input).includes("geteclipse")) return eclipse(input, init);
-      const body = JSON.parse(String(init?.body));
-      const tools = (body.tools ?? []) as SentTool[];
-      const schema = (name: string, key: string) => tools.find((tool) => tool.function?.name === name)?.function?.parameters.properties?.[key]?.items?.enum ?? [];
-      const guides = tools.find((tool) => tool.function?.name === "guide")?.function?.parameters.properties?.topic as { enum?: string[] } | undefined;
-      seen.push({ tools: tools.map((tool) => tool.function?.name ?? ""), areas: schema("find_tools", "domains"), guides: guides?.enum ?? [], system: messageText(body.messages[0].content) });
-      return Response.json({ model: "claude-sonnet-5-5", choices: [{ message: { role: "assistant", content: "Hi." } }], usage: {} });
-    };
-    try {
-      for (const who of [ridgeon, initech]) {
-        await sendMessage(who, { message: "Hi", model: "claude-sonnet-5-5", reasoning: "low", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000, fetchImpl });
-      }
-      assert.ok(seen[0].tools.includes("find_tools") && seen[0].areas.includes("eclipse") && seen[0].guides.includes("eclipse"));
-      assert.match(seen[0].system, /Eclipse: In Mark Ridgeon, use the Eclipse client named 'Mark Ridgeon'/);
-      assert.match(seen[0].system, /- eclipse: the Eclipse app and its docs/);
-      const loaded = (await runTool(ridgeon, "find_tools", { domains: ["eclipse"] }, { eclipse: true })) as { loaded: { tools: { name: string }[] }[] };
-      assert.ok(loaded.loaded[0].tools.some((tool) => tool.name === "eclipse_read"));
-      assert.ok(!seen[1].tools.includes("eclipse_read") && !seen[1].tools.includes("eclipse_guide"));
-      assert.ok(seen[1].areas.includes("eclipse") && !seen[1].guides.includes("eclipse") && !seen[1].guides.includes("linear") && !seen[1].areas.includes("linear"));
-      assert.match(seen[1].system, /- eclipse: the Eclipse product docs/);
-      assert.doesNotMatch(seen[1].system, /Eclipse: (In|Ask)|- eclipse: once|- linear:|Linear: only/);
-      const docsOnly = (await runTool(initech, "find_tools", { domains: ["eclipse", "linear"] }, { eclipse: false, linear: false })) as { loaded: { domain: string; tools: { name: string }[] }[] };
-      assert.deepEqual(
-        docsOnly.loaded.map((area) => [area.domain, area.tools.map((tool) => tool.name)]),
-        [["eclipse", ["eclipse_docs"]]],
-      );
-    } finally {
-      delete process.env.LLM_API_KEY;
+    const seen: { tools: string[]; guides: string[]; system: string }[] = [];
+    for (const who of [ridgeon, initech]) {
+      const mac = (await pairMac(who)).auth;
+      await sendMessage(who, { message: "Hi", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000, detach: true, fetchImpl: eclipse });
+      const work = await claimJob(mac);
+      await work.complete();
+      const tools = work.job.request.tools;
+      const guide = tools.find((tool) => tool.name === "guide")?.parameters as { properties?: { topic?: { enum?: string[] } } } | undefined;
+      seen.push({ tools: tools.map((tool) => tool.name), guides: guide?.properties?.topic?.enum ?? [], system: work.job.request.system });
     }
+    assert.ok(seen[0].tools.includes("eclipse_read") && seen[0].tools.includes("eclipse_guide") && seen[0].guides.includes("eclipse"));
+    assert.match(seen[0].system, /Eclipse: In Mark Ridgeon, use the Eclipse client named 'Mark Ridgeon'/);
+    assert.match(seen[0].system, /- eclipse: the Eclipse app and its docs/);
+    assert.ok(!seen[1].tools.includes("eclipse_read") && !seen[1].tools.includes("eclipse_guide") && seen[1].tools.includes("eclipse_docs"));
+    assert.ok(!seen[1].tools.some((name) => name.startsWith("linear_")));
+    assert.ok(!seen[1].guides.includes("eclipse") && !seen[1].guides.includes("linear"));
+    assert.match(seen[1].system, /- eclipse: the Eclipse product docs/);
+    assert.doesNotMatch(seen[1].system, /Eclipse: (In|Ask)|- eclipse: once|- linear:|Linear: only/);
   });
 });

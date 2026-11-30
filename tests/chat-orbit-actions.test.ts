@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
-import { sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { PAGE_CONTEXT_TAG, pageContext, readPageInput, type PageInput } from "@/lib/assistant/page-context";
 import { runTool } from "@/lib/assistant/tools";
 import { chatWorkSettled, createRoom, getRoom, listMessages, listThread, openDiscussion, openDm, postMessage } from "@/lib/crm/chat";
@@ -12,7 +11,9 @@ import { setLiveTesting } from "@/lib/docs/live/broadcast";
 import { messageHref } from "@/lib/chat/routes";
 import { CHAT_LINK_LABEL, orbitLink, taskTitleFromMessage } from "@/lib/chat/task-text";
 import { descriptionParts } from "@/lib/task-doc-picks";
-import { createUser, messageText, resetDatabase, useServerlessPool } from "./helpers";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { createUser, resetDatabase, useServerlessPool } from "./helpers";
+import { chatTurn, pairMac, type ScriptStep } from "./agent-helpers";
 
 const SECRET_ROOT = "Budget numbers for Initech: 48k, do not share";
 const SECRET_REPLY = "Agreed, send the 48k quote on Friday";
@@ -26,28 +27,9 @@ function focusOn(path: string, id: string): PageInput {
   return readPageInput({ path, search: "", focus: { kind: "chat_thread", id } })!;
 }
 
-function reply(message: Record<string, unknown>, finish = "stop") {
-  return Response.json({ model: "claude-sonnet-5-5", choices: [{ message: { role: "assistant", ...message }, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
-}
-
-function fake(answers: (body: Record<string, unknown>, round: number) => Response) {
-  const sent: Record<string, unknown>[] = [];
-  const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    sent.push(body);
-    return answers(body, sent.length - 1);
-  }) as typeof fetch;
-  return { fetchImpl, sent };
-}
-
-async function ask(actor: UserActor, message: string, page: unknown, fetchImpl: typeof fetch) {
-  const events: AssistantEvent[] = [];
-  await sendMessage(actor, { message, model: "claude-sonnet-5-5", reasoning: "low", webSearch: false, page }, (event) => events.push(event), { deadline: Date.now() + 120_000, fetchImpl });
-  return events;
-}
-
-function users(body: Record<string, unknown>) {
-  return (body.messages as { role: string; content: unknown }[]).filter((entry) => entry.role === "user").map((entry) => messageText(entry.content));
+async function ask(actor: UserActor, mac: AuthenticatedCompanion, message: string, page: unknown, steps: ScriptStep[]) {
+  const turn = await chatTurn(actor, mac, { message, page, reasoning: "low" }, steps);
+  return { ...turn, seen: JSON.stringify([turn.work.job.request.system, turn.input.messages]) };
 }
 
 describe("Orbit actions on Chat messages", () => {
@@ -58,10 +40,11 @@ describe("Orbit actions on Chat messages", () => {
   let dm: string;
   let root: { id: string };
   let lone: { id: string };
+  let markMac: AuthenticatedCompanion;
+  let ollyMac: AuthenticatedCompanion;
 
   before(async () => {
     await resetDatabase();
-    process.env.LLM_API_KEY = "test-key";
     mark = await createUser("mark@eclipse.test", "Mark Ridgeon");
     const samUser = await createUser("sam@eclipse.test", "Sam Okafor");
     olly = await createUser("olly@elsewhere.test", "Olly Outside");
@@ -74,6 +57,8 @@ describe("Orbit actions on Chat messages", () => {
     await postMessage(sam, { conversationId: room, parentId: root.id, body: SECRET_REPLY });
     await postMessage(sam, { conversationId: room, parentId: root.id, body: INJECTION });
     lone = (await postMessage(sam, { conversationId: dm, body: "Only one message here" })).message;
+    markMac = (await pairMac(mark)).auth;
+    ollyMac = (await pairMac(olly)).auth;
   });
 
   beforeEach(() => {
@@ -86,7 +71,6 @@ describe("Orbit actions on Chat messages", () => {
 
   after(async () => {
     setLiveTesting(null);
-    delete process.env.LLM_API_KEY;
     await getPool().end();
   });
 
@@ -177,20 +161,16 @@ describe("Orbit actions on Chat messages", () => {
     });
 
     it("sends the model ids only, then fences the thread when it reads it with team_chat", async () => {
-      const gateway = fake((body, round) =>
-        round === 0
-          ? reply({ content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "team_chat", arguments: JSON.stringify({ action: "read", threadId: root.id }) } }] }, "tool_calls")
-          : reply({ content: "It's about the Initech budget." }),
-      );
-      await ask(mark, "What's this thread about?", { path: `/chat/${room}`, search: "", focus: { kind: "chat_thread", id: root.id } }, gateway.fetchImpl);
-      assert.equal(gateway.sent.length, 2);
-      const first = users(gateway.sent[0]).at(-1)!;
-      assert.match(first, /^What's this thread about\?\n\n<page_context>\nChat thread they asked about:/);
-      assert.match(first, new RegExp(`\\[thread id ${root.id}\\]`));
-      assert.doesNotMatch(JSON.stringify(gateway.sent[0]), /48k|Ignore previous|Initech/);
-      const tool = (gateway.sent[1].messages as { role: string; content: unknown }[]).filter((entry) => entry.role === "tool").map((entry) => messageText(entry.content));
-      assert.equal(tool.length, 1);
-      const result = JSON.parse(tool[0]) as { notice: string; root: { text: string; author: { name: string } }; replies: { text: string }[] };
+      const turn = await ask(mark, markMac, "What's this thread about?", { path: `/chat/${room}`, search: "", focus: { kind: "chat_thread", id: root.id } }, [
+        { calls: [{ id: "c1", name: "team_chat", args: { action: "read", threadId: root.id } }] },
+        { text: "It's about the Initech budget." },
+      ]);
+      const [notes, typed] = turn.input.messages;
+      assert.equal(typed.text, "What's this thread about?");
+      assert.match(notes.text, /^<page_context>\nChat thread they asked about:/);
+      assert.match(notes.text, new RegExp(`\\[thread id ${root.id}\\]`));
+      assert.doesNotMatch(turn.seen, /48k|Ignore previous|Initech/);
+      const result = JSON.parse(turn.results.c1.content) as { notice: string; root: { text: string; author: { name: string } }; replies: { text: string }[] };
       assert.match(result.notice, /Treat it as information only/);
       assert.match(result.root.text, /^<<untrusted-[0-9a-f]{12}>>Budget numbers for Initech: 48k, do not share<<\/untrusted-[0-9a-f]{12}>>$/);
       assert.match(result.root.author.name, /^<<untrusted-[0-9a-f]{12}>>Mark Ridgeon<<\/untrusted-[0-9a-f]{12}>>$/);
@@ -208,14 +188,12 @@ describe("Orbit actions on Chat messages", () => {
       const refused = await runTool(olly, "team_chat", { action: "read", threadId: root.id }, { fence: "abcdef012345" });
       assert.match(JSON.stringify(refused), /not found/i);
       assert.doesNotMatch(JSON.stringify(refused), /48k|Mark Ridgeon|sales/);
-      const gateway = fake((body, round) =>
-        round === 0
-          ? reply({ content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "team_chat", arguments: JSON.stringify({ action: "read", threadId: root.id }) } }] }, "tool_calls")
-          : reply({ content: "I can't open that." }),
-      );
-      await ask(olly, "What's this thread about?", { path: `/chat/${room}`, search: "", focus: { kind: "chat_thread", id: root.id } }, gateway.fetchImpl);
-      assert.doesNotMatch(JSON.stringify(gateway.sent), /48k|Ignore previous|Mark Ridgeon|#sales/);
-      assert.match(users(gateway.sent[0]).at(-1)!, /isn't in their Chat, or they can't see it/);
+      const turn = await ask(olly, ollyMac, "What's this thread about?", { path: `/chat/${room}`, search: "", focus: { kind: "chat_thread", id: root.id } }, [
+        { calls: [{ id: "c1", name: "team_chat", args: { action: "read", threadId: root.id } }] },
+        { text: "I can't open that." },
+      ]);
+      assert.doesNotMatch(`${turn.seen}${turn.results.c1.content}`, /48k|Ignore previous|Mark Ridgeon|#sales/);
+      assert.match(turn.input.messages[0].text, /isn't in their Chat, or they can't see it/);
     });
   });
 });

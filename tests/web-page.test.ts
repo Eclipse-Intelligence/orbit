@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
+import { companionTools } from "@/lib/assistant/chat";
 import { systemPrompt, turnContext, UNBRANDED } from "@/lib/assistant/prompt";
 import { eclipseGuideText } from "@/lib/assistant/guides";
-import { toolDefinitions } from "@/lib/assistant/tools";
+
 import type { UserActor } from "@/lib/crm/types";
 import { allowedEclipseUrl, clearEclipseSourceCache, readEclipsePage } from "@/lib/eclipse-sources";
 import { renderWithBrowserbase } from "@/lib/browserbase";
@@ -165,7 +166,7 @@ describe("Eclipse docs", () => {
   });
 
   it("gives the assistant the tools and tells it how to use them", async () => {
-    const names = toolDefinitions().map((tool) => tool.function.name);
+    const names = companionTools().map((tool) => tool.name);
     for (const name of ["read_web_page", "eclipse_docs"]) assert.ok(names.includes(name), name);
     assert.ok(!names.includes("eclipse_articles"));
     const actor = { type: "user", userId: "u", workspaceId: "w", email: "mark@eclipse.test", fullName: "Mark", role: "owner", scopes: [] } as unknown as UserActor;

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, afterEach, before, describe, it } from "node:test";
-import { getConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { companionTools, getConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { COLD_EMAIL_PLAYBOOK, ECLIPSE_OUTREACH_BRIEF, playbookFor } from "@/lib/assistant/cold-email";
-import { ECLIPSE_CONTEXT, ECLIPSE_IDEAL_CUSTOMER, ECLIPSE_WEBSITE } from "@/lib/assistant/eclipse";
+import { ECLIPSE_CONTEXT, ECLIPSE_IDEAL_CUSTOMER, ECLIPSE_WEBSITE } from "./eclipse-brand";
 import { systemPrompt, UNBRANDED } from "@/lib/assistant/prompt";
-import { runTool, TOOL_DOMAINS, toolDefinitions, toolLabel } from "@/lib/assistant/tools";
+import { runTool, TOOL_DOMAINS, toolLabel } from "@/lib/assistant/tools";
 import { brandOrEmpty, draftBrandFromWebsite, getBrand, saveBrandPlaybook, saveBrandProfile } from "@/lib/crm/brand";
 import { CrmError } from "@/lib/crm/errors";
 import { scopesForRole } from "@/lib/crm/scopes";
@@ -14,7 +14,9 @@ import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { getEnrichmentSettings, icpHashOf } from "@/lib/enrichment/settings";
 import { clearEclipseToolCache } from "@/lib/eclipse-mcp";
-import { createUser, messageText, queryAsUser, reapplyMigrationsFrom, resetDatabase } from "./helpers";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { createUser, queryAsUser, reapplyMigrationsFrom, resetDatabase } from "./helpers";
+import { claimJob, pairMac } from "./agent-helpers";
 
 const MIGRATION = "supabase/migrations/20261229200000_brand_profiles.sql";
 const SWITCH_MIGRATION = "supabase/migrations/20270109100000_remove_eclipse_switch.sql";
@@ -52,31 +54,25 @@ async function joinAs(email: string, name: string, workspace: UserActor, role: "
 
 const ECLIPSE_CLIENTS = [{ id: 1, name: "Eclipse" }, { id: 2, name: "Mark Ridgeon" }];
 
-function gateway() {
-  const requests: Record<string, unknown>[] = [];
-  const fetchImpl = (async (url: string, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body));
-    if (String(url).includes("geteclipse")) {
-      return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ clients: ECLIPSE_CLIENTS }) }] } });
-    }
-    requests.push(body);
-    return Response.json({ model: "claude-sonnet-5-5", choices: [{ message: { role: "assistant", content: "Done." } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
-  }) as typeof fetch;
-  return { fetchImpl, requests };
-}
+const eclipseServer = (async (url: string, init?: RequestInit) => {
+  const body = JSON.parse(String(init?.body));
+  assert.match(String(url), /geteclipse/);
+  return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ clients: ECLIPSE_CLIENTS }) }] } });
+}) as typeof fetch;
+
+const macs = new Map<string, AuthenticatedCompanion>();
 
 async function turn(actor: UserActor) {
-  const fake = gateway();
+  if (!macs.has(actor.userId)) macs.set(actor.userId, (await pairMac(actor)).auth);
   const events: AssistantEvent[] = [];
-  await sendMessage(actor, { message: "Write to Acme", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, (event) => events.push(event), {
+  await sendMessage(actor, { message: "Write to Acme", model: "claude/claude-opus-5-5", reasoning: "medium", webSearch: false }, (event) => events.push(event), {
     deadline: Date.now() + 60_000,
-    fetchImpl: fake.fetchImpl,
+    detach: true,
+    fetchImpl: eclipseServer,
   });
-  const request = fake.requests[0];
-  return {
-    system: messageText((request.messages as { role: string; content: unknown }[])[0].content),
-    tools: (request.tools as { function: { name: string } }[]).map((tool) => tool.function.name),
-  };
+  const work = await claimJob(macs.get(actor.userId)!);
+  await work.complete();
+  return { system: work.job.request.system, tools: work.job.request.tools.map((tool) => tool.name) };
 }
 
 before(async () => {
@@ -237,8 +233,7 @@ describe("assistant in each workspace", () => {
       assert.match(guide, /Read eclipse_guide once before your first Eclipse call/);
       assert.match(seeded.system, /- eclipse: once before your first Eclipse call in a conversation/);
       assert.doesNotMatch(seeded.system, /eclipse_articles|geteclipse\.co\/articles/);
-      assert.ok(seeded.tools.includes("find_tools"));
-      for (const name of ["eclipse_docs", "eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action"]) assert.ok(TOOL_DOMAINS.eclipse.tools.includes(name) && !seeded.tools.includes(name), name);
+      for (const name of ["eclipse_docs", "eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action"]) assert.ok(TOOL_DOMAINS.eclipse.tools.includes(name) && seeded.tools.includes(name), name);
       assert.ok(!seeded.tools.includes("eclipse_articles"));
 
       await saveBrandProfile(ridgeon, { website: "", whatYouSell: "", whoItsFor: "", tone: "" }, WEB);
@@ -248,15 +243,13 @@ describe("assistant in each workspace", () => {
       assert.match(empty.system, /Never share one client's data with another company/);
       assert.doesNotMatch(empty.system, /client named 'Eclipse'|eclipse_articles|piece"/);
       assert.ok(!empty.system.includes(ECLIPSE_CONTEXT));
-      assert.ok(empty.tools.includes("find_tools"));
       assert.match(empty.system, /the CRM Mark Ridgeon uses for its own sales and relationships/);
       assert.match(empty.system, /Mark Ridgeon hasn't said what it sells yet \(Settings, Brand\)/);
       assert.match(empty.system, /Never claim a product, an offer or a client result on its behalf/);
       assert.match(empty.system, /Always read the cold_email guide first/);
       assert.ok(empty.tools.includes("guide"));
       assert.ok(!empty.tools.includes("cold_email_playbook"));
-      const loaded = (await runTool(ridgeon, "find_tools", { domains: ["eclipse"] }, { eclipse: true })) as { loaded: { tools: { name: string }[] }[] };
-      for (const name of ["eclipse_docs", "eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action"]) assert.ok(loaded.loaded[0].tools.some((tool) => tool.name === name), name);
+      for (const name of ["eclipse_docs", "eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action"]) assert.ok(empty.tools.includes(name), name);
     } finally {
       delete process.env.ECLIPSE_MCP_TOKEN;
       clearEclipseToolCache();
@@ -275,7 +268,7 @@ describe("assistant in each workspace", () => {
   });
 
   it("refuses the Eclipse tools where Eclipse isn't set up, and answers old eclipse_articles calls politely", async () => {
-    const names = toolDefinitions().map((tool) => tool.function.name);
+    const names = companionTools().map((tool) => tool.name);
     for (const name of ["eclipse_docs", "eclipse_guide", "eclipse_tools", "eclipse_read", "eclipse_action"]) assert.ok(names.includes(name), name);
     assert.ok(!names.includes("eclipse_articles"));
     assert.match(systemPrompt(ridgeon, { brand: UNBRANDED }), /Ask the user which Eclipse client to use, then find it with list_clients/);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { briefTitle, getConversation, listConversations, openBrief, sendMessage } from "@/lib/assistant/chat";
+import { BRIEF_PREFACE, briefTitle, getConversation, listConversations, openBrief } from "@/lib/assistant/chat";
 import { briefKey, opensBriefOnExpand, pendingBrief } from "@/lib/assistant/brief-dock";
 import { captureStatus, connectionAlert, listToFile, markCaptureSeen } from "@/lib/crm/capture";
 import { archiveActivity, createActivity, listActivities, listActivityAgents } from "@/lib/crm/activities";
@@ -15,7 +15,8 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { withActor } from "@/lib/crm/context";
 import { insertMemory } from "@/lib/learning/memories";
 import { runUnit, unreadBrief } from "@/lib/learning/nightly";
-import { createAgent, createUser, messageText, queryAsUser, resetDatabase } from "./helpers";
+import { createAgent, createUser, queryAsUser, resetDatabase } from "./helpers";
+import { chatTurn, pairMac } from "./agent-helpers";
 
 const DAY_MS = 86_400_000;
 
@@ -238,9 +239,9 @@ describe("Morning brief in the assistant", () => {
     assert.equal(await unreadBrief(other), null);
     await assert.rejects(openBrief(other, id), CrmError);
 
-    const opened = await openBrief(owner, id, { model: "claude-haiku-5-5", reasoning: "low" });
+    const opened = await openBrief(owner, id, { model: "claude/claude-haiku-5-5", reasoning: "low" });
     assert.equal(opened.conversation.title, "Brief, Tue 3 Nov");
-    assert.equal(opened.conversation.model, "claude-haiku-5-5");
+    assert.equal(opened.conversation.model, "claude/claude-haiku-5-5");
     assert.equal(opened.messages.length, 1);
     assert.equal(opened.messages[0].role, "assistant");
     assert.equal(opened.messages[0].content, body);
@@ -259,24 +260,13 @@ describe("Morning brief in the assistant", () => {
     assert.equal(stored.rows[0].conversation_id, opened.conversation.id);
 
     process.env.LLM_API_KEY = "llm-test";
-    const requests: { messages: { role: string; content: unknown }[] }[] = [];
-    const gateway: typeof fetch = async (_input, init) => {
-      requests.push(JSON.parse(String(init?.body)));
-      return Response.json({ model: "claude-haiku-5-5", choices: [{ message: { role: "assistant", content: "Drafted a note to Acme." } }], usage: {} });
-    };
-    await sendMessage(
-      owner,
-      { conversationId: opened.conversation.id, message: "Draft that note to Acme", model: "claude-haiku-5-5", reasoning: "low", webSearch: false },
-      () => undefined,
-      { deadline: Date.now() + 60_000, fetchImpl: gateway },
-    );
-    const sent = requests[0].messages.map((message) => ({ role: message.role, content: messageText(message.content) }));
-    assert.doesNotMatch(sent.map((message) => message.content).join("\n"), /brief is ready/, "the brief chat doesn't send the model to get_daily_brief again");
-    const briefAt = sent.findIndex((message) => message.role === "assistant" && message.content === body);
-    assert.ok(briefAt > 0, "the brief is replayed to the model");
-    assert.equal(sent[briefAt - 1].role, "user");
-    assert.match(sent[briefAt - 1].content, /morning brief/);
-    assert.ok(sent.at(-1)!.content.startsWith("Draft that note to Acme\n\n<orbit_context>\n"));
+    const mac = (await pairMac(owner)).auth;
+    const turn = await chatTurn(owner, mac, { conversationId: opened.conversation.id, message: "Draft that note to Acme", model: "claude/claude-haiku-5-5", reasoning: "low" }, [{ text: "Drafted a note to Acme." }]);
+    assert.equal(turn.input.messages.length, 1);
+    const sent = turn.input.messages[0].text;
+    assert.doesNotMatch(sent, /brief is ready/, "the brief chat doesn't send the model to get_daily_brief again");
+    assert.ok(sent.startsWith(`${BRIEF_PREFACE}\n\nEarlier in this conversation:\n<conversation>\n<assistant>\n${body}\n</assistant>`), "the brief goes to the model after the line saying Orbit wrote it");
+    assert.ok(sent.includes("The user's latest message:\nDraft that note to Acme\n\n<orbit_context>\n"));
 
     const after = await getConversation(owner, opened.conversation.id);
     assert.deepEqual(after.messages.map((message) => message.role), ["assistant", "user", "assistant"]);

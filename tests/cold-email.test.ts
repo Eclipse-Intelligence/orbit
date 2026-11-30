@@ -3,9 +3,10 @@ import { afterEach, describe, it } from "node:test";
 import { bodyCore, checkColdEmail, COLD_EMAIL_PLAYBOOK, ECLIPSE_OUTREACH_BRIEF, evidenceFrom, figuresIn, lintColdEmail, playbookFor, proofListFor, senderFirstName, withProofList, type Evidence } from "@/lib/assistant/cold-email";
 import type { ProofEntry } from "@/lib/crm/proof-rules";
 import { systemPrompt } from "@/lib/assistant/prompt";
-import { assistantTools, findTool, toolDefinitions } from "@/lib/assistant/tools";
+import { assistantTools, findTool } from "@/lib/assistant/tools";
+import { companionTools } from "@/lib/assistant/chat";
 import { coldEmailGuide, GUIDE_TOPICS } from "@/lib/assistant/guides";
-import { ECLIPSE_CONTEXT } from "@/lib/assistant/eclipse";
+import { ECLIPSE_CONTEXT } from "./eclipse-brand";
 import type { UserActor } from "@/lib/crm/types";
 
 const ARTICLE = "https://geteclipse.co/articles/why-your-ai-visibility-platform-needs-repeated-prompt-tests/";
@@ -529,7 +530,7 @@ describe("cold email value grading", () => {
 
 describe("assistant guidance", () => {
   it("gives the assistant the playbook and the check, and tells it to aim for value", async () => {
-    const names = toolDefinitions().map((tool) => tool.function.name);
+    const names = companionTools().map((tool) => tool.name);
     assert.ok(names.includes("guide") && names.includes("cold_email_check"));
     assert.equal(findTool("cold_email_playbook")?.name, "guide");
     const playbook = { playbook: COLD_EMAIL_PLAYBOOK, eclipseBrief: ECLIPSE_OUTREACH_BRIEF };
@@ -537,7 +538,7 @@ describe("assistant guidance", () => {
     assert.match(playbook.playbook, /Never write "we can do the same for you"/);
     assert.match(playbook.eclipseBrief, /Anything on the proof list in Knowledge can be used as it stands, naming the client only when the entry says they can be named/);
     assert.match(playbook.eclipseBrief, /Figures from Eclipse's published articles may be quoted exactly/);
-    const check = toolDefinitions().find((tool) => tool.function.name === "cold_email_check")!.function as unknown as {
+    const check = companionTools().find((tool) => tool.name === "cold_email_check")! as unknown as {
       parameters: { properties: { evidence: { items: { properties: Record<string, { enum?: string[] }> } } } };
     };
     const evidence = check.parameters.properties.evidence.items.properties;

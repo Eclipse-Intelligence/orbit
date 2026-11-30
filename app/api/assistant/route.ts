@@ -1,7 +1,7 @@
-import { decideActions, readDecisions, resumeConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
-import { AssistantError, gatewayConfigured } from "@/lib/assistant/gateway";
+import { resumeConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { AssistantError } from "@/lib/assistant/types";
 import { getUserActor } from "@/lib/auth/user";
-import { CrmError, notSetUp } from "@/lib/crm/errors";
+import { CrmError } from "@/lib/crm/errors";
 import { query } from "@/lib/db/pool";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +23,6 @@ export async function POST(request: Request) {
   const started = Date.now();
   const actor = await getUserActor();
   if (!actor) return Response.json({ error: "Sign in again." }, { status: 401 });
-  if (!gatewayConfigured()) return Response.json({ error: notSetUp("The assistant", "LLM_API_KEY", actor) }, { status: 503 });
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -44,10 +43,7 @@ export async function POST(request: Request) {
       const heartbeat = setInterval(() => emit({ type: "ping" }), HEARTBEAT_MS);
       const options = { deadline: started + BUDGET_MS };
       try {
-        const decisions = readDecisions(body);
-        if (decisions && typeof body.conversationId === "string") {
-          await decideActions(actor, { conversationId: body.conversationId, decisions }, emit, options);
-        } else if (body.resume === true && typeof body.conversationId === "string") {
+        if (body.resume === true && typeof body.conversationId === "string") {
           await resumeConversation(actor, body.conversationId, emit, options);
         } else {
           await sendMessage(

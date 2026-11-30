@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { getConversation, listConversations, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { getConversation, listConversations } from "@/lib/assistant/chat";
 import { createCompany } from "@/lib/crm/companies";
 import type { UserActor } from "@/lib/crm/types";
 import { getPool } from "@/lib/db/pool";
 import { encodeMentions, expandMentions, liveMentions, mentionsIn, plainMentions, splitMentions } from "@/lib/mentions";
-import { createUser, messageText, resetDatabase } from "./helpers";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { createUser, resetDatabase } from "./helpers";
+import { chatTurn, pairMac } from "./agent-helpers";
 
 const JANE = { kind: "contact" as const, id: "11111111-1111-4111-8111-111111111111", name: "Jane Doe" };
 const ACME = { kind: "company" as const, id: "22222222-2222-4222-8222-222222222222", name: "Acme" };
@@ -35,10 +37,12 @@ describe("mention tokens", () => {
 
 describe("assistant with tagged records", () => {
   let owner: UserActor;
+  let mac: AuthenticatedCompanion;
 
   before(async () => {
     await resetDatabase();
     owner = await createUser("mentions@orbit.test", "Mark Ridgeon");
+    mac = (await pairMac(owner)).auth;
   });
 
   after(async () => {
@@ -46,29 +50,16 @@ describe("assistant with tagged records", () => {
   });
 
   it("gives the model the exact ids and keeps the chat title readable", async () => {
-    process.env.LLM_API_KEY = "test-key";
     const company = (await createCompany(owner, { name: "Initech", domain: "initech-mention.test" })).body.company;
-    const requests: { messages: { role: string; content: unknown }[] }[] = [];
-    const fetchImpl = (async (_url: string, init?: RequestInit) => {
-      requests.push(JSON.parse(String(init?.body)));
-      return new Response(JSON.stringify({ model: "claude-sonnet-5-5", choices: [{ message: { role: "assistant", content: "On it." } }] }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }) as typeof fetch;
-    const events: AssistantEvent[] = [];
     const message = encodeMentions("How is @Initech doing?", [{ kind: "company", id: company.id, name: "Initech" }]);
-    await sendMessage(owner, { message, model: "claude-sonnet-5-5", reasoning: "low", webSearch: false }, (event) => events.push(event), {
-      deadline: Date.now() + 60_000,
-      fetchImpl,
-    });
-    const sent = requests[0].messages;
-    assert.ok(messageText(sent.at(-1)?.content).startsWith(`How is Initech [company id ${company.id}] doing?\n\n<orbit_context>\n`));
-    assert.match(messageText(sent[0].content), /tags a record with @/);
+    const turn = await chatTurn(owner, mac, { message }, [{ text: "On it." }]);
+    const [notes, typed] = turn.input.messages;
+    assert.ok(notes.text.startsWith(`[Orbit note: the records tagged in "How is @Initech doing?": How is Initech [company id ${company.id}] doing?]\n\n<orbit_context>\n`), notes.text);
+    assert.deepEqual([typed.text, typed.composed], ["How is @Initech doing?", false]);
+    assert.match(turn.work.job.request.system, /tags a record with @/);
     const conversations = await listConversations(owner);
     assert.equal(conversations[0].title, "How is @Initech doing?");
     const saved = await getConversation(owner, conversations[0].id);
     assert.equal(saved.messages[0].content, message);
-    delete process.env.LLM_API_KEY;
   });
 });

@@ -93,12 +93,12 @@ export async function discardChatFilesAction(ids: string[]) {
   await discardChatFiles(user, ids).catch(() => undefined);
 }
 
-export async function chatDefaultsAction(): Promise<{ connected: ModelSource[] | null; last: { model: string; reasoning: string } | null } | null> {
+export async function chatDefaultsAction(): Promise<{ connected: ModelSource[] | null; paired: boolean | null; last: { model: string; reasoning: string } | null } | null> {
   const user = await getUserActor();
   if (!user) return null;
   try {
-    const { connected, last } = await chatDefaults(user);
-    return { connected, last };
+    const { connected, paired, last } = await chatDefaults(user);
+    return { connected, paired, last };
   } catch (error) {
     console.error("Could not read the last chat settings", error);
     return null;

@@ -29,22 +29,26 @@ import {
   stopConversationAction,
 } from "@/app/(crm)/assistant";
 import type { AgentAnswer, AgentQuestion } from "@/lib/assistant/agent";
-import type { ActionDecision, AssistantAction, AssistantEvent, ConversationSummary, DisplayMessage, Working } from "@/lib/assistant/chat";
+import type { AssistantAction, AssistantEvent, ConversationSummary, DisplayMessage, Working } from "@/lib/assistant/chat";
 import {
   ASSISTANT_MODELS,
   DEFAULT_MODEL,
   MODEL_SOURCES,
   DEFAULT_REASONING,
+  PAIR_FIRST,
   REASONING_LABELS,
   assistantModel,
   availableModels,
   settingsFor,
+  signInLine,
+  sourceOf,
   startingSettings,
   type ModelSource,
   type ReasoningLevel,
   agentProvider,
 } from "@/lib/assistant/models";
 import { relativeWhen } from "@/lib/companies";
+import { SETTINGS_PATHS } from "@/lib/settings-nav";
 import { pageHref, TEAM_HREF } from "@/lib/docs/routes";
 import type { DocDiffLine } from "@/lib/docs/types";
 import type { UnreadBrief } from "@/lib/learning/nightly";
@@ -98,7 +102,7 @@ const FOLLOW_EVERY_MS = 5_000;
 function workingText(working: Working) {
   const steps = working.steps === 1 ? "1 step" : `${working.steps} steps`;
   const now = working.current ? ` · ${working.current}` : "";
-  return working.where === "mac" ? `Working on your Mac · ${steps}${now}` : `Working · ${steps}`;
+  return working.where === "mac" ? `Working on your Mac · ${steps}${now}` : "Working…";
 }
 
 function readSettings() {
@@ -150,8 +154,6 @@ const ACTION_STATUS: Record<AssistantAction["status"], string> = {
 
 const GROUP_PREVIEW = 5;
 
-type Decide = (decisions: ActionDecision[]) => void;
-
 type Answer = (action: AssistantAction, answer: AgentAnswer) => Promise<void>;
 
 function statusTone(status: AssistantAction["status"]) {
@@ -164,8 +166,6 @@ function statusTone(status: AssistantAction["status"]) {
 }
 
 function groupStatus(actions: AssistantAction[]) {
-  if (actions.some((action) => action.status === "pending")) return { label: ACTION_STATUS.pending, tone: statusTone("pending") };
-  if (actions.some((action) => action.status === "running")) return { label: ACTION_STATUS.running, tone: statusTone("running") };
   const count = (status: AssistantAction["status"]) => actions.filter((action) => action.status === status).length;
   const parts = [
     count("done") && `${count("done")} done`,
@@ -236,7 +236,7 @@ function ActionLines({ action }: { action: AssistantAction }) {
   );
 }
 
-function ActionCard({ action, busy, onDecide }: { action: AssistantAction; busy: boolean; onDecide: Decide }) {
+function ActionCard({ action }: { action: AssistantAction }) {
   return (
     <div className="flex flex-col gap-2 rounded-2xl bg-white/[0.04] p-3.5">
       <div className="flex items-start justify-between gap-3">
@@ -247,27 +247,6 @@ function ActionCard({ action, busy, onDecide }: { action: AssistantAction; busy:
         </span>
       </div>
       <ActionLines action={action} />
-      {action.status === "pending" && (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button variant="primary" size="sm" disabled={busy} onClick={() => onDecide([{ id: action.id, approve: true }])}>
-            Confirm
-          </Button>
-          {action.alternative && (
-            <Button variant="secondary" size="sm" disabled={busy} onClick={() => onDecide([{ id: action.id, approve: true, variant: action.alternative!.key }])}>
-              {action.alternative.label}
-            </Button>
-          )}
-          {action.docId && (
-            <Button variant="secondary" size="sm" href={pageHref(action.docId)}>
-              Open in Docs
-            </Button>
-          )}
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => onDecide([{ id: action.id, approve: false }])}>
-            Cancel
-          </Button>
-          {action.diff && <span className="caption-style text-subtle ml-auto">You can undo this from versions</span>}
-        </div>
-      )}
       {action.status === "done" && action.docId && (
         <div className="flex pt-1">
           <Button variant="secondary" size="sm" href={pageHref(action.docId)}>
@@ -477,41 +456,10 @@ function UnattendedMark() {
   );
 }
 
-function ActionGroup({ actions, busy, onDecide }: { actions: AssistantAction[]; busy: boolean; onDecide: Decide }) {
-  const [skipped, setSkipped] = useState<Set<string>>(() => new Set());
-  const [sending, setSending] = useState<Set<string>>(() => new Set());
+function ActionGroup({ actions }: { actions: AssistantAction[] }) {
   const [expanded, setExpanded] = useState(false);
-  const pending = actions.filter((action) => action.status === "pending");
-  const chosen = pending.filter((action) => !skipped.has(action.id));
   const status = groupStatus(actions);
   const shown = expanded ? actions : actions.slice(0, GROUP_PREVIEW);
-
-  function toggle(id: string) {
-    setSkipped((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  function decideAll(approve: boolean) {
-    onDecide(
-      pending.map((action) => {
-        const approved = approve && !skipped.has(action.id);
-        return approved && action.alternative && sending.has(action.id) ? { id: action.id, approve: true, variant: action.alternative.key } : { id: action.id, approve: approved };
-      }),
-    );
-  }
-
-  function toggleSend(id: string) {
-    setSending((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
 
   return (
     <div className="flex flex-col gap-3 rounded-2xl bg-white/[0.04] p-3.5">
@@ -520,52 +468,18 @@ function ActionGroup({ actions, busy, onDecide }: { actions: AssistantAction[]; 
         <span className={cn("caption-style shrink-0", status.tone)}>{status.label}</span>
       </div>
       <ul className="flex flex-col gap-2.5">
-        {shown.map((action) => {
-          const waiting = action.status === "pending";
-          const included = waiting && !skipped.has(action.id);
-          return (
-            <li key={action.id} className="flex items-start gap-2.5">
-              {waiting ? (
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={included}
-                  aria-label={included ? `Skip ${action.title}` : `Include ${action.title}`}
-                  disabled={busy}
-                  onClick={() => toggle(action.id)}
-                  className={cn(
-                    "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-150",
-                    included ? "border-primary bg-primary text-white" : "border-white/20 bg-transparent",
-                  )}
-                >
-                  {included && <CheckIcon className="size-3" aria-hidden />}
-                </button>
-              ) : null}
-              <div className={cn("flex min-w-0 flex-1 flex-col gap-0.5", waiting && !included && "opacity-50")}>
-                <div className="flex items-start justify-between gap-3">
-                  <span className="text-foreground min-w-0 text-[13px] leading-5">{action.title}</span>
-                  <span className="flex shrink-0 items-center gap-2">
-                    {action.unattended && <UnattendedMark />}
-                    {!waiting && <span className={cn("caption-style", statusTone(action.status))}>{statusLabel(action)}</span>}
-                  </span>
-                </div>
-                <ActionLines action={action} />
-                {waiting && included && action.alternative && (
-                  <label className="caption-style text-soft mt-1 flex cursor-pointer items-center gap-2 self-start">
-                    <input
-                      type="checkbox"
-                      checked={sending.has(action.id)}
-                      disabled={busy}
-                      onChange={() => toggleSend(action.id)}
-                      className="accent-primary size-3.5"
-                    />
-                    Send now instead
-                  </label>
-                )}
-              </div>
-            </li>
-          );
-        })}
+        {shown.map((action) => (
+          <li key={action.id} className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-start justify-between gap-3">
+              <span className="text-foreground min-w-0 text-[13px] leading-5">{action.title}</span>
+              <span className="flex shrink-0 items-center gap-2">
+                {action.unattended && <UnattendedMark />}
+                <span className={cn("caption-style", statusTone(action.status))}>{statusLabel(action)}</span>
+              </span>
+            </div>
+            <ActionLines action={action} />
+          </li>
+        ))}
       </ul>
       {actions.length > GROUP_PREVIEW && (
         <button
@@ -575,16 +489,6 @@ function ActionGroup({ actions, busy, onDecide }: { actions: AssistantAction[]; 
         >
           {expanded ? "Show fewer" : `Show all ${actions.length}`}
         </button>
-      )}
-      {pending.length > 0 && (
-        <div className="flex items-center gap-2">
-          <Button variant="primary" size="sm" disabled={busy || chosen.length === 0} onClick={() => decideAll(true)}>
-            {chosen.length === pending.length ? "Confirm all" : `Confirm ${chosen.length}, cancel ${pending.length - chosen.length}`}
-          </Button>
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => decideAll(false)}>
-            Cancel all
-          </Button>
-        </div>
       )}
     </div>
   );
@@ -726,17 +630,7 @@ function CopyableReply({ text }: { text: string }) {
   );
 }
 
-function Message({
-  message,
-  busy,
-  onDecide,
-  onAnswer,
-}: {
-  message: DisplayMessage;
-  busy: boolean;
-  onDecide: Decide;
-  onAnswer: Answer;
-}) {
+function Message({ message, onAnswer }: { message: DisplayMessage; onAnswer: Answer }) {
   const agentCards = message.actions.filter((action) => action.agent);
   const cards = message.actions.filter((action) => !action.agent);
   if (message.role === "user") {
@@ -781,8 +675,8 @@ function Message({
           ))}
         </div>
       )}
-      {cards.length === 1 && <ActionCard action={cards[0]} busy={busy} onDecide={onDecide} />}
-      {cards.length > 1 && <ActionGroup actions={cards} busy={busy} onDecide={onDecide} />}
+      {cards.length === 1 && <ActionCard action={cards[0]} />}
+      {cards.length > 1 && <ActionGroup actions={cards} />}
       {agentCards.map((action) => (
         <AgentCard key={action.id} action={action} onAnswer={onAnswer} />
       ))}
@@ -872,6 +766,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const steerCount = useRef(0);
   const unsent = useRef(new Map<string, Unsent>());
   const [connected, setConnected] = useState<ModelSource[] | null>(null);
+  const [paired, setPaired] = useState<boolean | null>(null);
   const [dragging, setDragging] = useState(false);
   const files = useEmailAttachments([], CHAT_UPLOADS);
 
@@ -880,6 +775,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     const defaults = await chatDefaultsAction().catch(() => null);
     defaultsLoaded.current = true;
     if (defaults?.connected) setConnected(defaults.connected);
+    if (typeof defaults?.paired === "boolean") setPaired(defaults.paired);
     if (modelChosen.current) return;
     const next = startingSettings([defaults?.last, saved], defaults?.connected ?? undefined);
     setModel(next.model);
@@ -1287,13 +1183,13 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
           if (!result.working) resumeOnLoad(result.messages, result.conversation.id);
           const kept = result.conversation.agentProvider ?? agentProvider(result.conversation.model);
           if (!linked && kept && agentProvider(saved.model) !== kept) {
-            const settings = settingsFor(result.conversation.model, result.conversation.reasoning);
+            const settings = settingsFor(result.conversation.model, result.conversation.reasoning, undefined, sourceOf(kept));
             modelChosen.current = true;
             setModel(settings.model);
             setReasoning(settings.reasoning);
           }
           if (linked) {
-            const settings = settingsFor(result.conversation.model, result.conversation.reasoning);
+            const settings = settingsFor(result.conversation.model, result.conversation.reasoning, undefined, sourceOf(kept));
             setModel(settings.model);
             setReasoning(settings.reasoning);
             setWebSearch(result.conversation.webSearch);
@@ -1328,11 +1224,6 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     setDragging(false);
     const dropped = Array.from(event.dataTransfer.files);
     if (dropped.length > 0) void files.add(dropped);
-  }
-
-  function decide(decisions: ActionDecision[]) {
-    if (!conversation || busy || decisions.length === 0) return;
-    void run({ conversationId: conversation.id, decisions });
   }
 
   async function answerCard(action: AssistantAction, answer: AgentAnswer) {
@@ -1432,7 +1323,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       recovering.current += 1;
       resumeWaiting(result.messages, result.conversation.id);
     }
-    const settings = settingsFor(result.conversation.model, result.conversation.reasoning);
+    const settings = settingsFor(result.conversation.model, result.conversation.reasoning, undefined, sourceOf(result.conversation.agentProvider ?? agentProvider(result.conversation.model)));
     modelChosen.current = true;
     setModel(settings.model);
     setReasoning(settings.reasoning);
@@ -1442,7 +1333,6 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   }
 
   const pendingBrief = unhandledBrief(brief, handledBrief);
-  const cardsWaiting = messages.some((message) => message.actions.some((action) => action.status === "pending" && !action.agent));
   const canSend = Boolean(draft.trim() || files.ids.length > 0) && !files.uploading;
 
   function expand() {
@@ -1489,16 +1379,15 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     if (conversation?.id === id) newChat();
   }
 
-  const active = connected ? settingsFor(model, reasoning, connected) : { model, reasoning };
+  const chatSource = conversation ? sourceOf(conversation.agentProvider ?? agentProvider(conversation.model)) : null;
+  const active = connected ? settingsFor(model, reasoning, connected, chatSource) : { model, reasoning };
   const chosen = assistantModel(active.model) ?? ASSISTANT_MODELS[0];
-  const keptProvider = conversation ? (conversation.agentProvider ?? agentProvider(conversation.model)) : null;
-  const chatSource = keptProvider === "claude" ? "claude" : keptProvider === "codex" ? "chatgpt" : null;
-  const offered = availableModels(connected ?? (chosen.source === "orbit" ? [] : [chosen.source])).filter(
-    (option) => !chatSource || !agentProvider(option.id) || option.source === chatSource,
-  );
+  const offered = availableModels(connected ?? [chosen.source]).filter((option) => !chatSource || option.source === chatSource);
   const groups = MODEL_SOURCES.map((source) => ({ ...source, models: offered.filter((option) => option.source === source.id) })).filter(
     (group) => group.models.length > 0,
   );
+  const noAgent = connected !== null && connected.length === 0;
+  const signedOut = !noAgent && connected !== null && chatSource !== null && !connected.includes(chatSource) ? signInLine(chatSource) : null;
   const position = {
     "--assistant-lift": `${lift}px`,
   } as CSSProperties;
@@ -1647,7 +1536,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                 busy,
               ).map((item) =>
                 "message" in item ? (
-                  <Message key={item.key} message={item.message} busy={busy} onDecide={decide} onAnswer={answerCard} />
+                  <Message key={item.key} message={item.message} onAnswer={answerCard} />
                 ) : (
                   <ToolTrail key={item.key} tools={item.tools} />
                 ),
@@ -1684,10 +1573,17 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                 .filter((message) => message.waiting)
                 .map((message) => (
                   <div key={message.id} className="flex flex-col gap-1">
-                    <Message message={message} busy={busy} onDecide={decide} onAnswer={answerCard} />
-                    <p className="caption-style text-subtle text-right">{!busy && cardsWaiting ? "Orbit reads this once you answer the changes above" : "Sent while Orbit was working"}</p>
+                    <Message message={message} onAnswer={answerCard} />
+                    <p className="caption-style text-subtle text-right">Sent while Orbit was working</p>
                   </div>
                 ))}
+            </div>
+          ) : noAgent ? (
+            <div className="flex flex-col items-start gap-2.5 pt-1 pb-2">
+              <p className="text-soft text-[13.5px] leading-5">{paired === false ? PAIR_FIRST : "Sign in to Claude or ChatGPT on Orbit Agent to use the assistant."}</p>
+              <Button variant="secondary" size="sm" href={SETTINGS_PATHS.connections}>
+                {paired === false ? "Pair your Mac" : "Open Connections"}
+              </Button>
             </div>
           ) : (
             <div className="flex flex-col gap-3 pt-1 pb-2">
@@ -1728,6 +1624,11 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
         <form onSubmit={submit} className="shrink-0 px-5 pt-1 pb-3">
           <div className="flex flex-col gap-2">
+            {signedOut && (
+              <p role="status" className="caption-style text-soft">
+                {signedOut}
+              </p>
+            )}
             <AttachmentList items={files.items} onRemove={files.remove} />
             <label htmlFor="assistant-input" className="sr-only">
               Message Orbit
@@ -1745,59 +1646,55 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
               placeholder="Ask Orbit… @ to tag"
             />
             <div className="flex items-center gap-1.5">
-              <Select
-                value={active.model}
-                onValueChange={(next) => {
-                  modelChosen.current = true;
-                  setModel(next);
-                  setReasoning(settingsFor(next, reasoning).reasoning);
-                }}
-              >
-                <SelectTrigger aria-label="Model" className="-ml-2.5 h-7 w-auto min-w-0 gap-1.5 rounded-full border-transparent bg-transparent px-2.5 text-[12.5px] whitespace-nowrap hover:bg-white/5">
-                  <SelectValue className="min-w-0 truncate">
-                    {chosen.label}
-                    {chosen.source !== "orbit" && <span className="text-subtle"> · {chosen.source === "claude" ? "Claude" : "ChatGPT"}</span>}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent side="top" align="start">
-                  {groups.length === 1
-                    ? groups[0].models.map((option) => (
-                        <SelectItem key={option.id} value={option.id}>
-                          {option.label}
-                          <span className="text-subtle"> · {option.maker}</span>
-                        </SelectItem>
-                      ))
-                    : groups.map((group) => (
+              {!noAgent && groups.length > 0 && (
+                <>
+                  <Select
+                    value={active.model}
+                    onValueChange={(next) => {
+                      modelChosen.current = true;
+                      setModel(next);
+                      setReasoning(settingsFor(next, reasoning).reasoning);
+                    }}
+                  >
+                    <SelectTrigger aria-label="Model" className="-ml-2.5 h-7 w-auto min-w-0 gap-1.5 rounded-full border-transparent bg-transparent px-2.5 text-[12.5px] whitespace-nowrap hover:bg-white/5">
+                      <SelectValue className="min-w-0 truncate">
+                        {chosen.label}
+                        <span className="text-subtle"> · {chosen.source === "claude" ? "Claude" : "ChatGPT"}</span>
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent side="top" align="start">
+                      {groups.map((group) => (
                         <SelectGroup key={group.id}>
                           <SelectLabel>{group.label}</SelectLabel>
                           {group.models.map((option) => (
                             <SelectItem key={option.id} value={option.id}>
                               {option.label}
-                              {group.id === "orbit" && <span className="text-subtle"> · {option.maker}</span>}
                             </SelectItem>
                           ))}
                         </SelectGroup>
                       ))}
-                </SelectContent>
-              </Select>
-              <Select
-                value={active.reasoning}
-                onValueChange={(next) => {
-                  modelChosen.current = true;
-                  setReasoning(next as ReasoningLevel);
-                }}
-              >
-                <SelectTrigger aria-label="Reasoning" className="h-7 w-auto min-w-0 gap-1.5 rounded-full border-transparent bg-transparent px-2.5 text-[12.5px] whitespace-nowrap hover:bg-white/5">
-                  <SelectValue className="min-w-0 truncate">{REASONING_LABELS[active.reasoning]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent side="top" align="start">
-                  {chosen.reasoning.map((level) => (
-                    <SelectItem key={level} value={level}>
-                      {REASONING_LABELS[level]} reasoning
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                    </SelectContent>
+                  </Select>
+                  <Select
+                    value={active.reasoning}
+                    onValueChange={(next) => {
+                      modelChosen.current = true;
+                      setReasoning(next as ReasoningLevel);
+                    }}
+                  >
+                    <SelectTrigger aria-label="Reasoning" className="h-7 w-auto min-w-0 gap-1.5 rounded-full border-transparent bg-transparent px-2.5 text-[12.5px] whitespace-nowrap hover:bg-white/5">
+                      <SelectValue className="min-w-0 truncate">{REASONING_LABELS[active.reasoning]}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent side="top" align="start">
+                      {chosen.reasoning.map((level) => (
+                        <SelectItem key={level} value={level}>
+                          {REASONING_LABELS[level]} reasoning
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </>
+              )}
               <button
                 type="button"
                 aria-pressed={webSearch}

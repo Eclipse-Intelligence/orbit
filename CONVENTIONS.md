@@ -10,7 +10,7 @@ How Orbit is built. Follow these when changing or adding code. `README.md` cover
 | `app/api/` | Route handlers: the agent REST API (`v1`), the MCP endpoint (`mcp`), Mail, push, booking, webhooks, OAuth callbacks, cron (including `/api/cron/campaigns`), the workflow workers (`/api/workflows/worker`) and the Orbit Agent endpoints. |
 | `app/login`, `app/join`, `app/book`, `app/auth` | Public pages: sign in, invite acceptance, booking pages, the Supabase email callback. |
 | `lib/crm/` | Domain logic. Every function takes an `Actor` and talks to Postgres through `withActor`. |
-| `lib/mail/`, `lib/workflows/`, `lib/assistant/`, `lib/enrichment/`, `lib/booking/`, `lib/ical/`, `lib/companion/`, `lib/ai-accounts/`, `lib/campaigns/` | Feature engines. `lib/chat/` holds Chat's client-safe types, routes and message state. |
+| `lib/mail/`, `lib/workflows/`, `lib/assistant/`, `lib/enrichment/`, `lib/booking/`, `lib/ical/`, `lib/companion/`, `lib/campaigns/` | Feature engines. `lib/chat/` holds Chat's client-safe types, routes and message state. |
 | `lib/*.ts` | Clients for outside services (`llm.ts`, `linear.ts`, `clickup.ts`, `granola.ts`, `smartlead.ts`, `heyreach.ts`, `storage.ts`, `microsoft/`) and small shared helpers. |
 | `components/_ui/` | Primitives (`Button`, `Input`, `Sheet`, `Popover`, `DropdownMenu`, `Switch`, `Tag`, `Asset`). |
 | `components/<area>/` | Feature components, grouped by area (`crm`, `companies`, `mail`, `chat`, `workflows`, `campaigns`, `assistant`, `booking`, `push`, `shortcuts`, `auth`). |
@@ -20,7 +20,6 @@ How Orbit is built. Follow these when changing or adding code. `README.md` cover
 | `supabase/migrations/` | Schema, row-level security and security-definer functions. |
 | `scripts/` | `db:setup`, `agent:create`, the stdio MCP server and the Orbit Agent packer. |
 | `tests/` | `node:test` suites that run against a real local Postgres. |
-| `evals/` | Real-model evaluation suites for the assistant, run with `npm run eval` (see Evaluations in `docs/assistant.md`). |
 | `companion/` | The Orbit Agent CLI that runs on a user's Mac. |
 
 ## Data and security
@@ -62,7 +61,7 @@ How Orbit is built. Follow these when changing or adding code. `README.md` cover
 
 ## AI
 
-- Model calls go through `lib/llm.ts` (`completeJson`) and the LLM API gateway (`LLM_API_KEY`). Pass a zod schema, a deadline when running in the background, and a `model` only when a step needs a specific one. The assistant's turns are the exception: they go through `lib/assistant/gateway.ts`.
+- Model calls go through `lib/llm.ts` (`completeJson`) and the LLM API gateway (`LLM_API_KEY`). Pass a zod schema, a deadline when running in the background, and a `model` only when a step needs a specific one. The assistant's turns are the exception: they run on each person's Orbit Agent, on their own Claude or ChatGPT plan (`lib/assistant/agent.ts`, `companion/`).
 - The assistant's tools live in `lib/assistant/tools.ts`. A tool that changes anything sets `write: true` so it goes through an approval card, and has a `describe` for that card.
 
 ## Background work
@@ -75,7 +74,7 @@ How Orbit is built. Follow these when changing or adding code. `README.md` cover
 - Before every commit: `npx tsc --noEmit`, `npx eslint .` and the test files related to the change (see `docs/working-notes.md` for the command). Run the full `npm test` (10 to 15 minutes, needs the local `crm_test` database, see Test database in `README.md`) when a change is broad.
 - Add tests in `tests/*.test.ts` for new behaviour in `lib/`. Fake outside APIs by passing `fetchImpl`, never by calling real services.
 - Call `useServerlessPool()` from `tests/helpers.ts` in a `describe`, after the suite's own hooks, to run it on Vercel's two-connection pool: any `query()`, `withActor` or `appTransaction` started inside another transaction fails the test, even when a `catch` swallowed it. A test that nests on purpose calls `allowNestedConnections()` first, which turns the check off until that test ends. `withStrictPool(fn)` checks a single call the same way.
-- After a change to the assistant's prompt, tools or models, check it with the offline harness in `tests/assistant-evals.test.ts`. Real-model runs (`npm run eval`) aren't part of the workflow. Add a task to `evals/tasks` when a chat shows a new kind of request or failure.
+- After a change to the assistant's prompt, tools or models, run the assistant and Orbit Agent tests (`tests/assistant*.test.ts`, `tests/companion*.test.ts`).
 - For UI changes, run the production build locally, check the page in a browser at desktop and mobile sizes, and run `npm run sweep` for the phone and tablet sweep.
 
 ## Git

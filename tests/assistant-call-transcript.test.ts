@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { history } from "@/lib/assistant/chat";
-import { runTool, toolDefinitions } from "@/lib/assistant/tools";
+import { companionTools } from "@/lib/assistant/chat";
+import { buildPrompt } from "@/lib/companion/transcript";
+import { runTool } from "@/lib/assistant/tools";
 import { createActivity } from "@/lib/crm/activities";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
@@ -89,18 +90,15 @@ describe("assistant call transcripts", () => {
     const page = result as { nextOffset: number | null; transcript: string };
     assert.ok(page.nextOffset !== null);
     assert.ok(content.indexOf('"nextOffset"') < content.indexOf('"transcript"'));
-    const row = (role: "user" | "assistant" | "tool", text: string, extra: Record<string, unknown> = {}) =>
-      ({ id: crypto.randomUUID(), role, content: text, tool_calls: null, tool_call_id: null, tool_name: null, actions: null, sources: null, provider_state: null, created_at: new Date(), ...extra }) as Parameters<typeof history>[0][number];
-    const rows = [
-      row("user", "Read the call"),
-      row("assistant", "", { tool_calls: [{ id: "t1", type: "function", function: { name: "get_call_transcript", arguments: "{}" } }] }),
-      row("tool", content, { tool_call_id: "t1", tool_name: "get_call_transcript" }),
-      row("assistant", "Read it."),
-      row("user", "And now?"),
-    ];
-    const later = history(rows)[2] as { content: string };
-    assert.equal(later.content, content);
-    assert.ok(!later.content.includes("[Cut"));
+    const caughtUp = buildPrompt([
+      { role: "user", content: "Read the call" },
+      { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function", function: { name: "get_call_transcript", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "t1", content },
+      { role: "assistant", content: "Read it." },
+      { role: "user", content: "And now?" },
+    ]);
+    assert.ok(caughtUp.includes(`<tool_result id="t1" name="get_call_transcript">\n${content}\n</tool_result>`));
+    assert.ok(!caughtUp.includes("[Cut"));
   });
 
   it("marks each call summary with how to pull its transcript", async () => {
@@ -112,12 +110,12 @@ describe("assistant call transcripts", () => {
     assert.equal(Object.values(company.insights)[0].transcript.tool, "get_call_transcript");
     const activities = (await runTool(owner, "list_activities", { companyId })) as { callSummaries: Record<string, { transcript: { tool: string } }> };
     assert.equal(Object.values(activities.callSummaries)[0].transcript.tool, "get_call_transcript");
-    const definitions = toolDefinitions();
+    const definitions = companionTools();
     for (const name of ["get_contact", "get_company", "list_activities"]) {
-      const definition = definitions.find((item) => item.function.name === name)?.function;
+      const definition = definitions.find((item) => item.name === name);
       assert.match(definition?.description ?? "", /get_call_transcript/);
     }
-    assert.match(definitions.find((item) => item.function.name === "get_call_transcript")?.function.description ?? "", /nextOffset/);
+    assert.match(definitions.find((item) => item.name === "get_call_transcript")?.description ?? "", /nextOffset/);
   });
 
   it("refuses a transcript from another workspace", async () => {
