@@ -1288,15 +1288,18 @@ describe("Orbit Agent session runner", () => {
       "  800 700 npm exec --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.0.1.tgz orbit-agent --install",
       "  700 650 -zsh",
       "  650   1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
-      "  950 900 /bin/ps -Ao pid=,ppid=,command=",
+      "  950 900 /bin/ps -Aww -o pid=,ppid=,command=",
       "  600   1 /Applications/Safari.app/Contents/MacOS/Safari",
       "  610 700 tail -f /Users/m/Library/Logs/orbit-agent.log",
       "  620 700 vim /Users/m/.config/orbit-agent/config.json",
       "  630 700 node /Users/m/code/orbit-agent-tools/run.js",
+      "  635 700 ls /Users/m/.config/orbit-agent",
+      "  636 700 /usr/bin/less /Users/m/.config/orbit-agent",
+      "  637   1 /usr/local/bin/orbit-agent --url https://orbit.geteclipse.co",
       "  640   1 node /Users/m/.npm/_npx/dd/node_modules/orbit-agent/dist/orbit-agent.mjs --url https://orbit.geteclipse.co",
       "  660 700 npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent.tgz something-else",
     ].join("\n");
-    assert.deepEqual(strayAgents(listing, 900).sort((first, second) => first - second), [300, 400, 500, 640, 660]);
+    assert.deepEqual(strayAgents(listing, 900).sort((first, second) => first - second), [300, 400, 500, 637, 640, 660]);
   });
 });
 

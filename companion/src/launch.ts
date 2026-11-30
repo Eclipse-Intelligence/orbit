@@ -69,6 +69,7 @@ function launchctl(args: string[]) {
   }
 }
 
+const AGENT_PROGRAM = /^(?:\S*\/)?(?:node|npm|npx|sh|bash|zsh|orbit-agent)(?:\s|$)/;
 const AGENT_COMMAND = /(?:^|[\s/])orbit-agent(?:\.mjs)?(?:\s|$)|--package=\S*orbit-agent(?:-[\d.]+)?\.tgz/;
 
 export function strayAgents(listing: string, self: number) {
@@ -82,7 +83,7 @@ export function strayAgents(listing: string, self: number) {
   }
   const keep = new Set<number>();
   for (let pid: number | undefined = self; pid && !keep.has(pid); pid = parents.get(pid)) keep.add(pid);
-  return [...commands].flatMap(([pid, command]) => (!keep.has(pid) && AGENT_COMMAND.test(command) ? [pid] : []));
+  return [...commands].flatMap(([pid, command]) => (!keep.has(pid) && AGENT_PROGRAM.test(command) && AGENT_COMMAND.test(command) ? [pid] : []));
 }
 
 function stopStrayAgents() {
