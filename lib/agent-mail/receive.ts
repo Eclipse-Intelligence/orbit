@@ -4,7 +4,7 @@ import { query } from "@/lib/db/pool";
 import { verifySignature } from "@/lib/machinemail";
 
 export const WEBHOOK_MAX_BYTES = 5 * 1024 * 1024;
-const TEXT_MAX = 1_000_000;
+export const STORED_TEXT_MAX = 1_000_000;
 const ATTACHMENTS_MAX = 50;
 
 export type IncomingAttachment = {
@@ -53,10 +53,10 @@ function list(value: unknown) {
   return items.flatMap((item) => (typeof item === "string" ? [bareAddress(item) ?? item.slice(0, 320)] : [])).slice(0, 100);
 }
 
-export function cleanedText(message: RawMessage) {
+export function cleanedText(message: RawMessage, max = STORED_TEXT_MAX) {
   const safe = message.trust?.content?.text;
-  if (typeof safe === "string" && safe.trim()) return { text: safe.slice(0, TEXT_MAX), cleaned: true };
-  return { text: typeof message.extracted_text === "string" ? message.extracted_text.slice(0, TEXT_MAX) : "", cleaned: false };
+  if (typeof safe === "string" && safe.trim()) return { text: safe.slice(0, max), cleaned: true };
+  return { text: typeof message.extracted_text === "string" ? message.extracted_text.slice(0, max) : "", cleaned: false };
 }
 
 export function attachmentsOf(message: RawMessage): IncomingAttachment[] {
