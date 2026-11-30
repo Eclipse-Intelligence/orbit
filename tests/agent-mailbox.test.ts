@@ -4,6 +4,8 @@ import {
   CONFIRM_PROMPT,
   EMAIL_ROUNDS_MAX,
   ROUNDS_NOTE,
+  THREAD_ROUNDS_MAX,
+  THREAD_ROUNDS_NOTE,
   MODEL_MOVED,
   OFFLINE_NOTICE,
   advanceAgentMail,
@@ -38,6 +40,7 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { AGENT_EVENTS, MACHINE_MAIL_API, ensureWebhook, signPayload, verifySignature } from "@/lib/machinemail";
 import { resetStorageBucketCache } from "@/lib/storage";
 import { createUser, queryAsUser, resetDatabase } from "./helpers";
+import { EMAIL_QUESTION } from "@/lib/assistant/agent";
 import { claimJob, pairMac as pairWith, type AgentJob } from "./agent-helpers";
 
 async function pairMac(owner: UserActor, name: string) {
@@ -1155,6 +1158,55 @@ describe("email jobs on Orbit Agent", () => {
     await until(replied(yes.messageId), "the reply about the file");
     assert.match(String(services.repliesTo(yes.messageId)[0].body?.text), /Needs your OK:\n- Writing a file: summary\.md\n  - File: summary\.md\n  - Content: Done/);
     await work.complete();
+    services.decisions.length = 0;
+  });
+
+  it("runs a change once when Claude Code asks about the same call twice at once, and keeps one card", async () => {
+    const email = await deliver(services, inbox, { subject: "Twice", text: "Add a task called Twice task." });
+    const row = await mailRow(email.messageId);
+    const work = await claimJob(mac, 5_000);
+    await work.open(false);
+    const input = { title: "Twice task", sendToClickUp: false };
+    await work.post({ kind: "step", key: "t", text: "", calls: [{ id: "twice_1", name: "mcp__orbit__create_task", input }] });
+    const asks = await Promise.all([0, 1, 2].map(() => work.ask({ toolUseId: "twice_1", toolName: "mcp__orbit__create_task", input })));
+    assert.ok(asks.every((ask) => ask.decision === null || ask.decision.behavior === "allow"), JSON.stringify(asks));
+    assert.deepEqual(await work.wait("twice_1", 10_000), { decision: { behavior: "allow" } });
+    assert.equal((await listTasks(owner, { query: "Twice task" })).data.length, 1);
+    const cards = (await getConversation(owner, row.conversation_id!)).messages.flatMap((message) => message.actions).filter((action) => action.id === "twice_1");
+    assert.equal(cards.length, 1);
+    assert.equal((await getAdminPool().query<{ rounds: number }>("select rounds from crm.agent_mail_messages where id = $1", [row.id])).rows[0].rounds, 1);
+
+    await work.post({ kind: "step", key: "q", text: "", calls: [{ id: "twice_q", name: "AskUserQuestion", input: {} }] });
+    const question = await work.ask({ toolUseId: "twice_q", toolName: "AskUserQuestion", input: { questions: [{ question: "Which?", header: "Which", multiSelect: false, options: [] }] } });
+    assert.deepEqual(question, { decision: { behavior: "deny", message: EMAIL_QUESTION } });
+    assert.ok(!(await getConversation(owner, row.conversation_id!)).messages.some((message) => message.actions.some((action) => action.id === "twice_q")));
+    await work.complete();
+    await continueAfterCompanion(mac.actor, work.job.id, { fetchImpl: services.fetchImpl });
+  });
+
+  it(`stops at ${THREAD_ROUNDS_MAX} changes in a thread, counting each change and each yes, and says so`, async () => {
+    const email = await deliver(services, inbox, { subject: "Thread cap", text: "Add two tasks." });
+    const row = await mailRow(email.messageId);
+    await getAdminPool().query(
+      "update crm.agent_mail_threads set rounds = $2 where conversation_id = $1",
+      [row.conversation_id, THREAD_ROUNDS_MAX - 2],
+    );
+    const calls = [0, 1, 2].map((index) => ({ id: `toolu_cap_${index}`, name: "create_task", arguments: { title: `Cap task ${index}`, sendToClickUp: false } }));
+    const run = await runOnMac(mac, services, answer("Adding them.", calls));
+    assert.equal(run.waiting, "toolu_cap_2");
+    assert.equal((await listTasks(owner, { query: "Cap task" })).data.length, 2);
+    const text = String(services.repliesTo(email.messageId)[0].body?.text);
+    assert.ok(text.includes(THREAD_ROUNDS_NOTE), text);
+    assert.match(text, /Needs your OK:\n- Create task: Cap task 2/);
+    const thread = await getAdminPool().query<{ rounds: number }>("select rounds from crm.agent_mail_threads where conversation_id = $1", [row.conversation_id]);
+    assert.equal(thread.rows[0].rounds, THREAD_ROUNDS_MAX);
+
+    process.env.LLM_API_KEY = "test-llm-key";
+    services.decisions.push("approve");
+    const yes = await deliver(services, inbox, { subject: "Re: Thread cap", text: "Yes", threadId: email.threadId });
+    assert.equal((await listTasks(owner, { query: "Cap task 2" })).data.length, 0, "a yes at the cap runs nothing");
+    assert.ok(String(services.repliesTo(yes.messageId)[0].body?.text).includes(THREAD_ROUNDS_NOTE));
+    await run.work.complete().catch(() => undefined);
     services.decisions.length = 0;
   });
 

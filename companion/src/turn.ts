@@ -311,6 +311,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     additionalDirectories: granted.flatMap((entry) => (entry.type === "addDirectories" ? entry.directories : [])),
     canUseTool,
     includePartialMessages: true,
+    extraArgs: { "replay-user-messages": null },
     env: cleanEnv(deps.env),
     abortController: abort,
   };
@@ -364,7 +365,10 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   let crashed: unknown = null;
   try {
     for await (const message of stream as AsyncIterable<SDKMessage>) {
-      if (message.type === "system" && message.subtype === "init") {
+      const lifecycle = message as { type: string; command_uuid?: unknown; state?: unknown };
+      if (lifecycle.type === "command_lifecycle") {
+        if (lifecycle.state === "started" && typeof lifecycle.command_uuid === "string") fold([lifecycle.command_uuid]);
+      } else if (message.type === "system" && message.subtype === "init") {
         if (message.session_id && message.session_id !== sessionId) {
           sessionId = message.session_id;
           outbox.push({ kind: "session", sessionId, through: input.through });

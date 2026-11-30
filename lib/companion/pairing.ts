@@ -91,6 +91,12 @@ export async function revokeCompanion(actor: UserActor, id: unknown) {
     ]);
     if (result.rowCount === 0) throw notFound("Mac");
   });
+  await closeReplaced(actor);
+}
+
+async function closeReplaced(actor: UserActor) {
+  const { closeAgentJobs } = await import("@/lib/companion/jobs");
+  await closeAgentJobs(actor, null);
 }
 
 export async function actorFor(userId: string, workspaceId: string): Promise<UserActor | null> {
@@ -119,6 +125,7 @@ export async function redeemPairing(code: unknown, name: unknown) {
   const row = result.rows[0];
   if (!row) throw new CrmError("invalid_input", "Code expired or used. Make a new one in Orbit.", 400);
   const actor = await actorFor(row.user_id, row.workspace_id);
+  if (actor) await closeReplaced(actor);
   return { token, companionId: row.companion_id, email: actor?.email ?? null, workspace: actor?.workspaceName ?? null };
 }
 

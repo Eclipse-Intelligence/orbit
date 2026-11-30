@@ -354,10 +354,10 @@ function parseArgs(raw: string) {
   }
 }
 
-async function decidedWrite(auth: AuthenticatedCompanion, jobId: string, conversationId: string, toolUseId: string): Promise<CompanionToolResult | null> {
+async function decidedWrite(auth: AuthenticatedCompanion, jobId: string, conversationId: string, toolUseId: string, toolName: string): Promise<CompanionToolResult | null> {
   return withActor(auth.actor, async (db) => {
-    const found = await db.query<{ status: string; behavior: string | null; content: string | null; position: string | null }>(
-      `select card ->> 'status' as status, card -> 'agent' -> 'decision' ->> 'behavior' as behavior, r.content, r.seq::text as position
+    const found = await db.query<{ status: string; behavior: string | null; called: string | null; content: string | null; position: string | null }>(
+      `select card ->> 'status' as status, card -> 'agent' -> 'decision' ->> 'behavior' as behavior, card -> 'agent' -> 'call' ->> 'name' as called, r.content, r.seq::text as position
        from crm.assistant_messages m
        cross join lateral jsonb_array_elements(m.actions) card
        left join crm.assistant_messages r on r.conversation_id = m.conversation_id and r.agent_key = 'result:' || $3
@@ -367,6 +367,7 @@ async function decidedWrite(auth: AuthenticatedCompanion, jobId: string, convers
     );
     const row = found.rows[0];
     if (!row || row.behavior !== "allow" || (row.status !== "done" && row.status !== "failed") || row.content === null) return null;
+    if (!row.called || findTool(row.called)?.name !== findTool(toolName)?.name) return null;
     await db.query("update crm.assistant_conversations set agent_watermark = greatest(agent_watermark, $2::bigint) where id = $1", [conversationId, row.position]);
     return { content: row.content, isError: row.status === "failed" };
   });
@@ -378,7 +379,7 @@ export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: stri
   if (!tool) return { content: toolJson({ error: `There is no tool called ${call.name}.` }), isError: true };
   const args = parseArgs(call.arguments);
   if (isWriteCall(call.name, args)) {
-    const stored = call.id ? await decidedWrite(auth, jobId, job.conversation_id, call.id.slice(0, 200)) : null;
+    const stored = call.id ? await decidedWrite(auth, jobId, job.conversation_id, call.id.slice(0, 200), call.name) : null;
     return stored ?? { content: toolJson({ error: NEEDS_APPROVAL }), isError: true };
   }
   const switches = { ...NO_SWITCHES, ...(job.switches ?? {}) };
@@ -468,20 +469,25 @@ export async function failCompanionJob(auth: AuthenticatedCompanion, jobId: stri
   });
 }
 
-export async function startCompanion(auth: AuthenticatedCompanion) {
-  const expired = await withActor(auth.actor, async (db) => {
+export async function closeAgentJobs(actor: UserActor, companionId: string | null) {
+  const expired = await withActor(actor, async (db) => {
     const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string }>(
-      `update crm.ai_companion_jobs set status = 'cancelled', finished_at = now()
-       where user_id = $1 and companion_id = $2 and status = 'running' and finished_at is null
-       returning id, conversation_id, workspace_id`,
-      [auth.actor.userId, auth.companionId],
+      `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now()
+       where j.user_id = $1 and j.status = 'running' and j.finished_at is null
+         and (j.companion_id = $2 or j.companion_id in (select c.id from crm.ai_companions c where c.user_id = $1 and c.revoked_at is not null))
+       returning j.id, j.conversation_id, j.workspace_id`,
+      [actor.userId, companionId],
     );
     await expireAgentCards(db, { jobIds: lost.rows.map((row) => row.id) });
-    await closeJobs(db, auth.actor, lost.rows.map((row) => row.conversation_id), LOST_MESSAGE);
+    await closeJobs(db, actor, lost.rows.map((row) => row.conversation_id), LOST_MESSAGE);
     return lost.rows.map((row) => ({ conversationId: row.conversation_id, workspaceId: row.workspace_id }));
   });
-  answerLater(auth.actor, expired);
+  answerLater(actor, expired);
   return expired.length;
+}
+
+export async function startCompanion(auth: AuthenticatedCompanion) {
+  return closeAgentJobs(auth.actor, auth.companionId);
 }
 
 function cleanSources(value: unknown): CompanionSource[] {

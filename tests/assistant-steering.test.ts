@@ -394,8 +394,10 @@ describe("steering Orbit Agent", () => {
     const followUp = await claimJob(auth);
     assert.equal(followUp.job.sessionId, "sess-follow");
     const next = await followUp.open(true);
-    assert.equal(next.messages.length, 1);
-    assert.match(next.messages[0].text, /^Only London, please\n\n<orbit_context>/);
+    assert.deepEqual(next.messages.map((message) => [message.text.split("\n")[0], message.composed]), [
+      ["Only London, please", false],
+      ["<orbit_context>", true],
+    ]);
     await followUp.post({ kind: "step", key: "f2", text: "Two in London." });
     await followUp.complete();
     await turn;
@@ -644,7 +646,7 @@ describe("Orbit Agent steering routes", () => {
     assert.equal((await call(postFail, failing.job.id, { error: "Claude Code crashed." })).status, 200);
     const followUp = await claimJob(await mac());
     const input = await followUp.open(true);
-    assert.match(input.messages[0].text, /Skip Paris, do Berlin/);
+    assert.ok(input.messages.some((message) => message.text === "Skip Paris, do Berlin" && !message.composed));
     await followUp.post({ kind: "step", key: "b1", text: "Berlin has one." });
     await followUp.complete();
     await second;

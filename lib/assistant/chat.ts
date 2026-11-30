@@ -368,7 +368,7 @@ export async function listConversations(actor: UserActor): Promise<ConversationS
   });
 }
 
-const STUCK_MS = 6 * 60_000;
+export const STUCK_MS = 6 * 60_000;
 export const STUCK_RESULT = "This didn't finish. Check whether it happened before trying again.";
 
 async function settleStuckActions(actor: UserActor, conversationId: string, rows: MessageRow[]) {
