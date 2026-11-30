@@ -19,7 +19,7 @@ import type {
   StepCall,
 } from "./protocol";
 import { claudeGrants } from "./protocol";
-import { shapeFor } from "./schema";
+import { inputProblem, shapeFor } from "./schema";
 
 export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool">;
 
@@ -270,8 +270,13 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     ),
   });
   const orbit = { ...server, tools: [...writes].map((name) => ({ name, permission_policy: "always_ask" as const })) };
+  const definitions = new Map(request.tools.map((definition) => [`${PREFIX}${definition.name}`, definition]));
 
   const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
+    const ours = !options.mcpServer || (options.mcpServer.name === SERVER && options.mcpServer.source === "sdk");
+    const definition = ours ? definitions.get(toolName) : undefined;
+    const problem = definition ? inputProblem(definition, toolInput) : null;
+    if (problem) return { behavior: "deny", message: problem, toolUseID: options.toolUseID };
     try {
       await outbox.flush();
       const permission: CompanionPermission = {
@@ -284,7 +289,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         decisionReason: options.decisionReason,
         blockedPath: options.blockedPath,
         granted: options.suppressAlwaysAllowRule ? [] : grantedFromSuggestions(options.suggestions),
-        orbit: toolName.startsWith(PREFIX) && (!options.mcpServer || (options.mcpServer.name === SERVER && options.mcpServer.source === "sdk")),
+        orbit: toolName.startsWith(PREFIX) && ours,
         subagent: Boolean(options.agentID),
       };
       let { decision } = await retrying(() => deps.api.permission(permission), guard);
@@ -337,6 +342,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   let cutOff = false;
   let turnCut = false;
   let wrote = false;
+  let lastWrote = false;
   let lastResult: string | null = null;
   let draft = "";
 
@@ -428,6 +434,8 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         if (message.subtype !== "success") failure = message.errors.join(" ") || "Claude Code stopped before finishing.";
         else if (message.is_error && !cutOff) failure = message.result || "Claude Code couldn't answer.";
         else lastResult = message.result || null;
+        lastWrote = wrote;
+        wrote = false;
         const answered = echoedIds(message);
         if (answered.length === 0) {
           const oldest = unanswered.values().next();
@@ -449,5 +457,5 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   if (crashed && !abort.signal.aborted) throw crashed;
   if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.");
   if (failure) throw new Error(failure);
-  return { model, usage, sources: [...sources.values()], cutOff, reply: wrote ? null : lastResult };
+  return { model, usage, sources: [...sources.values()], cutOff, reply: lastWrote ? null : lastResult };
 }

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { withDeadline } from "./deadline";
 import { AGENT_VERSION } from "./release";
 
 export type RequestId = string | number;
@@ -138,16 +139,24 @@ export function spawnTransport(options: { command?: string; args?: string[]; cwd
   };
 }
 
-export async function startAppServer(transport: Transport): Promise<AppServer> {
+export const START_TIMEOUT_MS = 60_000;
+export const NO_ANSWER = "Codex didn't respond.";
+
+export async function startAppServer(transport: Transport, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<AppServer> {
   const server = connect(transport);
   try {
-    await Promise.race([
-      server.request("initialize", {
-        clientInfo: { name: CLIENT_NAME, title: "Orbit Agent", version: AGENT_VERSION },
-        capabilities: { experimentalApi: false, requestAttestation: false },
-      }),
-      server.exited.then((reason) => Promise.reject(new Error(reason))),
-    ]);
+    await withDeadline(
+      Promise.race([
+        server.request("initialize", {
+          clientInfo: { name: CLIENT_NAME, title: "Orbit Agent", version: AGENT_VERSION },
+          capabilities: { experimentalApi: false, requestAttestation: false },
+        }),
+        server.exited.then((reason) => Promise.reject(new Error(reason))),
+      ]),
+      options.timeoutMs ?? START_TIMEOUT_MS,
+      NO_ANSWER,
+      options.signal,
+    );
   } catch (error) {
     server.close();
     throw error;

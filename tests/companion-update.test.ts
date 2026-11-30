@@ -203,7 +203,7 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
   });
 
   it("only installs a version newer than its own", async () => {
-    for (const version of ["2.2.0", "2.3.0", "10.0.0"]) {
+    for (const version of [AGENT_VERSION, "2.3.0", "10.0.0"]) {
       const run = fakes({ version });
       assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), false, version);
       assert.equal(run.spawned.length, 0, version);
@@ -314,13 +314,52 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
 
     const first: string[][] = [];
     const firstWaits: number[] = [];
-    await replaceService((args) => (first.push(args), args[0] !== "bootout"), "gui/501", "/p.plist", () => undefined, async (ms) => void firstWaits.push(ms));
+    let loaded = false;
+    await replaceService(
+      (args) => {
+        first.push(args);
+        if (args[0] === "bootout") return false;
+        if (args[0] === "bootstrap") loaded = true;
+        return args[0] === "print" ? loaded : true;
+      },
+      "gui/501",
+      "/p.plist",
+      () => undefined,
+      async (ms) => void firstWaits.push(ms),
+    );
     assert.deepEqual(first, [
       ["bootout", "gui/501", "/p.plist"],
+      ["print", service],
       ["bootstrap", "gui/501", "/p.plist"],
       ["print", service],
     ]);
     assert.deepEqual(firstWaits, []);
+
+    const slow: string[][] = [];
+    let slowPrints = 0;
+    let slowGone = false;
+    await replaceService(
+      (args) => {
+        slow.push(args);
+        if (args[0] === "bootout") return false;
+        if (args[0] === "print") {
+          slowPrints += 1;
+          if (slowPrints === 3) slowGone = true;
+          return !slowGone || slow.some((call) => call[0] === "bootstrap");
+        }
+        if (args[0] === "bootstrap") return slowGone;
+        return true;
+      },
+      "gui/501",
+      "/p.plist",
+      () => undefined,
+      async () => undefined,
+    );
+    assert.deepEqual(
+      slow.map((args) => args[0]),
+      ["bootout", "print", "print", "print", "bootstrap", "print"],
+      "a bootout that fails while the old service is still stopping waits for it to go before starting the new one",
+    );
   });
 
   it("lets the new installer stop the old service it replaces", () => {
@@ -339,7 +378,7 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
 
   it("is a minor version above the minimum Orbit accepts, which stays put", () => {
     assert.equal(MINIMUM_AGENT_VERSION, "2.1.0");
-    assert.equal(AGENT_VERSION, "2.2.0");
+    assert.equal(AGENT_VERSION, "2.2.1");
     assert.equal(versionBefore(AGENT_VERSION, MINIMUM_AGENT_VERSION), false);
   });
 });

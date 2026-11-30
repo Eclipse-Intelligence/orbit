@@ -129,9 +129,9 @@ function notStarted(plist: string) {
 }
 
 export async function replaceService(run: Launchctl, domain: string, plist: string, stopStrays: () => void, wait: Wait = pause) {
-  const bootedOut = run(["bootout", domain, plist]);
+  run(["bootout", domain, plist]);
   stopStrays();
-  if (bootedOut) await serviceGone(run, domain, plist, wait);
+  await serviceGone(run, domain, plist, wait);
   await startService(run, domain, plist, wait);
 }
 

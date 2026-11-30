@@ -46,8 +46,10 @@ function converter(convert: ConvertImage | null | undefined) {
 
 async function asJpeg(image: CompanionImage, saved: Saved, convert: ConvertImage | null): Promise<{ path: string; bytes: Buffer } | null> {
   if (!convert) return null;
-  const output = join(saved.files, `${image.fileId}-${safeName(image.name).replace(/\.[^.]*$/, "")}.jpg`);
+  const folder = join(saved.files, "converted");
+  const output = join(folder, `${image.fileId}-${safeName(image.name).replace(/\.[^.]*$/, "")}.jpg`);
   try {
+    await mkdir(folder, { recursive: true, mode: 0o700 });
     await convert(saved.saved, output);
     return { path: output, bytes: await readFile(output) };
   } catch {

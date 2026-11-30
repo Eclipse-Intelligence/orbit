@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import { after, before, describe, it } from "node:test";
 import { connect, RpcError, startAppServer, withTail, type AppServer, type NotificationHandler, type ServerRequestHandler } from "@/companion/src/app-server";
-import { ALLOW, ALLOW_SESSION, CANCEL, WRONG_THREAD, codexEnv, readCodexAccount, runCodexSession, threadConfig } from "@/companion/src/codex";
+import { ALLOW, ALLOW_SESSION, CANCEL, WRONG_THREAD, codexEnv, readCodexAccount, resultOf, runCodexSession, threadConfig } from "@/companion/src/codex";
 import { startOrbitMcp } from "@/companion/src/orbit-mcp";
 import { promptHash } from "@/companion/src/prompt-hash";
 import { readRules, removeRules } from "@/companion/src/rules";
@@ -330,7 +330,7 @@ describe("Codex through the app server: threads and input", () => {
     const input = codex.requests.find((request) => request.method === "turn/start")!.params.input as Params[];
     assert.deepEqual(input[0], { type: "text", text: "What's this?", text_elements: [] });
     assert.deepEqual(input[1], { type: "localImage", path: join(folder, "files", "f1-shot.png") });
-    assert.deepEqual(input[2], { type: "localImage", path: join(folder, "files", "f2-photo.jpg") });
+    assert.deepEqual(input[2], { type: "localImage", path: join(folder, "files", "converted", "f2-photo.jpg") });
     assert.deepEqual(converted, [join(folder, "files", "f2-photo.heic")]);
   });
 
@@ -1745,5 +1745,106 @@ describe("ChatGPT chats on Orbit Agent", () => {
     assert.equal(summary.rulesOmitted, rules.length - summary.rules.length);
     await saveAgentAccounts(auth, { rules: [["npm", "test"]] });
     assert.equal((await listCompanions(owner)).find((companion) => companion.id === auth.companionId)!.rulesOmitted, 0);
+  });
+});
+
+describe("Codex review rules", () => {
+  it("marks a waiting message as delivered only once Codex accepts the turn that carries it", async () => {
+    const api = fakeApi();
+    const codex = fakeCodex({
+      turns: [
+        async (fake, turn) => {
+          api.steerQueue.push({ id: "11111111-1111-4111-8111-111111111111", text: "Also Beta", images: [], composed: true });
+          await until(() => api.steerQueue.length === 0, "the steer to be read");
+          fake.finish(turn.id);
+        },
+      ],
+    });
+    const request = codex.server.request;
+    let starts = 0;
+    codex.server.request = async <T,>(method: string, params: unknown): Promise<T> => {
+      if (method === "turn/steer") throw new RpcError("no active turn to steer", -32600);
+      if (method === "turn/start" && ++starts === 2) throw new RpcError("Input too large.", -32600);
+      return request<T>(method, params);
+    };
+    await assert.rejects(run(codex, api), /Input too large/);
+    assert.deepEqual(
+      api.posts.filter((post) => post.kind === "steered"),
+      [],
+      "a refused turn leaves the message waiting for the next job",
+    );
+
+    const accepted = fakeApi();
+    const ok = fakeCodex({
+      turns: [
+        async (fake, turn) => {
+          accepted.steerQueue.push(
+            { id: "22222222-2222-4222-8222-222222222222", text: "One", images: [], composed: true },
+            { id: "33333333-3333-4333-8333-333333333333", text: "Two", images: [], composed: true },
+          );
+          await until(() => accepted.steerQueue.length === 0, "the steers to be read");
+          fake.finish(turn.id);
+        },
+      ],
+    });
+    const okRequest = ok.server.request;
+    ok.server.request = async <T,>(method: string, params: unknown): Promise<T> => {
+      if (method === "turn/steer") throw new RpcError("no active turn to steer", -32600);
+      return okRequest<T>(method, params);
+    };
+    await run(ok, accepted);
+    assert.deepEqual(
+      accepted.posts.filter((post) => post.kind === "steered").map((post) => (post as { id: string }).id),
+      ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"],
+    );
+  });
+
+  it("runs a command after a lost thread without a turn on the history alone", async () => {
+    const history = { id: "ctx", text: "Earlier in this conversation:\n<conversation>\n<user>\nPlan it\n</user>\n</conversation>", images: [], composed: true, query: false as const };
+    const typed = fakeCodex();
+    const typedApi = fakeApi({ messages: [history, { id: "cmd", text: "/review", images: [], composed: false }], through: 6, fresh: true });
+    await run(typed, typedApi);
+    const turns = typed.requests.filter((request) => request.method === "turn/start");
+    assert.equal(turns.length, 1, "the history goes with the command in one turn");
+    assert.deepEqual(turns[0].params.input, [
+      { type: "text", text: history.text, text_elements: [] },
+      { type: "text", text: "/review", text_elements: [] },
+    ]);
+
+    const compacted = fakeCodex();
+    const compactApi = fakeApi({ messages: [history, { id: "cmd", text: "/compact", images: [], composed: false }], through: 6, fresh: true });
+    await run(compacted, compactApi);
+    assert.ok(!compacted.requests.some((request) => ["turn/start", "thread/compact/start", "thread/start"].includes(request.method)), "nothing to compact on a lost thread");
+    assert.deepEqual(compactApi.posts, [], "the history waits for the next message");
+
+    const cleared = fakeCodex();
+    const clearApi = fakeApi({ messages: [history, { id: "cmd", text: "/clear", images: [], composed: false }], through: 6, fresh: true });
+    await run(cleared, clearApi);
+    assert.ok(!cleared.requests.some((request) => request.method === "turn/start"));
+    assert.equal(cleared.requests.filter((request) => request.method === "thread/start").length, 1);
+  });
+
+  it("stops waiting for a Codex that never finishes starting when the job is stopped", async () => {
+    const stop = new AbortController();
+    let closed = false;
+    const late = fakeCodex();
+    let hand: (server: AppServer) => void = () => undefined;
+    const starting = new Promise<AppServer>((resolve) => {
+      hand = resolve;
+    });
+    const session = runCodexSession(job(), { start: () => starting, api: fakeApi(), folder, signal: stop.signal });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    stop.abort(new Error("Stopped in Orbit."));
+    await assert.rejects(session, /Stopped in Orbit/);
+    hand({ ...late.server, close: () => void (closed = true) });
+    await until(() => closed, "the late Codex to be closed");
+  });
+
+  it("keeps a generated image out of the step's saved result", () => {
+    const image = "iVBORw0KGgo".repeat(100_000);
+    const result = resultOf({ id: "ig1", type: "imageGeneration", status: "completed", revisedPrompt: "A red bus", savedPath: "/tmp/bus.png", result: image });
+    assert.ok(!result.content.includes(image.slice(0, 50)));
+    assert.deepEqual(JSON.parse(result.content), { status: "completed", revisedPrompt: "A red bus", savedPath: "/tmp/bus.png" });
+    assert.equal(result.isError, false);
   });
 });
