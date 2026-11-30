@@ -1,25 +1,26 @@
-import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, getSessionInfo, query, tool } from "@anthropic-ai/claude-agent-sdk";
 import type { AccountInfo, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { spawn } from "node:child_process";
 import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { ApiError, createApi, type Api } from "./api";
-import { clearConfig, loadConfig, prepareWorkspace, saveConfig } from "./config";
+import { CLAUDE_DIR, chatFolder, clearConfig, loadConfig, prepareChats, prepareClaude, saveConfig } from "./config";
 import { installLaunchAgent, LOG_FILE, uninstallLaunchAgent } from "./launch";
 import type { CompanionJob } from "./protocol";
-import { cleanEnv, runTurn, type Sdk } from "./turn";
 import { AGENT_VERSION } from "./release";
+import { STRIPPED_ENV, cleanEnv, runSession, type Sdk } from "./turn";
 
 const VERSION = AGENT_VERSION;
 const DRAFT_EVERY_MS = 500;
 const DEFAULT_URL = "https://orbit.geteclipse.co";
 const ACCOUNT_TIMEOUT_MS = 45_000;
 const HEARTBEAT_MS = 15_000;
-const sdk: Sdk = { query, createSdkMcpServer, tool };
+const sdk: Sdk = { query, createSdkMcpServer, tool, getSessionInfo };
 
-type Args = { pair?: string; url?: string; name?: string; logout: boolean; help: boolean; version: boolean; install: boolean; uninstall: boolean };
+type Args = { pair?: string; url?: string; name?: string; logout: boolean; help: boolean; version: boolean; install: boolean; uninstall: boolean; login: boolean };
 
 function parseArgs(argv: string[]): Args {
-  const args: Args = { logout: false, help: false, version: false, install: false, uninstall: false };
+  const args: Args = { logout: false, help: false, version: false, install: false, uninstall: false, login: false };
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
     const next = () => argv[++index];
@@ -29,6 +30,7 @@ function parseArgs(argv: string[]): Args {
     else if (value.startsWith("--url=")) args.url = value.slice(6);
     else if (value === "--name") args.name = next();
     else if (value === "--logout") args.logout = true;
+    else if (value === "--login") args.login = true;
     else if (value === "--install") args.install = true;
     else if (value === "--uninstall") args.uninstall = true;
     else if (value === "--help" || value === "-h") args.help = true;
@@ -77,6 +79,42 @@ async function claudeAccount(cwd: string): Promise<AccountInfo> {
   }
 }
 
+const LOGIN_HELP = `Sign in to Claude for Orbit Agent: run orbit-agent --login in Terminal, then type /login.`;
+
+async function signIn() {
+  log("Opening Claude Code to sign in. Type /login, follow the steps, then type /exit.");
+  const code = await new Promise<number | null>((resolve) => {
+    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_CONFIG_DIR: CLAUDE_DIR };
+    for (const key of STRIPPED_ENV) delete env[key];
+    const child = spawn("claude", [], { stdio: "inherit", env: env as unknown as NodeJS.ProcessEnv });
+    child.on("error", () => resolve(-1));
+    child.on("exit", (status) => resolve(status));
+  });
+  if (code === -1) stop("Couldn't start Claude Code. Install it from claude.com/code, then run orbit-agent --login again.");
+}
+
+function signedIn(account: AccountInfo) {
+  return Boolean(account.email || account.subscriptionType);
+}
+
+async function checkClaude(cwd: string, interactive: boolean) {
+  let account: AccountInfo;
+  try {
+    account = await claudeAccount(cwd);
+  } catch (error) {
+    stop(`Couldn't start Claude Code: ${error instanceof Error ? error.message : String(error)}\n${LOGIN_HELP}`);
+  }
+  if (!signedIn(account) && interactive) {
+    await signIn();
+    account = await claudeAccount(cwd).catch(() => account);
+  }
+  if (!signedIn(account)) stop(`Claude isn't signed in for Orbit Agent. ${LOGIN_HELP}`);
+  if (account.apiKeySource && account.apiKeySource !== "none") {
+    log(`Note: Claude Code is using an API key (${account.apiKeySource}), not your Claude plan.`);
+  }
+  return account;
+}
+
 async function pair(url: string, code: string, name: string) {
   const result = await createApi(url, null).pair(code, name);
   await saveConfig({ url, token: result.token, email: result.email });
@@ -84,14 +122,18 @@ async function pair(url: string, code: string, name: string) {
   return result.token;
 }
 
-let current: { api: Api; jobId: string; cancel: AbortController } | null = null;
+const running = new Map<string, { api: Api; cancel: AbortController; conversationId: string; done: Promise<void> }>();
 let stopping = false;
 
-async function handle(api: Api, job: CompanionJob, cwd: string) {
+function isCancelled(error: unknown) {
+  return error instanceof ApiError && (error.status === 409 || error.status === 404 || error.status === 401 || error.status === 426);
+}
+
+async function handle(api: Api, job: CompanionJob, chats: string) {
   const started = Date.now();
   const cancel = new AbortController();
   const cancelled = (error: unknown) => {
-    if (error instanceof ApiError && error.status === 409) cancel.abort();
+    if (isCancelled(error)) cancel.abort();
   };
   const beat = setInterval(() => void api.heartbeat(job.id).catch(cancelled), HEARTBEAT_MS);
   let pending: string | null = null;
@@ -121,59 +163,52 @@ async function handle(api: Api, job: CompanionJob, cwd: string) {
       });
   };
   let steering = true;
-  const steers = async () => {
-    if (!steering || cancel.signal.aborted) return [];
-    try {
-      return (await api.messages(job.id)).messages;
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) steering = false;
-      cancelled(error);
-      return [];
-    }
-  };
-  let webSteps: Promise<unknown> = Promise.resolve();
-  current = { api, jobId: job.id, cancel };
+  let finish = () => {};
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const earlier = [...running.values()].filter((work) => work.conversationId === job.conversationId);
+  running.set(job.id, { api, cancel, conversationId: job.conversationId, done });
   log(`Answering on ${job.request.model}…`);
   try {
-    const result = await runTurn(job.request, {
+    for (const work of earlier) work.cancel.abort();
+    await Promise.all(earlier.map((work) => work.done));
+    const folder = await chatFolder(chats, job.conversationId);
+    const ending = await runSession(job, {
       sdk,
-      cwd,
+      folder,
       env: process.env,
       signal: cancel.signal,
-      callTool: (call) =>
-        api.tool(job.id, call).catch((error: unknown) => {
-          cancelled(error);
-          throw error;
-        }),
+      fatal: isCancelled,
       onTool: (name) => log(`  ${name}`),
-      steers,
       onDraft: (text) => {
         pending = text;
         flush();
       },
-      onWebStep: (step) => {
-        if (step.status === "running") log("  web search");
-        const send = () => api.webStep(job.id, step);
-        const attempts = step.status === "done" ? 3 : 1;
-        webSteps = webSteps.then(async () => {
-          for (let attempt = 1; attempt <= attempts; attempt += 1) {
-            try {
-              await send();
-              return;
-            } catch (error) {
-              cancelled(error);
-              if (error instanceof ApiError && error.status >= 400 && error.status < 500) return;
-            }
+      api: {
+        open: (sessionFound) => api.open(job.id, sessionFound),
+        steps: (posts) => api.steps(job.id, posts),
+        permission: (permission) => api.permission(job.id, permission),
+        wait: (toolUseId) => api.wait(job.id, toolUseId),
+        tool: (call) => api.tool(job.id, call),
+        steers: async () => {
+          if (!steering || cancel.signal.aborted) return [];
+          try {
+            return (await api.messages(job.id)).messages;
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 404) steering = false;
+            cancelled(error);
+            return [];
           }
-        });
+        },
       },
     });
     if (cancel.signal.aborted) throw new ApiError("That question was cancelled in Orbit.", 409);
-    await api.complete(job.id, result);
+    await api.complete(job.id, ending);
     log(`Done in ${Math.round((Date.now() - started) / 1000)}s.`);
   } catch (error) {
     if (stopping) return;
-    if (cancel.signal.aborted || (error instanceof ApiError && error.status === 409)) {
+    if (cancel.signal.aborted || isCancelled(error)) {
       log("That question was cancelled in Orbit.");
       return;
     }
@@ -184,7 +219,8 @@ async function handle(api: Api, job: CompanionJob, cwd: string) {
     clearInterval(beat);
     if (waiting) clearTimeout(waiting);
     pending = null;
-    current = null;
+    running.delete(job.id);
+    finish();
   }
 }
 
@@ -194,11 +230,12 @@ async function shutdown() {
   if (stopping) return;
   stopping = true;
   log("Stopped.");
-  const working = current;
-  if (working) {
-    working.cancel.abort();
-    await working.api.fail(working.jobId, STOPPED_ON_MAC, 5_000).catch(() => undefined);
-  }
+  await Promise.all(
+    [...running.entries()].map(async ([jobId, work]) => {
+      work.cancel.abort();
+      await work.api.fail(jobId, STOPPED_ON_MAC, 5_000).catch(() => undefined);
+    }),
+  );
   process.exit(0);
 }
 
@@ -206,7 +243,7 @@ async function hold(): Promise<never> {
   return new Promise<never>(() => undefined);
 }
 
-async function serve(api: Api, cwd: string) {
+async function serve(api: Api, chats: string) {
   let backoff = 1_000;
   for (;;) {
     if (stopping) await hold();
@@ -217,7 +254,7 @@ async function serve(api: Api, cwd: string) {
         if (job) await api.fail(job.id, STOPPED_ON_MAC, 5_000).catch(() => undefined);
         await hold();
       }
-      if (job) await handle(api, job, cwd);
+      if (job) void handle(api, job, chats);
       else if (retryAfterMs && retryAfterMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfterMs, 60_000)));
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -240,10 +277,11 @@ async function main() {
   if (args.help) {
     process.stdout.write(
       [
-        "orbit-agent: answers Orbit assistant questions with your own Claude Code login.",
+        "orbit-agent: answers Orbit assistant questions with your own Claude login.",
         "",
         "  orbit-agent --pair CODE   pair this Mac using the code from Orbit › Settings › Connections",
         "  orbit-agent               start answering (after pairing)",
+        "  orbit-agent --login       sign in to Claude for Orbit Agent",
         "  orbit-agent --install     keep it running: start at login and restart if it stops (Mac)",
         "  orbit-agent --uninstall   stop starting at login",
         "  orbit-agent --logout      forget this Mac's pairing (and stop starting at login)",
@@ -267,6 +305,15 @@ async function main() {
     return;
   }
 
+  await prepareClaude();
+  const chats = await prepareChats();
+  if (args.login) {
+    await signIn();
+    await checkClaude(chats, false);
+    log("Signed in to Claude for Orbit Agent.");
+    return;
+  }
+
   const saved = await loadConfig();
   const url = (args.url ?? saved.url ?? DEFAULT_URL).replace(/\/+$/, "");
   let token = args.pair ? null : (saved.token ?? null);
@@ -281,6 +328,9 @@ async function main() {
     }
   }
 
+  log("Checking Claude Code…");
+  const account = await checkClaude(chats, process.stdin.isTTY === true);
+
   if (args.install) {
     try {
       await installLaunchAgent(url);
@@ -291,25 +341,11 @@ async function main() {
     return;
   }
 
-  const cwd = await prepareWorkspace();
-  log("Checking Claude Code…");
-  let account: AccountInfo;
-  try {
-    account = await claudeAccount(cwd);
-  } catch (error) {
-    stop(`Couldn't start Claude Code: ${error instanceof Error ? error.message : String(error)}\nInstall Claude Code and sign in by running \`claude\` then \`/login\`.`);
-  }
-  if (!account.email && !account.subscriptionType) {
-    stop("Claude Code isn't signed in. Run `claude`, then `/login`, then start orbit-agent again.");
-  }
-  if (account.apiKeySource && account.apiKeySource !== "none") {
-    log(`Note: Claude Code is using an API key (${account.apiKeySource}), not your Claude plan.`);
-  }
-
   const api = createApi(url, token);
   let me;
   try {
     me = await api.me();
+    await api.start();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       await clearConfig();
@@ -327,7 +363,7 @@ async function main() {
   );
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
-  await serve(api, cwd);
+  await serve(api, chats);
 }
 
 main().catch((error) => stop(error instanceof Error ? error.message : String(error)));

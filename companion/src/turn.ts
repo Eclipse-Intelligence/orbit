@@ -1,47 +1,61 @@
-import { randomUUID } from "node:crypto";
-import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { CanUseTool, Options, PermissionResult, PermissionUpdate, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
+import { imageBlock, type ConvertImage, type ImageBlock, type TextBlock } from "./images";
+import { createOutbox, type Outbox } from "./outbox";
 import type {
   CompanionCall,
-  CompanionRequest,
-  CompanionResult,
+  CompanionDecision,
+  CompanionEnding,
+  CompanionInput,
+  CompanionJob,
+  CompanionMessage,
+  CompanionPermission,
+  CompanionPost,
   CompanionSource,
   CompanionSteer,
-  CompanionSteered,
-  CompanionStep,
   CompanionToolResult,
-  CompanionWebStep,
+  CompanionWait,
+  GrantedPermission,
+  StepCall,
 } from "./protocol";
-import { PROPOSED } from "./protocol";
 import { shapeFor } from "./schema";
 
-export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool">;
+export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool" | "getSessionInfo">;
 
-type TurnDeps = {
+export type SessionApi = {
+  open: (sessionFound: boolean) => Promise<CompanionInput>;
+  steps: (posts: CompanionPost[]) => Promise<unknown>;
+  permission: (permission: CompanionPermission) => Promise<CompanionWait>;
+  wait: (toolUseId: string) => Promise<CompanionWait>;
+  tool: (call: CompanionCall) => Promise<CompanionToolResult>;
+  steers?: () => Promise<CompanionSteer[]>;
+};
+
+export type SessionDeps = {
   sdk: Sdk;
-  callTool: (call: CompanionCall) => Promise<CompanionToolResult>;
-  cwd: string;
+  api: SessionApi;
+  folder: string;
   env: Record<string, string | undefined>;
   signal?: AbortSignal;
+  fatal?: (error: unknown) => boolean;
   onTool?: (name: string) => void;
   onDraft?: (text: string) => void;
-  onWebStep?: (step: CompanionWebStep) => void;
-  steers?: () => Promise<CompanionSteer[]>;
   steerEveryMs?: number;
+  retryMs?: number;
+  fetchImpl?: typeof fetch;
+  convert?: ConvertImage | null;
+  outbox?: { partChars?: number; batchBytes?: number };
 };
+
+export type SessionEnding = CompanionEnding & { reply: string | null };
 
 const SERVER = "orbit";
 const PREFIX = `mcp__${SERVER}__`;
-const MAX_TURNS = 40;
-const MCP_OUTPUT_TOKENS = "60000";
 const STEER_EVERY_MS = 3_000;
+const RETRY_MS = 2_000;
+const TOOL_USE_KEY = "claudecode/toolUseId";
 
-export const STOPPED = "Stopped after a lot of steps. Say \"carry on\" or narrow the question.";
-export const CUT_OFF = "The answer was cut off. Ask me to continue.";
-
-export { PROPOSED };
-
-const STRIPPED_ENV = [
+export const STRIPPED_ENV = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
@@ -58,32 +72,16 @@ export function cleanEnv(env: Record<string, string | undefined>) {
   return copy;
 }
 
-function turnOptions(request: CompanionRequest, server: Options["mcpServers"], deps: Pick<TurnDeps, "cwd" | "env">, abort: AbortController): Options {
-  const web = request.webSearch ? ["WebSearch"] : [];
-  return {
-    model: request.model,
-    effort: request.effort,
-    systemPrompt: request.system,
-    tools: web,
-    allowedTools: [...request.tools.map((tool) => `${PREFIX}${tool.name}`), ...web],
-    mcpServers: server,
-    strictMcpConfig: true,
-    settingSources: [],
-    cwd: deps.cwd,
-    permissionMode: "dontAsk",
-    persistSession: false,
-    includePartialMessages: true,
-    maxTurns: MAX_TURNS,
-    env: { ...cleanEnv(deps.env), MAX_MCP_OUTPUT_TOKENS: MCP_OUTPUT_TOKENS },
-    abortController: abort,
-  };
-}
-
 function text(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
-    .map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))
+    .map((part) => {
+      if (!part || typeof part !== "object") return "";
+      const block = part as { type?: unknown; text?: unknown };
+      if (typeof block.text === "string") return block.text;
+      return block.type === "image" ? "[image]" : "";
+    })
     .join("");
 }
 
@@ -100,23 +98,36 @@ function collectSources(value: unknown, into: Map<string, CompanionSource>, dept
   for (const nested of Object.values(record)) collectSources(nested, into, depth + 1);
 }
 
-function userMessage(id: string, text: string, composed = false): SDKUserMessage {
-  return {
-    type: "user",
-    message: { role: "user", content: text },
-    parent_tool_use_id: null,
-    uuid: id as SDKUserMessage["uuid"],
-    ...(composed ? { client_composed: true as const } : {}),
-  };
-}
-
 function echoedIds(message: unknown) {
   const ids = (message as { user_message_uuids?: unknown }).user_message_uuids;
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
 }
 
-function inbox(first: SDKUserMessage) {
-  const queue: SDKUserMessage[] = [first];
+export function permissionRules(granted: GrantedPermission[]) {
+  return granted.flatMap((entry) =>
+    entry.type === "addRules" ? entry.rules.map((rule) => (rule.ruleContent ? `${rule.toolName}(${rule.ruleContent})` : rule.toolName)) : [],
+  );
+}
+
+export function grantedFromSuggestions(suggestions: PermissionUpdate[] | undefined): GrantedPermission[] {
+  return (suggestions ?? []).flatMap((entry): GrantedPermission[] => {
+    if (entry.type === "addRules" && entry.behavior === "allow" && entry.rules.length > 0) return [{ type: "addRules", rules: entry.rules, behavior: "allow" }];
+    if (entry.type === "addDirectories" && entry.directories.length > 0) return [{ type: "addDirectories", directories: entry.directories }];
+    if (entry.type === "setMode" && entry.mode === "acceptEdits") return [{ type: "setMode", mode: "acceptEdits" }];
+    return [];
+  });
+}
+
+function sdkUpdates(granted: GrantedPermission[]): PermissionUpdate[] {
+  return granted.map((entry): PermissionUpdate => {
+    if (entry.type === "addRules") return { type: "addRules", rules: entry.rules, behavior: "allow", destination: "session" };
+    if (entry.type === "addDirectories") return { type: "addDirectories", directories: entry.directories, destination: "session" };
+    return { type: "setMode", mode: entry.mode, destination: "session" };
+  });
+}
+
+function inbox() {
+  const queue: SDKUserMessage[] = [];
   let wake: (() => void) | null = null;
   let closed = false;
   async function* messages(): AsyncGenerator<SDKUserMessage> {
@@ -151,48 +162,175 @@ function inbox(first: SDKUserMessage) {
   };
 }
 
-export async function runTurn(request: CompanionRequest, deps: TurnDeps): Promise<CompanionResult> {
+async function userMessage(message: CompanionMessage, folder: string, deps: Pick<SessionDeps, "fetchImpl" | "convert">): Promise<SDKUserMessage> {
+  if (message.command) {
+    return { type: "user", message: { role: "user", content: message.text }, parent_tool_use_id: null, uuid: message.id as SDKUserMessage["uuid"] };
+  }
+  const blocks: (TextBlock | ImageBlock)[] = [];
+  for (const image of message.images) blocks.push(await imageBlock(image, folder, deps));
+  const content = blocks.length > 0 ? [{ type: "text" as const, text: message.text }, ...blocks] : message.text;
+  return {
+    type: "user",
+    message: { role: "user", content },
+    parent_tool_use_id: null,
+    uuid: message.id as SDKUserMessage["uuid"],
+    client_composed: true,
+  };
+}
+
+function wait(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
+async function retrying<T>(work: () => Promise<T>, deps: { signal: AbortSignal; fatal: (error: unknown) => boolean; retryMs: number }): Promise<T> {
+  for (;;) {
+    try {
+      return await work();
+    } catch (error) {
+      if (deps.fatal(error) || deps.signal.aborted) throw error;
+      await wait(deps.retryMs, deps.signal);
+      if (deps.signal.aborted) throw error;
+    }
+  }
+}
+
+function toPermissionResult(decision: CompanionDecision, input: Record<string, unknown>, toolUseID: string): PermissionResult {
+  if (decision.behavior === "deny") return { behavior: "deny", message: decision.message, toolUseID };
+  const granted = decision.granted ?? [];
+  return {
+    behavior: "allow",
+    updatedInput: decision.updatedInput ?? input,
+    toolUseID,
+    ...(granted.length > 0 ? { updatedPermissions: sdkUpdates(granted), decisionClassification: "user_permanent" as const } : {}),
+  };
+}
+
+export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<SessionEnding> {
+  const { request } = job;
+  const abort = new AbortController();
+  deps.signal?.addEventListener("abort", () => abort.abort(deps.signal?.reason), { once: true });
+  const fatal = deps.fatal ?? (() => false);
+  const retryMs = deps.retryMs ?? RETRY_MS;
+  const guard = { signal: abort.signal, fatal, retryMs };
+
+  const found = job.sessionId ? await deps.sdk.getSessionInfo(job.sessionId, { dir: deps.folder }).catch(() => undefined) : undefined;
+  const sessionFound = Boolean(found);
+  const input = await retrying(() => deps.api.open(sessionFound), guard);
+  if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
+
+  const outbox: Outbox = createOutbox({
+    send: (posts) => deps.api.steps(posts),
+    fatal,
+    onFatal: () => abort.abort(),
+    signal: abort.signal,
+    ...deps.outbox,
+  });
+
+  const writes = new Set(request.tools.filter((tool) => tool.write).map((tool) => tool.name));
   const server = deps.sdk.createSdkMcpServer({
     name: SERVER,
-    version: "1.0.0",
+    version: "2.0.0",
     tools: request.tools.map((definition) =>
-      deps.sdk.tool(definition.name, definition.description, shapeFor(definition.parameters), async (args) => {
-        if (definition.write) return { content: [{ type: "text" as const, text: PROPOSED }] };
+      deps.sdk.tool(definition.name, definition.description, shapeFor(definition.parameters), async (args, extra) => {
+        const meta = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
+        const toolUseId = typeof meta?.[TOOL_USE_KEY] === "string" ? (meta[TOOL_USE_KEY] as string) : "";
         deps.onTool?.(definition.name);
-        const result = await deps.callTool({ id: randomUUID(), name: definition.name, arguments: JSON.stringify(args ?? {}) });
+        const result = await retrying(() => deps.api.tool({ id: toolUseId, name: definition.name, arguments: JSON.stringify(args ?? {}) }), guard);
         return { content: [{ type: "text" as const, text: result.content }], isError: result.isError };
       }),
     ),
   });
+  const orbit = { ...server, tools: [...writes].map((name) => ({ name, permission_policy: "always_ask" as const })) };
 
-  const abort = new AbortController();
-  deps.signal?.addEventListener("abort", () => abort.abort(), { once: true });
-  const steps = new Map<string, CompanionStep>();
-  const results: Record<string, CompanionToolResult> = {};
-  const sources = new Map<string, CompanionSource>();
+  const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
+    try {
+      await outbox.flush();
+      const permission: CompanionPermission = {
+        toolUseId: options.toolUseID,
+        toolName,
+        input: toolInput,
+        title: options.title,
+        displayName: options.displayName,
+        description: options.description,
+        decisionReason: options.decisionReason,
+        blockedPath: options.blockedPath,
+        granted: options.suppressAlwaysAllowRule ? [] : grantedFromSuggestions(options.suggestions),
+        orbit: toolName.startsWith(PREFIX) && (!options.mcpServer || (options.mcpServer.name === SERVER && options.mcpServer.source === "sdk")),
+        subagent: Boolean(options.agentID),
+      };
+      let { decision } = await retrying(() => deps.api.permission(permission), guard);
+      while (!decision) ({ decision } = await retrying(() => deps.api.wait(options.toolUseID), guard));
+      return toPermissionResult(decision, toolInput, options.toolUseID);
+    } catch (error) {
+      if (fatal(error)) abort.abort();
+      return { behavior: "deny", message: "Orbit stopped this.", interrupt: true, toolUseID: options.toolUseID };
+    }
+  };
+
+  const granted = request.granted ?? [];
+  const web = request.webSearch ? [] : ["WebSearch"];
+  const options: Options = {
+    model: request.model,
+    effort: request.effort,
+    systemPrompt: { type: "preset", preset: "claude_code", append: request.system },
+    cwd: deps.folder,
+    ...(sessionFound && job.sessionId ? { resume: job.sessionId } : {}),
+    mcpServers: { [SERVER]: orbit },
+    allowedTools: [...request.tools.filter((tool) => !tool.write).map((tool) => `${PREFIX}${tool.name}`), ...permissionRules(granted)],
+    disallowedTools: web,
+    permissionMode: granted.some((entry) => entry.type === "setMode") ? "acceptEdits" : "default",
+    additionalDirectories: granted.flatMap((entry) => (entry.type === "addDirectories" ? entry.directories : [])),
+    canUseTool,
+    includePartialMessages: true,
+    env: cleanEnv(deps.env),
+    abortController: abort,
+  };
+
+  const queue = inbox();
+  for (const message of input.messages) queue.push(await userMessage(message, deps.folder, deps));
+
+  const steps = new Map<string, { text: string; calls: StepCall[] }>();
   const webCalls = new Set<string>();
+  const sources = new Map<string, CompanionSource>();
+  const pushed = new Set<string>();
+  const folded = new Set<string>(input.messages.map((message) => message.id));
+  let sessionId: string | null = null;
   let model: string | null = null;
   let usage: Record<string, unknown> | null = null;
   let failure: string | null = null;
-  let stopped = false;
   let cutOff = false;
   let turnCut = false;
-
+  let wrote = false;
+  let lastResult: string | null = null;
   let draft = "";
-  const input = deps.steers ? inbox(userMessage(randomUUID(), request.prompt)) : null;
-  const pushed: CompanionSteered[] = [];
-  const seenSteers = new Set<string>();
-  const consumed = new Set<string>();
-  let started = 0;
+
+  const fold = (ids: string[]) => {
+    for (const id of ids) {
+      if (!pushed.has(id) || folded.has(id)) continue;
+      folded.add(id);
+      outbox.push({ kind: "steered", id });
+    }
+  };
+
   let polling = false;
   const poll = async () => {
-    if (!deps.steers || !input || input.closed || polling) return;
+    if (!deps.api.steers || queue.closed || polling) return;
     polling = true;
     try {
-      for (const steer of await deps.steers()) {
-        if (seenSteers.has(steer.id) || input.closed) continue;
-        seenSteers.add(steer.id);
-        if (input.push(userMessage(steer.id, steer.text, true))) pushed.push({ id: steer.id, step: started });
+      for (const steer of await deps.api.steers()) {
+        if (pushed.has(steer.id) || queue.closed) continue;
+        pushed.add(steer.id);
+        queue.push(await userMessage({ ...steer, command: false }, deps.folder, deps));
       }
     } catch {
       return;
@@ -200,79 +338,75 @@ export async function runTurn(request: CompanionRequest, deps: TurnDeps): Promis
       polling = false;
     }
   };
-  const timer = input ? setInterval(() => void poll(), deps.steerEveryMs ?? STEER_EVERY_MS) : null;
-  abort.signal.addEventListener("abort", () => input?.close(), { once: true });
-  const stream = deps.sdk.query({ prompt: input ? input.messages() : request.prompt, options: turnOptions(request, { [SERVER]: server }, deps, abort) });
+  const timer = deps.api.steers ? setInterval(() => void poll(), deps.steerEveryMs ?? STEER_EVERY_MS) : null;
+  abort.signal.addEventListener("abort", () => queue.close(), { once: true });
+
+  const stream = deps.sdk.query({ prompt: queue.messages(), options });
   try {
     for await (const message of stream as AsyncIterable<SDKMessage>) {
-      if (message.type === "stream_event") {
+      if (message.type === "system" && message.subtype === "init") {
+        if (message.session_id && message.session_id !== sessionId) {
+          sessionId = message.session_id;
+          outbox.push({ kind: "session", sessionId, through: input.through });
+        }
+      } else if (message.type === "stream_event") {
         if (message.parent_tool_use_id) continue;
         const event = message.event as { type?: string; delta?: { type?: string; text?: string } };
-        if (event.type === "message_start") {
-          draft = "";
-          started += 1;
-        } else if (event.type === "content_block_delta" && event.delta?.type === "text_delta" && event.delta.text) {
+        if (event.type === "message_start") draft = "";
+        else if (event.type === "content_block_delta" && event.delta?.type === "text_delta" && event.delta.text) {
           draft += event.delta.text;
           deps.onDraft?.(draft);
         }
       } else if (message.type === "assistant") {
         if (message.parent_tool_use_id) continue;
+        fold(echoedIds(message));
         const id = message.message.id ?? message.uuid;
         const step = steps.get(id) ?? { text: "", calls: [] };
         steps.set(id, step);
         model = message.message.model ?? model;
         if (message.error === "max_output_tokens") turnCut = true;
-        for (const echoed of echoedIds(message)) {
-          const entry = pushed.find((item) => item.id === echoed);
-          if (entry && !consumed.has(echoed)) entry.step = [...steps.keys()].indexOf(id);
-          consumed.add(echoed);
-        }
+        let changed = false;
         for (const block of message.message.content ?? []) {
           if (block.type === "text" && block.text) {
             step.text = step.text ? `${step.text}\n\n${block.text}` : block.text;
-          } else if (block.type === "tool_use") {
-            if (block.name.startsWith(PREFIX)) {
-              step.calls.push({ id: block.id, name: block.name.slice(PREFIX.length), arguments: JSON.stringify(block.input ?? {}) });
-            } else if (block.name === "WebSearch" && !webCalls.has(block.id)) {
-              webCalls.add(block.id);
-              deps.onWebStep?.({ id: block.id, status: "running" });
-            }
+            changed = true;
+            wrote = true;
+          } else if (block.type === "tool_use" && !step.calls.some((call) => call.id === block.id)) {
+            step.calls.push({ id: block.id, name: block.name, input: (block.input ?? {}) as Record<string, unknown> });
+            if (block.name === "WebSearch") webCalls.add(block.id);
+            changed = true;
           }
         }
+        if (changed) outbox.push({ kind: "step", key: id, text: step.text, calls: step.calls });
       } else if (message.type === "user") {
         if (message.parent_tool_use_id) continue;
         const content = message.message.content;
         if (!Array.isArray(content)) continue;
         for (const block of content) {
           if (block.type !== "tool_result") continue;
-          if (webCalls.has(block.tool_use_id)) {
-            deps.onWebStep?.({ id: block.tool_use_id, status: "done" });
-            collectSources(message.tool_use_result, sources);
-            continue;
-          }
-          results[block.tool_use_id] = { content: text(block.content), isError: block.is_error === true };
+          if (webCalls.has(block.tool_use_id)) collectSources(message.tool_use_result, sources);
+          const name = [...steps.values()].flatMap((step) => step.calls).find((call) => call.id === block.tool_use_id)?.name ?? "tool";
+          outbox.push({ kind: "result", key: block.tool_use_id, name, content: text(block.content), isError: block.is_error === true });
         }
       } else if (message.type === "result") {
+        fold(echoedIds(message));
         usage = (message.usage as unknown as Record<string, unknown>) ?? null;
         cutOff = turnCut || message.stop_reason === "max_tokens";
         turnCut = false;
-        stopped = message.subtype === "error_max_turns";
         failure = null;
-        if (stopped) failure = null;
-        else if (message.subtype !== "success") failure = message.errors.join(" ") || "Claude Code stopped before finishing.";
+        if (message.subtype !== "success") failure = message.errors.join(" ") || "Claude Code stopped before finishing.";
         else if (message.is_error && !cutOff) failure = message.result || "Claude Code couldn't answer.";
-        for (const echoed of echoedIds(message)) consumed.add(echoed);
+        else lastResult = message.result || null;
         const queued = (message as { queued_turn_count?: unknown }).queued_turn_count;
-        if (!(typeof queued === "number" && queued > 0)) input?.close();
+        if (!(typeof queued === "number" && queued > 0)) queue.close();
       }
     }
   } finally {
     if (timer) clearInterval(timer);
-    input?.close();
+    queue.close();
   }
+  await outbox.flush();
+  if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.");
   if (failure) throw new Error(failure);
-  const ending = stopped ? STOPPED : cutOff ? CUT_OFF : null;
-  const finished = ending ? [...steps.values(), { text: ending, calls: [] }] : [...steps.values()];
-  const steered = pushed.filter((entry) => consumed.has(entry.id));
-  return { steps: finished, results, sources: [...sources.values()], model, usage, ...(steered.length > 0 ? { steered } : {}) };
+  return { model, usage, sources: [...sources.values()], cutOff, reply: wrote ? null : lastResult };
 }

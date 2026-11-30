@@ -1,6 +1,8 @@
 import { readJson } from "@/lib/api/http";
 import { companionForJob } from "@/lib/companion/jobs";
-import { authenticateCompanion } from "@/lib/companion/pairing";
+import { SESSIONS_FROM_VERSION } from "@/companion/src/protocol";
+import { versionBefore } from "@/companion/src/release";
+import { AGENT_START_COMMAND, authenticateCompanion } from "@/lib/companion/pairing";
 import { CrmError } from "@/lib/crm/errors";
 import { query } from "@/lib/db/pool";
 
@@ -9,9 +11,12 @@ async function allow(key: string, limit: number, windowSeconds: number) {
   if (!result.rows[0]?.allowed) throw new CrmError("rate_limited", "Too many requests. Try again in a minute.", 429);
 }
 
-export async function requireCompanion(request: Request) {
+export const OUTDATED_AGENT = `This Orbit Agent is too old for Orbit. Update it by running this in Terminal: ${AGENT_START_COMMAND}`;
+
+export async function requireCompanion(request: Request, options: { anyVersion?: boolean } = {}) {
   const auth = await authenticateCompanion(request);
-  await allow(`companion:${auth.companionId}`, 600, 60);
+  await allow(`companion:${auth.companionId}`, 1200, 60);
+  if (!options.anyVersion && versionBefore(auth.version, SESSIONS_FROM_VERSION)) throw new CrmError("upgrade_required", OUTDATED_AGENT, 426);
   return auth;
 }
 

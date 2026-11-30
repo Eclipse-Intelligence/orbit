@@ -4,7 +4,9 @@ import { join } from "node:path";
 
 const CONFIG_DIR = join(homedir(), ".config", "orbit-agent");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
-const WORKSPACE_DIR = join(CONFIG_DIR, "workspace");
+export const CLAUDE_DIR = join(CONFIG_DIR, "claude");
+const CHATS_DIR = join(CONFIG_DIR, "chats");
+const KEEP_SESSIONS_DAYS = 36_500;
 
 type Config = { url: string; token: string; email: string | null };
 
@@ -26,7 +28,36 @@ export async function clearConfig() {
   await rm(CONFIG_FILE, { force: true });
 }
 
-export async function prepareWorkspace() {
-  await mkdir(WORKSPACE_DIR, { recursive: true, mode: 0o700 });
-  return WORKSPACE_DIR;
+export async function keepSessions(settingsFile: string) {
+  let settings: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(await readFile(settingsFile, "utf8")) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) settings = parsed as Record<string, unknown>;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (typeof settings.cleanupPeriodDays === "number" && settings.cleanupPeriodDays >= KEEP_SESSIONS_DAYS) return false;
+  await writeFile(settingsFile, `${JSON.stringify({ ...settings, cleanupPeriodDays: KEEP_SESSIONS_DAYS }, null, 2)}\n`, { mode: 0o600 });
+  return true;
+}
+
+export async function prepareClaude() {
+  await mkdir(CLAUDE_DIR, { recursive: true, mode: 0o700 });
+  await keepSessions(join(CLAUDE_DIR, "settings.json"));
+  process.env.CLAUDE_CONFIG_DIR = CLAUDE_DIR;
+  return CLAUDE_DIR;
+}
+
+export async function prepareChats() {
+  await mkdir(CHATS_DIR, { recursive: true, mode: 0o700 });
+  return CHATS_DIR;
+}
+
+const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function chatFolder(root: string, conversationId: string) {
+  if (!CHAT_ID.test(conversationId)) throw new Error("Orbit sent a chat id that isn't valid.");
+  const folder = join(root, conversationId.toLowerCase());
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  return folder;
 }

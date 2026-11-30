@@ -226,7 +226,7 @@ export type Names = (id: unknown) => string;
 
 type Defer = (work: () => Promise<unknown>) => void;
 
-type ToolContext = { callId?: string; deadline?: number; defer?: Defer; unattended?: boolean; approval?: DocApproval; multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean; fence?: string; loaded?: readonly ToolDomain[] };
+type ToolContext = { callId?: string; deadline?: number; defer?: Defer; unattended?: boolean; approval?: DocApproval; multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean; fence?: string; loaded?: readonly ToolDomain[]; seesImages?: boolean };
 
 function undoRefusal(reason: string) {
   return /^Can't undo:|can't be undone/i.test(reason) ? reason : `Can't be undone: ${reason}`;
@@ -3799,7 +3799,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "read_chat_file",
     label: "Reading an attached file",
     description:
-      "Read the text of a file the user attached in this chat, by its chat file id, 100,000 characters at a time. Works for PDF, Word, PowerPoint, Excel, text, CSV and HTML files. Start at offset 0 and pass nextOffset to keep reading. To read, review or check a whole file, keep going until nextOffset is null before answering. Images can't be seen: the result says so.",
+      "Read the text of a file the user attached in this chat, by its chat file id, 100,000 characters at a time. Works for PDF, Word, PowerPoint, Excel, text, CSV and HTML files. Start at offset 0 and pass nextOffset to keep reading. To read, review or check a whole file, keep going until nextOffset is null before answering. Images have no text to read: the result says what to do.",
     parameters: {
       type: "object",
       properties: {
@@ -3808,7 +3808,7 @@ const TOOL_LIST: AssistantTool[] = [
       },
       required: ["fileId"],
     },
-    run: async (actor, args) => readChatFile(actor, required(args.fileId, "A chat file id"), int(args.offset, 0, 0, CONTENT_LIMIT)),
+    run: async (actor, args, context) => readChatFile(actor, required(args.fileId, "A chat file id"), int(args.offset, 0, 0, CONTENT_LIMIT), fetch, { seesImages: context.seesImages === true }),
   },
   {
     name: "remove_knowledge",
@@ -7326,6 +7326,7 @@ export async function runTool(
     linear?: boolean;
     mcp?: boolean;
     loaded?: readonly ToolDomain[];
+    seesImages?: boolean;
   } = {},
 ) {
   if (options.unattended && name !== "save_doc") return { error: "Only doc edits can run without approval. Propose this for approval instead." };
@@ -7377,6 +7378,7 @@ export async function runTool(
           mcp: options.mcp,
           fence: options.fence,
           loaded: options.loaded,
+          seesImages: options.seesImages === true,
         };
         return scope ? runAcross(tool, actor, scope, cleaned, context) : tool.run(actor, cleaned, context);
       }),

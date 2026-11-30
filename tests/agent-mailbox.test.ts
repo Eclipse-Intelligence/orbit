@@ -5,7 +5,6 @@ import {
   EMAIL_ROUNDS_MAX,
   MODEL_MOVED,
   OFFLINE_NOTICE,
-  ROUNDS_NOTE,
   advanceAgentMail,
   continueAfterCompanion,
   emailBody,
@@ -24,11 +23,11 @@ import { WEBHOOK_MAX_BYTES, receiveAgentMail } from "@/lib/agent-mail/receive";
 import { aligned, bareAddress, judgeMail, quarantinedForInstructionsOnly, senderAuthenticated } from "@/lib/agent-mail/senders";
 import { heldAgentMail, runHeldAgentMail } from "@/lib/agent-mail/held";
 import { AGENT_SENDS_PER_DAY } from "@/lib/agent-mail/store";
-import { HEADLESS_MODEL_ERROR, applyCompanionResult, getConversation, listConversations, sendMessage, stopConversation } from "@/lib/assistant/chat";
+import { HEADLESS_MODEL_ERROR, getConversation, listConversations, sendMessage, stopConversation } from "@/lib/assistant/chat";
 import { EMAIL_POLICY, needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { ASSISTANT_TOOLS, runTool } from "@/lib/assistant/tools";
-import { EXPIRED_MESSAGE, expireStaleJobs, finishCompanionJob, nextCompanionJob } from "@/lib/companion/jobs";
-import { authenticateCompanion, createPairingCode, redeemPairing, type AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { EXPIRED_MESSAGE, expireStaleJobs } from "@/lib/companion/jobs";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { decryptSecret } from "@/lib/crypto/secret";
 import { createCompany } from "@/lib/crm/companies";
 import { CrmError } from "@/lib/crm/errors";
@@ -37,8 +36,12 @@ import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { AGENT_EVENTS, MACHINE_MAIL_API, ensureWebhook, signPayload, verifySignature } from "@/lib/machinemail";
 import { resetStorageBucketCache } from "@/lib/storage";
-import { PROPOSED, type CompanionResult } from "@/companion/src/protocol";
 import { createUser, queryAsUser, resetDatabase } from "./helpers";
+import { claimJob, pairMac as pairWith, type AgentJob } from "./agent-helpers";
+
+async function pairMac(owner: UserActor, name: string) {
+  return (await pairWith(owner, name)).auth;
+}
 
 const SUPABASE = "https://project.supabase.test";
 const ORIGIN = "https://orbit.test";
@@ -266,28 +269,56 @@ async function ageMail(mailId: string) {
   );
 }
 
-async function pairMac(owner: UserActor, name: string) {
-  const { code } = await createPairingCode(owner);
-  const paired = await redeemPairing(code, name);
-  return authenticateCompanion(new Request("https://orbit.test/api/companion/me", { headers: { authorization: `Bearer ${paired.token}` } }));
+type Call = { id: string; name: string; arguments: Record<string, unknown> };
+type Script = { text: string; calls: Call[]; after?: string };
+
+function answer(text: string, calls: Call[] = [], after?: string): Script {
+  return { text, calls, after };
 }
 
-async function runOnMac(mac: AuthenticatedCompanion, services: Services, result: CompanionResult) {
-  const job = await nextCompanionJob(mac, 5_000);
-  assert.ok(job, "Orbit Agent should get the email job");
-  await finishCompanionJob(mac, job.id, (actor, conversationId) => applyCompanionResult(actor, conversationId, result));
-  await continueAfterCompanion(mac.actor, job.id, { fetchImpl: services.fetchImpl });
-  return job;
+async function continueSession(work: AgentJob, services: Services, mac: AuthenticatedCompanion, calls: Call[], after?: string) {
+  for (const call of calls) {
+    const name = `mcp__orbit__${call.name}`;
+    let { decision } = await work.ask({ toolUseId: call.id, toolName: name, input: call.arguments });
+    if (!decision) ({ decision } = await work.wait(call.id));
+    if (!decision) {
+      const mailId = await mailFor(work.job.id);
+      await until(async () => (await getAdminPool().query("select 1 from crm.agent_mail_messages where id = $1 and status <> 'working'", [mailId])).rowCount === 1, "the email to go out");
+      return { waiting: call.id, rest: calls.slice(calls.indexOf(call)) };
+    }
+    const result = decision.behavior === "allow" ? await work.tool(call.id, call.name, call.arguments) : { content: decision.message, isError: true };
+    await work.post({ kind: "result", key: call.id, name, content: result.content });
+  }
+  if (after) await work.post({ kind: "step", key: `after-${work.job.id}`, text: after });
+  await work.complete({ model: "claude-fable-5-2" });
+  await continueAfterCompanion(mac.actor, work.job.id, { fetchImpl: services.fetchImpl });
+  return { waiting: null, rest: [] };
 }
 
-function answer(text: string, calls: { id: string; name: string; arguments: Record<string, unknown> }[] = []): CompanionResult {
-  return {
-    steps: [{ text, calls: calls.map((call) => ({ id: call.id, name: call.name, arguments: JSON.stringify(call.arguments) })) }],
-    results: Object.fromEntries(calls.filter((call) => ASSISTANT_TOOLS.find((tool) => tool.name === call.name)?.write).map((call) => [call.id, { content: PROPOSED, isError: false }])),
-    sources: [],
-    model: "claude-fable-5-2",
-    usage: null,
-  };
+async function mailFor(jobId: string) {
+  return (await getAdminPool().query<{ agent_mail_id: string | null }>("select agent_mail_id from crm.ai_companion_jobs where id = $1", [jobId])).rows[0]?.agent_mail_id ?? null;
+}
+
+async function until(check: () => Promise<boolean> | boolean, what: string) {
+  for (let tries = 0; tries < 100; tries += 1) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`Timed out waiting for ${what}`);
+}
+
+async function runOnMac(mac: AuthenticatedCompanion, services: Services, script: Script) {
+  const work = await claimJob(mac, 5_000);
+  const input = await work.open(Boolean(work.job.sessionId));
+  await work.post({ kind: "session", sessionId: work.job.sessionId ?? `sess-${work.job.conversationId}`, through: input.through });
+  await work.post({
+    kind: "step",
+    key: `m-${work.job.id}`,
+    text: script.text,
+    calls: script.calls.map((call) => ({ id: call.id, name: `mcp__orbit__${call.name}`, input: call.arguments })),
+  });
+  const outcome = await continueSession(work, services, mac, script.calls, script.after);
+  return { work, input, job: work.job, ...outcome };
 }
 
 async function setUp(owner: UserActor, services: Services, address: string) {
@@ -976,9 +1007,9 @@ describe("email jobs on Orbit Agent", () => {
     const job = await jobFor(row.id);
     assert.equal(job.status, "queued");
     assert.equal(job.request.model, "claude-fable-5-2");
-    assert.match(job.request.prompt, /Orbit emails your final message back/);
-
-    await runOnMac(mac, services, answer("Q3 revenue was 1.2m, up on Q2."));
+    const first = await runOnMac(mac, services, answer("Q3 revenue was 1.2m, up on Q2."));
+    assert.match(first.input.messages[0].text, /Orbit emails your final message back/);
+    assert.equal(first.input.messages[0].command, false);
     const sent = services.repliesTo(email.messageId);
     assert.equal(sent.length, 1);
     assert.deepEqual(sent[0].body?.to, [MARK]);
@@ -1018,67 +1049,84 @@ describe("email jobs on Orbit Agent", () => {
     await runOnMac(mac, services, answer("Read them."));
   });
 
-  it("runs the changes it may make itself, asks before the rest, and goes ahead on a yes", async () => {
+  it("runs the changes it may make itself, replies when the turn stops on a card, and a yes lets the session carry on", async () => {
     const keep = (await createCompany(owner, { name: "Acme Mail", domain: "acme-mail.test" })).body.company;
     const old = (await createCompany(owner, { name: "Old Co", domain: "old-co.test" })).body.company;
     const email = await deliver(services, inbox, { subject: "Tidy up", text: "Add a task to call Acme and archive Old Co." });
     const row = await mailRow(email.messageId);
-    await runOnMac(
-      mac,
-      services,
-      answer("I'll add the task and archive Old Co.", [
-        { id: "toolu_task", name: "create_task", arguments: { title: "Call Acme", companyId: keep.id, sendToClickUp: false } },
-        { id: "toolu_archive", name: "archive_records", arguments: { companyIds: [old.id] } },
-        { id: "toolu_later", name: "create_task", arguments: { title: "Check Old Co is gone", sendToClickUp: false } },
-      ]),
-    );
+    const calls = [
+      { id: "toolu_task", name: "create_task", arguments: { title: "Call Acme", companyId: keep.id, sendToClickUp: false } },
+      { id: "toolu_archive", name: "archive_records", arguments: { companyIds: [old.id] } },
+      { id: "toolu_later", name: "create_task", arguments: { title: "Check Old Co is gone", sendToClickUp: false } },
+    ];
+    const first = await runOnMac(mac, services, answer("I'll add the task and archive Old Co.", calls));
+    assert.equal(first.waiting, "toolu_archive");
+    assert.equal((await jobFor(row.id)).status, "running");
     assert.equal((await listTasks(owner, { query: "Call Acme" })).data.length, 1);
     assert.equal((await listTasks(owner, { query: "Check Old Co" })).data.length, 0);
     const audit = (await getAdminPool().query<{ source: string }>("select source from crm.audit_events where operation = 'create_task' and workspace_id = $1", [owner.workspaceId])).rows;
     assert.deepEqual(audit.map((entry) => entry.source), ["email"]);
     assert.equal((await getAdminPool().query<{ archived_at: Date | null }>("select archived_at from crm.companies where id = $1", [old.id])).rows[0].archived_at, null);
-    const first = services.repliesTo(email.messageId);
-    assert.equal(first.length, 1);
-    const text = String(first[0].body?.text);
+    const sent = services.repliesTo(email.messageId);
+    assert.equal(sent.length, 1);
+    const text = String(sent[0].body?.text);
     assert.match(text, /^I'll add the task and archive Old Co\./);
     assert.match(text, /Done:\n- Create task: Call Acme/);
-    assert.match(text, /Needs your OK:\n- Archive 1 record\n.*Old Co[\s\S]*- Create task: Check Old Co is gone/);
+    assert.match(text, /Needs your OK:\n- Archive 1 record\n.*Old Co/);
+    assert.doesNotMatch(text, /Check Old Co is gone/);
     assert.ok(text.includes(CONFIRM_PROMPT));
-    assert.deepEqual((await mailRow(email.messageId)).confirm_action_ids?.sort(), ["toolu_archive", "toolu_later"]);
+    assert.deepEqual((await mailRow(email.messageId)).confirm_action_ids, ["toolu_archive"]);
 
     process.env.LLM_API_KEY = "test-llm-key";
-    const unsure = await deliver(services, inbox, { subject: "Re: Tidy up", text: "Hmm, what else is on Old Co?", threadId: email.threadId });
-    assert.equal(services.approvals.length, 1);
-    assert.match(services.approvals[0].user, /Hmm, what else is on Old Co\?/);
-    const unsureRow = await mailRow(unsure.messageId);
-    const waitingMessage = (await getConversation(owner, row.conversation_id!)).messages.filter((message) => message.role === "user").at(-1)!;
-    assert.match(waitingMessage.content, /Still waiting for their yes from earlier: Archive 1 record; Create task: Check Old Co is gone/);
-    await runOnMac(mac, services, answer("Old Co has nothing else on it."));
-    const unsureReply = services.repliesTo(unsure.messageId);
-    assert.equal(unsureReply.length, 1);
-    assert.doesNotMatch(String(unsureReply[0].body?.text), /Needs your OK/);
-    assert.equal(unsureRow.conversation_id, row.conversation_id);
-
     services.decisions.push("approve");
     const yes = await deliver(services, inbox, { subject: "Re: Tidy up", text: "Yes please\n\nMark\n\nOn Tue, 4 Nov 2026, Orbit wrote:\n> I'll add the task", threadId: email.threadId });
     const asked = services.approvals.at(-1)!.user;
-    assert.match(asked, /- Archive 1 record\n- Create task: Check Old Co is gone/);
+    assert.match(asked, /- Archive 1 record/);
     assert.match(asked, /Yes please/);
     assert.doesNotMatch(asked, /I'll add the task/);
     assert.ok((await getAdminPool().query<{ archived_at: Date | null }>("select archived_at from crm.companies where id = $1", [old.id])).rows[0].archived_at);
-    assert.equal((await listTasks(owner, { query: "Check Old Co" })).data.length, 1);
     const archiveAudit = (await getAdminPool().query<{ source: string }>("select source from crm.audit_events where entity_id = $1 and operation = 'archive_records'", [old.id])).rows;
     assert.deepEqual(archiveAudit.map((entry) => entry.source), ["email"]);
+    assert.equal((await mailRow(yes.messageId)).status, "working");
+    assert.equal((await getAdminPool().query("select count(*)::int as count from crm.ai_companion_jobs where conversation_id = $1", [row.conversation_id])).rows[0].count, 1);
     services.decisions.push("approve");
     const second = await deliver(services, inbox, { subject: "Re: Tidy up", text: "Go ahead", threadId: email.threadId });
-    assert.equal((await mailRow(yes.messageId)).status, "working");
     assert.equal((await mailRow(second.messageId)).status, "superseded");
-    const job = await runOnMac(mac, services, answer("Archived Old Co."));
-    assert.match(job.request.prompt, /approved or cancelled/);
+
+    await continueSession(first.work, services, mac, first.rest, "Archived Old Co.");
+    assert.equal((await listTasks(owner, { query: "Check Old Co" })).data.length, 1);
     const reply = services.repliesTo(yes.messageId);
     assert.equal(reply.length, 1);
     assert.match(String(reply[0].body?.text), /^Archived Old Co\.\n\nDone:\n- Archive 1 record\n- Create task: Check Old Co is gone/);
     assert.equal(services.repliesTo(second.messageId).length, 0);
+    assert.equal(services.repliesTo(email.messageId).length, 1);
+  });
+
+  it("sends a yes that arrives after its card expired to Claude as an ordinary message", async () => {
+    const gone = (await createCompany(owner, { name: "Gone Co", domain: "gone-co.test" })).body.company;
+    const email = await deliver(services, inbox, { subject: "Archive", text: "Archive Gone Co." });
+    const row = await mailRow(email.messageId);
+    const first = await runOnMac(mac, services, answer("I'll archive it.", [{ id: "toolu_gone", name: "archive_records", arguments: { companyIds: [gone.id] } }]));
+    assert.equal(first.waiting, "toolu_gone");
+    process.env.LLM_API_KEY = "test-llm-key";
+    const before = services.approvals.length;
+    const unsure = await deliver(services, inbox, { subject: "Re: Archive", text: "Hmm, what else is on Gone Co?", threadId: email.threadId });
+    assert.equal(services.approvals.length, before + 1);
+    const card = (await getConversation(owner, row.conversation_id!)).messages.flatMap((message) => message.actions).find((action) => action.id === "toolu_gone")!;
+    assert.equal(card.status, "expired");
+    const latest = (await getConversation(owner, row.conversation_id!)).messages.filter((message) => message.role === "user").at(-1)!;
+    assert.doesNotMatch(latest.content, /Still waiting for their yes/);
+    await runOnMac(mac, services, answer("Gone Co has nothing else on it."));
+    assert.doesNotMatch(String(services.repliesTo(unsure.messageId)[0].body?.text), /Needs your OK/);
+
+    services.decisions.push("approve");
+    const yes = await deliver(services, inbox, { subject: "Re: Archive", text: "Yes, archive it", threadId: email.threadId });
+    assert.equal(services.approvals.length, before + 1, "a yes to an expired card isn't read as an approval");
+    assert.equal((await getAdminPool().query<{ archived_at: Date | null }>("select archived_at from crm.companies where id = $1", [gone.id])).rows[0].archived_at, null);
+    const next = await runOnMac(mac, services, answer("I'll ask again."));
+    assert.match(next.input.messages[0].text, /^Yes, archive it/);
+    assert.equal(services.repliesTo(yes.messageId).length, 1);
+    services.decisions.length = 0;
   });
 
   it("supersedes an unanswered email when a newer one arrives in the thread", async () => {
@@ -1114,21 +1162,16 @@ describe("email jobs on Orbit Agent", () => {
     assert.equal(services.repliesTo(second.messageId).length, 1);
   });
 
-  it(`stops running changes by itself after ${EMAIL_ROUNDS_MAX} rounds and says so`, async () => {
+  it("runs every change it may make itself as Claude asks, in one job with one reply", async () => {
     const email = await deliver(services, inbox, { subject: "Loop", text: "Keep adding tasks." });
-    for (let round = 0; round <= EMAIL_ROUNDS_MAX; round += 1) {
-      await runOnMac(mac, services, answer(`Round ${round}.`, [{ id: `toolu_loop_${round}`, name: "create_task", arguments: { title: `Loop task ${round}`, sendToClickUp: false } }]));
-    }
-    assert.equal((await listTasks(owner, { query: "Loop task" })).data.length, EMAIL_ROUNDS_MAX);
+    const calls = Array.from({ length: EMAIL_ROUNDS_MAX + 1 }, (_, round) => ({ id: `toolu_loop_${round}`, name: "create_task", arguments: { title: `Loop task ${round}`, sendToClickUp: false } }));
+    const done = await runOnMac(mac, services, answer("Adding them.", calls, "Added them all."));
+    assert.equal(done.waiting, null);
+    assert.equal((await listTasks(owner, { query: "Loop task" })).data.length, EMAIL_ROUNDS_MAX + 1);
     const sent = services.repliesTo(email.messageId);
     assert.equal(sent.length, 1);
-    assert.ok(String(sent[0].body?.text).includes(ROUNDS_NOTE));
-    assert.match(String(sent[0].body?.text), new RegExp(`Needs your OK:\\n- Create task: Loop task ${EMAIL_ROUNDS_MAX}`));
-
-    const question = await deliver(services, inbox, { subject: "Re: Loop", text: "What did you add?", threadId: email.threadId });
-    await runOnMac(mac, services, answer("Eight tasks."));
-    assert.equal((await listTasks(owner, { query: "Loop task" })).data.length, EMAIL_ROUNDS_MAX);
-    assert.doesNotMatch(String(services.repliesTo(question.messageId)[0].body?.text), /Needs your OK/);
+    assert.match(String(sent[0].body?.text), /^Added them all\./);
+    assert.doesNotMatch(String(sent[0].body?.text), /Needs your OK/);
   });
 
   it("won't run on a chat that was moved to an Orbit model, and refuses headless turns there", async () => {
@@ -1160,20 +1203,17 @@ describe("email jobs on Orbit Agent", () => {
     assert.equal(services.repliesTo(email.messageId).length, 0);
   });
 
-  it("waits for the answer to be saved and never replies that it got none", async () => {
+  it("replies only once the turn has finished, never that it got no answer", async () => {
     const email = await deliver(services, inbox, { subject: "Slow save", text: "Write it up." });
     const row = await mailRow(email.messageId);
-    const job = await nextCompanionJob(mac, 5_000);
-    assert.ok(job);
-    let during: { status: string; replies: number; repliedAt: Date | null } | undefined;
-    await finishCompanionJob(mac, job.id, async (actor, conversationId) => {
-      await advanceAgentMail(owner, row.id, { fetchImpl: services.fetchImpl });
-      const mid = await mailRow(email.messageId);
-      during = { status: mid.status, replies: services.repliesTo(email.messageId).length, repliedAt: mid.replied_at };
-      return applyCompanionResult(actor, conversationId, answer("Here is the write-up."));
-    });
-    assert.deepEqual(during, { status: "working", replies: 0, repliedAt: null });
-    await continueAfterCompanion(mac.actor, job.id, { fetchImpl: services.fetchImpl });
+    const work = await claimJob(mac, 5_000);
+    const input = await work.open(false);
+    await work.post({ kind: "session", sessionId: `sess-${work.job.conversationId}`, through: input.through }, { kind: "step", key: "slow", text: "Here is the write-up." });
+    await advanceAgentMail(owner, row.id, { fetchImpl: services.fetchImpl });
+    const mid = await mailRow(email.messageId);
+    assert.deepEqual({ status: mid.status, replies: services.repliesTo(email.messageId).length, repliedAt: mid.replied_at }, { status: "working", replies: 0, repliedAt: null });
+    await work.complete();
+    await continueAfterCompanion(mac.actor, work.job.id, { fetchImpl: services.fetchImpl });
     const sent = services.repliesTo(email.messageId);
     assert.equal(sent.length, 1);
     assert.match(String(sent[0].body?.text), /^Here is the write-up\./);

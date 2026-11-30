@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
-import { PROPOSED, type CompanionResult } from "@/companion/src/protocol";
-import { applyCompanionResult, companionTools, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { companionTools, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
 import { needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { stablePrompt, systemPrompt } from "@/lib/assistant/prompt";
 import {
@@ -33,6 +32,7 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { addMcpServer, deleteMcpServer, listMcpServers, setMcpToolModes } from "@/lib/mcp/servers";
 import { routeOutsideWeb } from "@/lib/web-page";
 import { createAgent, createUser, messageText, resetDatabase, useServerlessPool } from "./helpers";
+import { pairMac, runningJob } from "./agent-helpers";
 
 delete process.env.TYPESAFE_API_KEY;
 delete process.env.LLM_API_KEY;
@@ -521,53 +521,45 @@ describe("assistant MCP tools", () => {
       assert.deepEqual([flags.mcp_tools, flags.mcp_read, flags.mcp_action], [false, false, true]);
     });
 
-    it("finishes the whole job when an mcp_action has bad arguments, with no card for it", async () => {
+    it("hands an mcp_action with bad arguments straight back to Claude, with no card for it", async () => {
       const conversation = await getAdminPool().query<{ id: string }>(
         "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, 'MCP bad', 'claude/claude-fable-5-1', 'medium', false) returning id",
         [member.workspaceId, member.userId],
       );
+      const work = await runningJob((await pairMac(member, "MCP bad Mac")).auth, conversation.rows[0].id, { mcp: true });
       const bad = { server: "Notion", tool: "create_pages", argumentsJson: "{oops", summary: "Make a page." };
-      const result: CompanionResult = {
-        steps: [
-          { text: "First.", calls: [] },
-          { text: "", calls: [{ id: "bad-c", name: "mcp_action", arguments: JSON.stringify(bad) }] },
-        ],
-        results: { "bad-c": { content: PROPOSED, isError: false } },
-        sources: [],
-        model: "claude-fable-5-1",
-        usage: null,
-      };
-      await applyCompanionResult(member, conversation.rows[0].id, result, { mcp: true });
-      const rows = await getAdminPool().query<{ role: string; content: string; actions: unknown }>("select role, content, actions from crm.assistant_messages where conversation_id = $1 order by seq", [conversation.rows[0].id]);
-      assert.ok(rows.rows.some((row) => row.content.includes("argumentsJson isn't valid JSON")));
+      await work.post({ kind: "step", key: "bad", text: "First.", calls: [{ id: "bad-c", name: "mcp__orbit__mcp_action", input: bad }] });
+      const { decision } = await work.ask({ toolUseId: "bad-c", toolName: "mcp__orbit__mcp_action", input: bad });
+      assert.equal(decision?.behavior, "deny");
+      assert.match(decision?.behavior === "deny" ? decision.message : "", /argumentsJson isn't valid JSON/);
+      const rows = await getAdminPool().query<{ actions: unknown }>("select actions from crm.assistant_messages where conversation_id = $1 order by seq", [conversation.rows[0].id]);
       assert.ok(!rows.rows.some((row) => JSON.stringify(row.actions ?? []).includes("create_pages")));
+      await getAdminPool().query("update crm.ai_companion_jobs set status = 'cancelled' where id = $1", [work.job.id]);
     });
 
-    it("turns a proposed mcp_action into a card, and refuses it when the job had no servers", async () => {
+    it("turns an mcp_action into a card, and refuses it when the job had no servers", async () => {
       const args = { server: "Notion", tool: "create_pages", argumentsJson: '{"title":"Q4 plan"}', summary: "Make a page." };
       const conversation = await getAdminPool().query<{ id: string }>(
         "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, 'MCP', 'claude/claude-fable-5-1', 'medium', false) returning id",
         [member.workspaceId, member.userId],
       );
-      const result = (id: string): CompanionResult => ({
-        steps: [{ text: "", calls: [{ id, name: "mcp_action", arguments: JSON.stringify(args) }] }],
-        results: { [id]: { content: PROPOSED, isError: false } },
-        sources: [],
-        model: "claude-fable-5-1",
-        usage: null,
-      });
-      const hidden = await applyCompanionResult(member, conversation.rows[0].id, result("c1"), { mcp: false });
-      assert.equal(hidden.length > 0, true);
-      const refused = await getAdminPool().query<{ content: string; actions: unknown }>("select content, actions from crm.assistant_messages where conversation_id = $1 order by seq desc limit 1", [conversation.rows[0].id]);
-      assert.ok(refused.rows[0].content.includes(NONE));
-      assert.ok(!JSON.stringify(refused.rows[0].actions ?? []).includes("create_pages"));
+      const { auth } = await pairMac(member, "MCP Mac");
+      const hidden = await runningJob(auth, conversation.rows[0].id, { mcp: false });
+      await hidden.post({ kind: "step", key: "c1", text: "", calls: [{ id: "c1", name: "mcp__orbit__mcp_action", input: args }] });
+      const refused = await hidden.ask({ toolUseId: "c1", toolName: "mcp__orbit__mcp_action", input: args });
+      assert.equal(refused.decision?.behavior, "deny");
+      assert.ok((refused.decision?.behavior === "deny" ? refused.decision.message : "").includes(NONE));
+      await getAdminPool().query("update crm.ai_companion_jobs set status = 'cancelled' where id = $1", [hidden.job.id]);
 
-      await applyCompanionResult(member, conversation.rows[0].id, result("c2"), { mcp: true });
+      const shown = await runningJob(auth, conversation.rows[0].id, { mcp: true });
+      await shown.post({ kind: "step", key: "c2", text: "", calls: [{ id: "c2", name: "mcp__orbit__mcp_action", input: args }] });
+      assert.deepEqual(await shown.ask({ toolUseId: "c2", toolName: "mcp__orbit__mcp_action", input: args }), { decision: null });
       const proposed = await getAdminPool().query<{ actions: { name: string; title: string; lines: string[] }[] }>(
         "select actions from crm.assistant_messages where conversation_id = $1 and actions is not null order by seq desc limit 1",
         [conversation.rows[0].id],
       );
       assert.deepEqual(proposed.rows[0].actions.map((action) => [action.name, action.title, action.lines[0]]), [["mcp_action", "Notion · create_pages", "Make a page."]]);
+      await getAdminPool().query("update crm.ai_companion_jobs set status = 'cancelled' where id = $1", [shown.job.id]);
     });
   });
 

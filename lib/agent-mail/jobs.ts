@@ -318,11 +318,30 @@ async function pendingMessage(actor: UserActor, conversationId: string) {
 async function ownMessageIds(actor: UserActor, mailId: string) {
   return withActor(actor, async (db) => {
     const result = await db.query<{ id: string }>(
-      `select distinct value as id from crm.ai_companion_jobs j, jsonb_array_elements_text(coalesce(j.result->'messageIds', '[]'::jsonb))
+      `select m.id from crm.assistant_messages m
+       join crm.ai_companion_jobs j on j.id = m.companion_job_id
+       where j.agent_mail_id = $1 and j.user_id = $2
+       union
+       select distinct value from crm.ai_companion_jobs j, jsonb_array_elements_text(coalesce(j.result->'messageIds', '[]'::jsonb))
        where j.agent_mail_id = $1 and j.user_id = $2`,
       [mailId, actor.userId],
     );
     return new Set(result.rows.map((row) => row.id));
+  });
+}
+
+async function cardWaiting(actor: UserActor, job: JobRow): Promise<PendingMessage | null> {
+  return withActor(actor, async (db) => {
+    const result = await db.query<PendingMessage>(
+      `select id, actions, tool_calls, created_at from crm.assistant_messages
+       where conversation_id = $1 and companion_job_id = $2 and role = 'assistant' and actions @> '[{"status":"pending"}]'::jsonb
+       order by seq desc limit 1`,
+      [job.conversation_id, job.id],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    const pending = row.actions.filter((action) => action.status === "pending" && action.agent?.jobId === job.id);
+    return pending.length > 0 ? { ...row, actions: pending } : null;
   });
 }
 
@@ -585,7 +604,11 @@ export async function advanceAgentMail(actor: UserActor, mailId: string, options
     if (job && (job.status === "queued" || job.status === "running")) {
       await expireStaleJobs(actor).catch(() => undefined);
       job = await latestJob(actor, row.id);
-      if (job && (job.status === "queued" || job.status === "running")) return;
+      if (job && (job.status === "queued" || job.status === "running")) {
+        const waiting = job.status === "running" ? await cardWaiting(actor, job) : null;
+        if (waiting) await finishWithReply(actor, row, mailbox, job.conversation_id, options, { pending: waiting, note: null });
+        return;
+      }
     }
     const conversationId = job?.conversation_id ?? row.conversation_id;
     if (!job && !conversationId) {
@@ -666,7 +689,7 @@ async function yesTarget(actor: UserActor, conversationId: string, exceptId: str
     const statuses = listed.map((action) => action!.status);
     const titles = listed.map((action) => action!.title);
     if (statuses.every((status) => status === "pending")) return { state: "pending" as const, ids: target.confirm_action_ids, titles };
-    if (statuses.every((status) => status !== "pending" && status !== "declined")) return { state: "handled" as const, ids: target.confirm_action_ids, titles };
+    if (statuses.every((status) => status !== "pending" && status !== "declined" && status !== "expired")) return { state: "handled" as const, ids: target.confirm_action_ids, titles };
     return null;
   });
 }
@@ -754,7 +777,7 @@ export async function processAgentMail(actor: UserActor, mailId: string, options
         }
       } else {
         const { files, skipped } = await importAttachments(actor, mailbox, row, options.fetchImpl ?? fetch, Math.min(deadline - 60_000, Date.now() + ATTACHMENTS_MS));
-        const waiting = existing ? ((await pendingMessage(actor, existing))?.actions ?? []).map((action) => action.title) : [];
+        const waiting = existing ? ((await pendingMessage(actor, existing))?.actions ?? []).filter((action) => !action.agent).map((action) => action.title) : [];
         const settings = await emailSettings(actor, existing);
         const events: AssistantEvent[] = [];
         await extendLease(actor, row.id);

@@ -1,7 +1,8 @@
 "use server";
 
 import type { ModelSource } from "@/lib/assistant/models";
-import { chatDefaults, deleteConversation, getConversation, listConversations, openBrief, stopConversation } from "@/lib/assistant/chat";
+import type { AgentAnswer } from "@/lib/assistant/agent";
+import { answerCard, chatDefaults, deleteConversation, getConversation, listConversations, openBrief, stopConversation, type AssistantAction } from "@/lib/assistant/chat";
 import { discardChatFiles, prepareChatFile, type PreparedChatFile } from "@/lib/assistant/files";
 import { getUserActor } from "@/lib/auth/user";
 import { CrmError } from "@/lib/crm/errors";
@@ -52,6 +53,25 @@ export async function stopConversationAction(id: string) {
     return {};
   } catch (error) {
     return { error: error instanceof CrmError ? error.message : "Couldn't stop that answer. Try again." };
+  }
+}
+
+export async function answerCardAction(conversationId: string, id: string, answer: AgentAnswer): Promise<{ actions?: AssistantAction[]; error?: string }> {
+  const user = await getUserActor();
+  if (!user) return { error: "Sign in again." };
+  try {
+    return await answerCard(user, {
+      conversationId,
+      id,
+      approve: answer.approve === true,
+      always: answer.always === true,
+      answers: answer.answers && typeof answer.answers === "object" ? answer.answers : undefined,
+      variant: answer.variant === "send" ? "send" : undefined,
+    });
+  } catch (error) {
+    if (error instanceof CrmError) return { error: error.message };
+    console.error("Could not answer a card", error);
+    return { error: "Couldn't send that. Try again." };
   }
 }
 

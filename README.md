@@ -914,17 +914,17 @@ Orbit uses the device sign-in from OpenAI's Codex and needs a ChatGPT account at
 
 ### Claude (Orbit Agent)
 
-Claude account models run through Orbit Agent, a small command-line program on your Mac. It answers with your own signed-in Claude Code, so it only works while it is running.
+Claude account models run through Orbit Agent, a small command-line program on your Mac. It runs Claude Code with your own Claude login, so it only works while it is running. Each person has one Orbit Agent: pairing a new one unpairs the old one.
 
-1. Install Claude Code and sign in: run `claude`, then `/login` if it asks. Orbit Agent needs Node.js 20 or later.
+1. Install Claude Code. Orbit Agent needs Node.js 20 or later.
 2. In Settings › Connections, AI accounts, choose Pair a Mac. Orbit shows a command with a one-time code that works for 10 minutes:
 
    ```bash
-   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-1.7.0.tgz orbit-agent --pair ABCD-EFGH --install
+   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.0.0.tgz orbit-agent --pair ABCD-EFGH --install
    ```
 
    The version in the address is the one current when the command was shown. Every `/downloads/orbit-agent-<version>.tgz` address serves the current package (a rewrite in `next.config.ts`), so an older command or an installed agent never gets a 404. On any other Orbit address the command uses that address for the package and adds `--url <address>`.
-3. Run it in Terminal. The Settings page updates when the Mac connects. On its first run, npx downloads the package and its dependencies (the Claude Agent SDK and zod).
+3. Run it in Terminal. The first time, it opens Claude Code so you can sign in to Claude for Orbit Agent (type `/login`, then `/exit`). The Settings page updates when the Mac connects. On its first run, npx downloads the package and its dependencies (the Claude Agent SDK and zod).
 
 The command ends with `--install`, which sets Orbit Agent up as a background service on the Mac (a LaunchAgent in `~/Library/LaunchAgents/co.geteclipse.orbit-agent.plist`): it starts when you log in and restarts if it stops, so Terminal can be closed. It runs the package from the address it was installed with, which serves the current Orbit Agent, but npx reuses its cached copy while it has one, so an installed agent picks up a new version only when that cache is cleared or the agent is installed again with the current command. It logs to `~/Library/Logs/orbit-agent.log`. `orbit-agent --uninstall` stops that, and `--logout` also forgets the pairing. Without `--install` it runs only while the Terminal window is open. If it isn't running, the assistant says when the Mac was last seen and gives the command to start it. The pairing is saved in `~/.config/orbit-agent/config.json`, which only your user can read.
 
@@ -933,14 +933,15 @@ The command ends with `--install`, which sets Orbit Agent up as a background ser
 | `--pair CODE` | Pair this Mac with a code from Settings. Without a saved pairing and without `--pair`, it asks for the code. |
 | `--url URL` | Orbit address. Default `https://orbit.geteclipse.co`. |
 | `--name NAME` | How the Mac appears in Orbit. Default: the computer's host name. |
+| `--login` | Sign in to Claude for Orbit Agent. |
 | `--install` | Set Orbit Agent up as a background service (LaunchAgent) and start it. |
 | `--uninstall` | Stop the background service and remove it. |
 | `--logout` | Forget this Mac's pairing. |
 | `--help`, `--version` | Show help or the version. |
 
-On start it checks that Claude Code is signed in, and says so if Claude Code is using an API key rather than your plan. Settings lists each paired Mac as Running, or with when it was last seen. Remove unpairs a Mac at once; the agent then stops and asks to be paired again. If no paired Mac is running, a Claude turn ends with "Start Orbit Agent on your Mac to use your Claude account."
+On start it checks that Claude is signed in for Orbit Agent, and says so if Claude Code is using an API key rather than your plan. Settings lists each paired Mac as Running, or with when it was last seen, and says when it needs updating. Remove unpairs a Mac at once; the agent then stops and asks to be paired again. If no paired Mac is running, a Claude turn ends with "Start Orbit Agent on your Mac to use your Claude account." An Orbit Agent older than 2.0.0 gets no work: Orbit tells it, and the chat, to update.
 
-Claude Code runs with Orbit's tools only, plus web search when it is on. It has no file, shell or other built-in tools, and loads no user or project settings. Its working folder is `~/.config/orbit-agent/workspace`. Proposed changes still come back to Orbit for your approval and run on Orbit's server, not on the Mac. Orbit Agent removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY` from the environment it gives Claude Code, so Claude Code uses your Claude login.
+Claude in Orbit is Claude Code as it runs in a terminal. Each chat has its own Claude Code session and its own folder (`~/.config/orbit-agent/chats/<chat id>`), and the agent runs several chats at once. Orbit Agent keeps its own Claude Code settings folder, `~/.config/orbit-agent/claude` (`CLAUDE_CONFIG_DIR`), with your Claude login, your user settings and MCP servers, and `cleanupPeriodDays` set to 36,500 so sessions are kept. Claude Code uses its own system prompt with Orbit's instructions added, its built-in tools (Bash, file edits and the rest), Orbit's tools, and web search when it is on. Whenever Claude Code would ask permission in a terminal, Orbit shows the question as a card, and Orbit's own changes always ask. Orbit Agent removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY` from the environment it gives Claude Code, so Claude Code uses your Claude login. Bash runs as your user on the Mac, so cards are the only guard.
 
 ### Assistant and Orbit Agent routes
 
@@ -950,13 +951,18 @@ Claude Code runs with Orbit's tools only, plus web search when it is on. It has 
 | `GET` | `/api/assistant/probe` | `Authorization: Bearer <CRON_SECRET>` | Checks tool calling (and, with `search=1`, web search) on each model |
 | `POST` | `/api/companion/pair` | None; one-time pairing code in the body; 10 attempts per 10 minutes per IP | Swaps a pairing code for an agent token |
 | `GET` | `/api/companion/me` | `Authorization: Bearer oa_…` | The paired Mac, its user and workspace |
+| `POST` | `/api/companion/start` | `Authorization: Bearer oa_…` | Called when the agent starts: ends its jobs that were running and expires their undecided cards |
 | `GET` | `/api/companion/next` | `Authorization: Bearer oa_…` | Waits up to 25 seconds for the next job |
-| `POST` | `/api/companion/jobs/{id}/tool` | `Authorization: Bearer oa_…`, job claimed by this Mac | Runs one read tool as the paired user |
+| `POST` | `/api/companion/jobs/{id}/open` | `Authorization: Bearer oa_…`, job claimed by this Mac | What to send the session: everything after the chat's watermark |
+| `POST` | `/api/companion/jobs/{id}/steps` | `Authorization: Bearer oa_…`, job claimed by this Mac | Saves steps as they happen, in sequence order |
+| `POST` | `/api/companion/jobs/{id}/permission` | `Authorization: Bearer oa_…`, job claimed by this Mac | Turns a permission request into a card, or answers it at once |
+| `POST` | `/api/companion/jobs/{id}/permission/{toolUseId}` | `Authorization: Bearer oa_…`, job claimed by this Mac | Waits up to 25 seconds for the card's decision |
+| `POST` | `/api/companion/jobs/{id}/tool` | `Authorization: Bearer oa_…`, job claimed by this Mac | Runs one read tool as the paired user, or returns the result of an approved change |
 | `POST` | `/api/companion/jobs/{id}/messages` | `Authorization: Bearer oa_…`, job claimed by this Mac | The messages sent in the chat while the job runs |
-| `POST` | `/api/companion/jobs/{id}/complete` | `Authorization: Bearer oa_…`, job claimed by this Mac | Saves the answer |
+| `POST` | `/api/companion/jobs/{id}/complete` | `Authorization: Bearer oa_…`, job claimed by this Mac | Ends the job |
 | `POST` | `/api/companion/jobs/{id}/fail` | `Authorization: Bearer oa_…`, job claimed by this Mac | Marks the job failed with a message |
 
-Every `/api/companion` route allows 600 requests a minute per Mac and answers with `cache-control: no-store`.
+Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.0.0 (it sends its version in `x-orbit-agent-version`) with a 426 and the command to update.
 
 ### Agent mailbox (email Orbit)
 
