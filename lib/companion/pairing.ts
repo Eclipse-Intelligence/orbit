@@ -235,7 +235,7 @@ export async function authenticateCompanion(request: Request): Promise<Authentic
   const version = request.headers.get(AGENT_VERSION_HEADER)?.trim().slice(0, 40) || null;
   const result = await query<{ companion_id: string; user_id: string; workspace_id: string; name: string; version: string | null }>(
     "select * from private.authenticate_companion($1, $2)",
-    [hashToken(match[1]), version],
+    [hashToken(match[1]), versionBefore(version, MINIMUM_AGENT_VERSION) ? null : version],
   );
   const row = result.rows[0];
   if (!row) throw new CrmError("unauthorized", "This Mac was removed from Orbit. Pair it again.", 401);
