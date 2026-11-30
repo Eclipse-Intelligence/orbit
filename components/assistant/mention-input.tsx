@@ -1,9 +1,9 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { MENTION_CLASS, MentionList, ROOM_OPTION, useMentionOptions, type MentionQuery } from "@/components/assistant/mention-list";
+import { MENTION_CLASS, MentionList, ROOM_OPTION, mentionOptionId, useMentionOptions, type MentionQuery } from "@/components/assistant/mention-list";
 import type { MentionOption } from "@/lib/crm/mention-search";
-import { liveMentions, roomMentionRanges, type Mention, type MentionKind } from "@/lib/mentions";
+import { liveMentions, roomMentionRanges, tightenMentionPunctuation, type Mention, type MentionKind } from "@/lib/mentions";
 import { pickedMention, stripMention } from "@/lib/task-pad";
 import { cn } from "@/lib/utils";
 
@@ -32,16 +32,6 @@ function highlightPieces(text: string, mentions: Mention[], extra: InputMark[]) 
   }
   pieces.push({ text: `${text.slice(cursor)}\u200b`, className: null });
   return pieces;
-}
-
-function tightenPunctuation(text: string, mentions: Mention[]) {
-  let output = text;
-  for (const mention of mentions) {
-    const label = `@${mention.name}`;
-    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    output = output.replace(new RegExp(`${escaped} ([,.;:!?])`, "g"), `${label}$1`);
-  }
-  return output;
 }
 
 function composing(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -95,6 +85,7 @@ export default function MentionInput({
   const [scrollTop, setScrollTop] = useState(0);
   const picked = useRef<Mention[]>([]);
   const box = useRef<HTMLDivElement>(null);
+  const caretAfterTighten = useRef<number | null>(null);
   const { options, highlight, setHighlight, clear } = useMentionOptions(open, kinds, roomMention);
 
   function refresh(text: string, caret: number, known: Mention[] = mentions) {
@@ -157,6 +148,14 @@ export default function MentionInput({
   const pieces = highlightPieces(value, mentions, [...roomMarks, ...marks]);
   const listId = `${id}-mentions`;
   const showList = open !== null && options.length > 0;
+  const activeOption = showList ? mentionOptionId(listId, Math.min(highlight, options.length - 1)) : undefined;
+  useLayoutEffect(() => {
+    const node = inputRef.current;
+    const caret = caretAfterTighten.current;
+    if (!node || caret === null || node.value !== value) return;
+    caretAfterTighten.current = null;
+    node.setSelectionRange(caret, caret);
+  }, [value, inputRef]);
   useLayoutEffect(() => {
     const node = inputRef.current;
     if (!autoSize || !node) return;
@@ -202,6 +201,7 @@ export default function MentionInput({
         role="combobox"
         aria-expanded={showList}
         aria-controls={showList ? listId : undefined}
+        aria-activedescendant={activeOption}
         aria-autocomplete="list"
         aria-label={ariaLabel}
         data-compose-focus={composeFocus ? "" : undefined}
@@ -209,10 +209,12 @@ export default function MentionInput({
         autoFocus={autoFocus}
         onFocus={onFocus}
         onChange={(event) => {
-          const next = tightenPunctuation(event.target.value, mentions);
-          const kept = liveMentions(next, mentions);
-          onChange(next, kept);
-          refresh(next, event.target.selectionStart ?? next.length, kept);
+          const typed = event.target.value;
+          const tightened = tightenMentionPunctuation(typed, mentions, event.target.selectionStart ?? typed.length);
+          const kept = liveMentions(tightened.text, mentions);
+          if (tightened.text !== typed) caretAfterTighten.current = tightened.caret;
+          onChange(tightened.text, kept);
+          refresh(tightened.text, tightened.caret, kept);
         }}
         onSelect={(event) => refresh(event.currentTarget.value, event.currentTarget.selectionStart ?? 0)}
         onBlur={() => {
@@ -222,7 +224,7 @@ export default function MentionInput({
         onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
         onKeyDown={onKeyDown}
         placeholder={placeholder}
-        className="placeholder:text-subtle caret-foreground selection:bg-primary/40 relative block max-h-[200px] min-h-6 w-full resize-none bg-transparent text-[14px] leading-6 text-transparent outline-none"
+        className="placeholder:text-subtle caret-foreground selection:bg-primary/40 relative block max-h-[200px] min-h-6 w-full resize-none bg-transparent text-[14px] leading-6 text-transparent outline-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       />
       {showList && <MentionList id={listId} anchor={box} options={options} highlight={highlight} kinds={kinds} listPlacement={listPlacement} onPick={pick} />}
     </div>

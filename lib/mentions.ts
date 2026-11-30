@@ -61,6 +61,22 @@ export function liveMentions(text: string, mentions: Mention[]) {
   return mentions.filter((mention) => text.includes(`@${mention.name}`));
 }
 
+export function tightenMentionPunctuation(text: string, mentions: Mention[], caret: number) {
+  let output = text;
+  let at = caret;
+  for (const mention of mentions) {
+    const label = `@${mention.name}`;
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    let removedBefore = 0;
+    output = output.replace(new RegExp(`${escaped} (?=[,.;:!?])`, "g"), (_match, offset: number) => {
+      if (offset + label.length < at) removedBefore += 1;
+      return label;
+    });
+    at -= removedBefore;
+  }
+  return { text: output, caret: at };
+}
+
 export const ROOM_MENTION = "@room";
 export const ROOM_MENTION_MAX_MEMBERS = 50;
 export const ROOM_SENTINEL = "00000000-0000-0000-0000-000000000000";

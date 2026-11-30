@@ -18,6 +18,10 @@ const KIND_LABELS: Record<MentionKind, string> = {
 
 export type MentionQuery = { start: number; end: number; query: string };
 
+export function mentionOptionId(listId: string, index: number) {
+  return `${listId}-option-${index}`;
+}
+
 export const MENTION_CLASS = "bg-[var(--tag-purple-bg)] text-[var(--tag-purple-text)] shadow-[0_0_0_2px_var(--tag-purple-bg)]";
 
 export const ROOM_OPTION: MentionOption = {
@@ -101,6 +105,12 @@ export function MentionList({
     },
   ];
   const grouped = groups.every((group) => group.items.length > 0);
+  const active = Math.min(highlight, options.length - 1);
+
+  useEffect(() => {
+    if (!place || active < 0) return;
+    document.getElementById(mentionOptionId(id, active))?.scrollIntoView({ block: "nearest" });
+  }, [active, id, place, options]);
 
   useLayoutEffect(() => {
     const measure = () => {
@@ -145,15 +155,12 @@ export function MentionList({
 
   function optionRow(option: MentionOption, index: number) {
     return (
-      <li key={`${option.kind}-${option.id}`} role="option" aria-selected={index === Math.min(highlight, options.length - 1)}>
+      <li key={`${option.kind}-${option.id}`} id={mentionOptionId(id, index)} role="option" aria-selected={index === active}>
         <button
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => onPick(option)}
-          className={cn(
-            "flex w-full cursor-pointer flex-col items-start rounded-lg px-2.5 py-1.5 text-left",
-            index === Math.min(highlight, options.length - 1) ? "bg-white/[0.07]" : "hover:bg-white/5",
-          )}
+          className={cn("flex w-full cursor-pointer flex-col items-start rounded-lg px-2.5 py-1.5 text-left", index === active ? "bg-white/[0.07]" : "hover:bg-white/5")}
         >
           <span className="text-foreground w-full truncate text-[13.5px] leading-5">{option === ROOM_OPTION ? "@room" : option.name}</span>
           <span className="caption-style text-subtle w-full truncate">

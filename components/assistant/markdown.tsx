@@ -7,7 +7,10 @@ export function isInternalHref(href: string) {
   return INTERNAL_HREF.test(href);
 }
 
-const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|\*[^*\s][^*]*\*|_[^_\s][^_]*_)/g;
+export const INLINE =
+  /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]']|\*[^*\s](?:[^*]*[^*\s])?\*|(?<![\p{L}\p{N}_])_[^_\s](?:[^_]*[^_\s])?_(?![\p{L}\p{N}_]))/gu;
+
+const LINK_CLASS = "text-foreground underline decoration-white/30 underline-offset-2 hover:decoration-white";
 
 function inline(text: string, key: string): ReactNode[] {
   const parts: ReactNode[] = [];
@@ -36,25 +39,25 @@ function inline(text: string, key: string): ReactNode[] {
       const href = token.slice(close + 2, -1);
       if (isInternalHref(href)) {
         parts.push(
-          <Link key={id} href={href} className="text-foreground underline decoration-white/30 underline-offset-2 hover:decoration-white">
+          <Link key={id} href={href} className={LINK_CLASS}>
             {inline(label, id)}
           </Link>,
         );
       } else if (/^https?:\/\//.test(href)) {
         parts.push(
-          <a
-            key={id}
-            href={href}
-            target="_blank"
-            rel="noreferrer"
-            className="text-foreground underline decoration-white/30 underline-offset-2 hover:decoration-white"
-          >
+          <a key={id} href={href} target="_blank" rel="noreferrer" className={LINK_CLASS}>
             {inline(label, id)}
           </a>,
         );
       } else {
         parts.push(label);
       }
+    } else if (/^https?:\/\//.test(token)) {
+      parts.push(
+        <a key={id} href={token} target="_blank" rel="noreferrer" className={LINK_CLASS}>
+          {token}
+        </a>,
+      );
     } else {
       parts.push(
         <em key={id} className="italic">
@@ -68,15 +71,20 @@ function inline(text: string, key: string): ReactNode[] {
   return parts;
 }
 
+export type ListItem = { text: string; depth: number; ordered: boolean };
+
 type Block =
   | { kind: "heading"; level: number; text: string }
   | { kind: "paragraph"; text: string }
-  | { kind: "list"; ordered: boolean; items: { text: string; depth: number }[] }
+  | { kind: "list"; ordered: boolean; start: number; items: ListItem[] }
   | { kind: "table"; head: string[]; rows: string[][] }
   | { kind: "code"; text: string }
   | { kind: "rule" };
 
 const LIST_ITEM = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const HEADING = /^(#{1,6})\s+(.*)$/;
 
 function cells(line: string) {
   return line
@@ -85,6 +93,28 @@ function cells(line: string) {
     .replace(/\|$/, "")
     .split("|")
     .map((cell) => cell.trim());
+}
+
+function indentOf(line: string) {
+  return line.length - line.trimStart().length;
+}
+
+function isFence(line: string) {
+  return line.trim().startsWith("```");
+}
+
+function startsTable(lines: string[], index: number) {
+  return lines[index].includes("|") && index + 1 < lines.length && lines[index + 1].includes("|") && TABLE_RULE.test(lines[index + 1]);
+}
+
+function orderedMarker(marker: string) {
+  return /\d/.test(marker);
+}
+
+function outdent(line: string, indent: number) {
+  let cut = 0;
+  while (cut < indent && cut < line.length && (line[cut] === " " || line[cut] === "\t")) cut += 1;
+  return line.slice(cut);
 }
 
 export function parseBlocks(source: string): Block[] {
@@ -97,26 +127,27 @@ export function parseBlocks(source: string): Block[] {
       index += 1;
       continue;
     }
-    if (line.trim().startsWith("```")) {
+    if (isFence(line)) {
+      const indent = indentOf(line);
       const body: string[] = [];
       index += 1;
-      while (index < lines.length && !lines[index].trim().startsWith("```")) body.push(lines[index++]);
+      while (index < lines.length && !isFence(lines[index])) body.push(outdent(lines[index++], indent));
       index += 1;
       blocks.push({ kind: "code", text: body.join("\n") });
       continue;
     }
-    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    const heading = HEADING.exec(line);
     if (heading) {
       blocks.push({ kind: "heading", level: heading[1].length, text: heading[2] });
       index += 1;
       continue;
     }
-    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+    if (RULE.test(line)) {
       blocks.push({ kind: "rule" });
       index += 1;
       continue;
     }
-    if (line.includes("|") && index + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[index + 1])) {
+    if (startsTable(lines, index)) {
       const head = cells(line);
       const rows: string[][] = [];
       index += 2;
@@ -126,23 +157,46 @@ export function parseBlocks(source: string): Block[] {
     }
     const item = LIST_ITEM.exec(line);
     if (item) {
-      const ordered = /\d/.test(item[2]);
-      const items: { text: string; depth: number }[] = [];
+      const base = item[1].length;
+      const ordered = orderedMarker(item[2]);
+      const start = ordered ? Number.parseInt(item[2], 10) : 1;
+      const items: ListItem[] = [];
       while (index < lines.length) {
-        const next = LIST_ITEM.exec(lines[index]);
+        const current = lines[index];
+        if (!current.trim()) {
+          let ahead = index + 1;
+          while (ahead < lines.length && !lines[ahead].trim()) ahead += 1;
+          if (ahead >= lines.length) break;
+          const following = lines[ahead];
+          const nextItem = RULE.test(following) ? null : LIST_ITEM.exec(following);
+          if (nextItem && (nextItem[1].length >= base + 2 || orderedMarker(nextItem[2]) === ordered)) {
+            index = ahead;
+            continue;
+          }
+          if (!nextItem && indentOf(following) >= base + 2 && !isFence(following) && !RULE.test(following)) {
+            items[items.length - 1].text += `\n${following.trim()}`;
+            index = ahead + 1;
+            continue;
+          }
+          break;
+        }
+        if (isFence(current) || RULE.test(current)) break;
+        const next = LIST_ITEM.exec(current);
         if (next) {
-          items.push({ text: next[3], depth: next[1].length >= 2 ? 1 : 0 });
+          const depth = next[1].length >= base + 2 ? 1 : 0;
+          if (depth === 0 && orderedMarker(next[2]) !== ordered) break;
+          items.push({ text: next[3], depth, ordered: orderedMarker(next[2]) });
           index += 1;
           continue;
         }
-        if (lines[index].trim() && /^\s{2,}/.test(lines[index]) && items.length > 0) {
-          items[items.length - 1].text += ` ${lines[index].trim()}`;
+        if (indentOf(current) >= base + 2) {
+          items[items.length - 1].text += ` ${current.trim()}`;
           index += 1;
           continue;
         }
         break;
       }
-      blocks.push({ kind: "list", ordered, items });
+      blocks.push({ kind: "list", ordered, start, items });
       continue;
     }
     const paragraph: string[] = [line.trim()];
@@ -151,8 +205,10 @@ export function parseBlocks(source: string): Block[] {
       index < lines.length &&
       lines[index].trim() &&
       !LIST_ITEM.test(lines[index]) &&
-      !/^#{1,6}\s/.test(lines[index]) &&
-      !lines[index].trim().startsWith("```")
+      !HEADING.test(lines[index]) &&
+      !isFence(lines[index]) &&
+      !RULE.test(lines[index]) &&
+      !startsTable(lines, index)
     ) {
       paragraph.push(lines[index].trim());
       index += 1;
@@ -164,6 +220,50 @@ export function parseBlocks(source: string): Block[] {
 
 function withBreaks(text: string, key: string) {
   return text.split("\n").flatMap((line, index) => (index === 0 ? inline(line, `${key}-${index}`) : [<br key={`${key}-br-${index}`} />, ...inline(line, `${key}-${index}`)]));
+}
+
+function listClass(ordered: boolean) {
+  return ordered ? "flex list-decimal flex-col gap-1 pl-5" : "flex list-disc flex-col gap-1 pl-5";
+}
+
+export function nestedRuns(items: ListItem[]) {
+  const entries: { item: ListItem; children: ListItem[][] }[] = [];
+  for (const item of items) {
+    const parent = entries[entries.length - 1];
+    if (item.depth === 0 || !parent) {
+      entries.push({ item, children: [] });
+      continue;
+    }
+    const run = parent.children[parent.children.length - 1];
+    if (run && run[0].ordered === item.ordered) run.push(item);
+    else parent.children.push([item]);
+  }
+  return entries;
+}
+
+function ListBlock({ block, id }: { block: Extract<Block, { kind: "list" }>; id: string }) {
+  const List = block.ordered ? "ol" : "ul";
+  return (
+    <List start={block.ordered && block.start !== 1 ? block.start : undefined} className={listClass(block.ordered)}>
+      {nestedRuns(block.items).map(({ item, children }, itemIndex) => (
+        <li key={itemIndex} className="marker:text-faint">
+          {withBreaks(item.text, `${id}-${itemIndex}`)}
+          {children.map((run, runIndex) => {
+            const Nested = run[0].ordered ? "ol" : "ul";
+            return (
+              <Nested key={runIndex} className={`${listClass(run[0].ordered)} mt-1`}>
+                {run.map((child, childIndex) => (
+                  <li key={childIndex} className="marker:text-faint">
+                    {withBreaks(child.text, `${id}-${itemIndex}-${runIndex}-${childIndex}`)}
+                  </li>
+                ))}
+              </Nested>
+            );
+          })}
+        </li>
+      ))}
+    </List>
+  );
 }
 
 export default function Markdown({ text }: { text: string }) {
@@ -214,18 +314,7 @@ export default function Markdown({ text }: { text: string }) {
             </div>
           );
         }
-        if (block.kind === "list") {
-          const List = block.ordered ? "ol" : "ul";
-          return (
-            <List key={key} className={block.ordered ? "flex list-decimal flex-col gap-1 pl-5" : "flex list-disc flex-col gap-1 pl-5"}>
-              {block.items.map((item, itemIndex) => (
-                <li key={itemIndex} className={item.depth > 0 ? "ml-4 marker:text-faint" : "marker:text-faint"}>
-                  {inline(item.text, `${key}-${itemIndex}`)}
-                </li>
-              ))}
-            </List>
-          );
-        }
+        if (block.kind === "list") return <ListBlock key={key} block={block} id={key} />;
         return <p key={key}>{withBreaks(block.text, key)}</p>;
       })}
     </div>
