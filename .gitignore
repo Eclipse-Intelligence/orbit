@@ -45,8 +45,6 @@ next-env.d.ts
 /extension/dist
 /public/downloads
 
-/evals/results/
-
 # agent and workspace tools
 /.context/
 /.conductor/settings.local.*

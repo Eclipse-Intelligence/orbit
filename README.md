@@ -381,7 +381,7 @@ Orbit syncs in the background after a CRM page loads, at most once every five mi
 
 ### Call summaries
 
-Orbit can turn a call or meeting transcript into a short summary, key points, and suggested tasks, stored against the activity. Action items that are yours become tasks on the contact automatically and, when ClickUp is set up with a default list, ClickUp tasks too. Items for the other person, or with no clear owner, stay in the summary with an "Add task" button. It uses the llmapi.ai gateway (OpenAI-compatible chat completions). Set `LLM_API_KEY`. Optionally set `LLM_MODEL` (default `claude-haiku-5-5`) and `LLM_API_BASE_URL` (default `https://api.llmapi.ai/v1`). For the assistant's Claude models to keep their reasoning between tool steps, set `LLM_CLAUDE_MESSAGES=on` to use the gateway's Anthropic-compatible endpoint, or `ANTHROPIC_API_KEY` to call Anthropic directly; with neither, they use chat completions.
+Orbit can turn a call or meeting transcript into a short summary, key points, and suggested tasks, stored against the activity. Action items that are yours become tasks on the contact automatically and, when ClickUp is set up with a default list, ClickUp tasks too. Items for the other person, or with no clear owner, stay in the summary with an "Add task" button. It uses the llmapi.ai gateway (OpenAI-compatible chat completions). Set `LLM_API_KEY`. Optionally set `LLM_MODEL` (default `claude-haiku-5-5`) and `LLM_API_BASE_URL` (default `https://api.llmapi.ai/v1`).
 
 On a call in a contact's or company's activity, choose Add transcript, paste the transcript (plain text or the Teams `.vtt` text), and choose Summarise. Teams `.vtt` files are reduced to `Speaker: line` text first. Each suggested task has Add task, which creates a task on the call's contact and company due at 09:00 London time on the stated day, and Dismiss. The transcript stays on the call under Transcript, however long it is: a long one is summarised in parts and nothing is cut. The only limit on pasting one is the request size the web server accepts. A summary that fails keeps the transcript and shows the error with Try again.
 
@@ -795,11 +795,11 @@ Live editing runs over Supabase Realtime whenever `NEXT_PUBLIC_SUPABASE_URL` and
 
 Every CRM page has an "Ask Orbit anything" bar at the bottom. Click it or press `O` to open the assistant; `Esc` minimises it. It answers from Orbit's data using tools, and proposes changes for you to approve. It works as you, with your role's permissions and the same row-level security as the app.
 
-Set `LLM_API_KEY` to turn it on. Without it, every request returns "The assistant isn't set up." (with "Add LLM_API_KEY." for the workspace owner), including for ChatGPT and Claude account models.
+It runs on each person's own Claude or ChatGPT plan, through Orbit Agent on their Mac (see AI accounts). Until someone has paired Orbit Agent, the dock shows how to pair it instead of suggestions, and has no model picker.
 
 ### Files in the chat
 
-Attach files to a message with the paperclip next to Web, or drop them on the assistant: up to 10 a message and 25 MB in total. They upload straight to private storage and show as chips you can remove before sending, then stay on the message in the chat. The assistant can read PDF, Word, PowerPoint, Excel, text, CSV and HTML files, add a file to Knowledge for a company or Eclipse when you approve it, and attach it to an email it sends or drafts. On your Claude account (Orbit Agent) the assistant sees images you attach; other models can't see images yet, and say so. Files are private to you until you add one to Knowledge. They're kept as long as the chat, deleted with it, and files you attach but never send are removed after a day.
+Attach files to a message with the paperclip next to Web, or drop them on the assistant: up to 10 a message and 25 MB in total. They upload straight to private storage and show as chips you can remove before sending, then stay on the message in the chat. The assistant can read PDF, Word, PowerPoint, Excel, text, CSV and HTML files, add a file to Knowledge for a company or Eclipse when you approve it, and attach it to an email it sends or drafts. The assistant sees images you attach. Files are private to you until you add one to Knowledge. They're kept as long as the chat, deleted with it, and files you attach but never send are removed after a day.
 
 ### About you
 
@@ -807,25 +807,24 @@ Settings › About you tells the assistant who it's helping in this workspace: y
 
 ### Models
 
-The model picker groups models by where they run:
+The model picker groups models by the account they run on:
 
 | Group | Models | Runs through |
 | --- | --- | --- |
-| Orbit | Sonnet 5.5 (default), Opus 5.5, Haiku 5.5, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, Grok 4.7, Gemini 4 Argon | The llmapi.ai gateway (OpenAI-compatible chat completions) with `LLM_API_KEY` |
-| Claude account | Fable 5.2, Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5 | Orbit Agent on your Mac, on your Claude plan (below) |
-| ChatGPT account | GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Astra, GPT-6 Luna | Codex on your Mac through Orbit Agent (below) |
+| Claude account | Fable 5.2, Fable 5.1, Opus 5.5 (default), Sonnet 5.5, Haiku 5.5 | Claude Code on your Mac through Orbit Agent, on your Claude plan (below) |
+| ChatGPT account | GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Astra, GPT-6 Luna | Codex on your Mac through Orbit Agent, on your ChatGPT plan (below) |
 
-The account groups only appear once the account is connected. Reasoning is Low, Medium (default), High, Extra high or Max. Each model offers only the levels it supports: Gemini goes up to High, and Grok and ChatGPT models go up to Extra high. A level a model doesn't support drops to the nearest lower one it does. A new chat starts on the model and reasoning of the last chat you sent a message in, on any device (email threads to Orbit Agent don't count), as long as that model's account is still connected; otherwise on the last choice in this browser, else Sonnet 5.5. The dock remembers web search in the browser.
+A group only appears once Orbit Agent reports that account signed in. Reasoning is Low, Medium (default), High, Extra high or Max; ChatGPT models go up to Extra high, and a level a model doesn't support drops to the nearest lower one it does. A new chat starts on the model and reasoning of the last chat you sent a message in, on any device (email threads to Orbit Agent don't count), as long as that model's account is still signed in; otherwise on the last choice in this browser, else Opus 5.5 on your Claude account. A chat keeps its provider, so the model can change within Claude or within ChatGPT. The dock remembers web search in the browser.
 
 ### How a turn works
 
-1. You send a message (up to 200,000 characters). Any changes still waiting for approval in that chat are cancelled first.
-2. The model gets the system prompt (who you are, the brand profile, a map of tool areas and guides, the rules and answer style), the main tools, and the chat so far. Your latest message ends with a short Orbit block giving the date and time in London, whether web search is on and the learned notes related to it. Other tools load by area when a task needs them, and guides for jobs such as first emails, proposals and workflows are read when needed. In a very long chat, older tool results are shortened and the earliest messages are left out.
-3. Read tools the model asks for run straight away and in parallel, and the dock shows each one as it runs (for example "Checking tasks"). Their results go back to the model, which can call more tools.
-4. You can keep typing while it works ("actually, only the London ones"). The message shows in the chat straight away, marked "Sent while Orbit was working", and Orbit takes it into account before its next step, or answers it straight after if it had already finished. If it proposed changes meanwhile, the message is read once you confirm or cancel them. A message that couldn't be sent goes back in the message box. Stop still stops everything, and messages not yet sent go back in the message box.
-5. The turn ends when the model replies without tools, or when it proposes changes. A turn stops after 40 model calls, and pauses with "I ran out of time on this step" when less than 15 seconds of its five-minute budget is left. Say "carry on" to continue. Stop ends the turn on the server too, not just in the browser. A read tool that runs for more than 90 seconds is stopped (approved actions always run to the end, and each one runs only once even if it is confirmed twice), a turn that has read more than the model can hold stops with "carry on", and if the model gateway is briefly unavailable the call is retried once.
+1. You send a message (up to 200,000 characters). A turn still running in that chat is cancelled first.
+2. Orbit queues a job for your Orbit Agent, which hands the message to the chat's own Claude Code session or Codex thread. The model gets Claude Code's or Codex's own system prompt with Orbit's instructions added (who you are, the brand profile, a map of tool areas and guides, the rules and answer style), every Orbit tool, and only what the session hasn't had yet: normally your message, with a short Orbit block giving the date and time in London, whether web search is on and any learned notes related to it that have changed. Guides for jobs such as first emails, proposals and workflows are read when needed.
+3. Read tools run straight away as you, and the dock shows each step as it lands (for example "Checking tasks").
+4. You can keep typing while it works ("actually, only the London ones"). The message shows in the chat straight away, marked "Sent while Orbit was working", and the agent reads it at its next step, or Orbit answers it in a follow-on job if the turn had already finished. A message sent while a card waits declines the card, with the message as the reason. A message that couldn't be sent goes back in the message box.
+5. The turn ends when the model finishes. Stop ends it on the agent too, not just in the browser, and closes any card still waiting. A read tool that runs for more than 90 seconds is stopped, and an approved change runs only once even if it is approved twice.
 
-Replies are markdown, with links to the records they mention. Copy copies a reply as plain text, and Stop ends the request in the browser. If the connection drops, the dock keeps checking the chat and shows the answer when it is saved.
+Replies are markdown, with links to the records they mention. Copy copies a reply as plain text. If the connection drops, the dock keeps checking the chat and shows the answer when it is saved.
 
 Every tool, with what it does, whether it needs approval, whether it returns outside text and its limits, is listed in `docs/assistant.md`.
 
@@ -833,12 +832,7 @@ Every tool, with what it does, whether it needs approval, whether it returns out
 
 ### Approving changes
 
-Proposed changes appear as cards under the reply, each with a title and the fields it will set. Record ids are shown as names (companies, people, tasks, opportunities, stages, boards, workflows and team members).
-
-- **One change:** a card with Confirm and Cancel.
-- **Several changes:** one "N changes" card. Every change starts ticked; untick any you want to skip. Confirm all (or Confirm N, cancel M) runs the ticked ones and cancels the rest. Cancel all cancels everything. The card shows the first five changes, and Show all lists the rest.
-
-Approved changes run one after another on the server. Each shows Done, Failed (with the reason) or Cancelled. Once nothing is left waiting, the model gets the results and carries on, usually with a short summary. If you send a new message instead, the waiting changes are cancelled and the model is told you moved on.
+Each change the model wants to make appears as a card under its step, one at a time, as Claude Code and Codex ask in a terminal. A card for an Orbit change shows a title and the fields it will set, with record ids shown as names (companies, people, tasks, opportunities, stages, boards, workflows and team members), and has Confirm and Cancel (and Send now on a draft). Approved Orbit changes run on Orbit's server, then the model carries on with the result. Cards for Claude Code's or Codex's own tools (a Bash command, a file edit) have Allow and Decline, and Always allow where the harness offers it; questions and plans get their own cards. Each card shows Done, Failed (with the reason), Cancelled or "Expired. Ask again." once it's settled.
 
 ### Reading web pages, Eclipse articles and docs
 
@@ -872,7 +866,7 @@ A brand's published articles are its Eclipse client's content, read through `ecl
 
 ### Web search
 
-The globe button (Web) turns web search on for the chat, and the setting is saved with the chat. Gateway models get `web_search_options`, ChatGPT account models Codex's own web search, and Claude account models Claude Code's `WebSearch` tool. Up to 30 cited pages show as links under the reply. With web search off, the assistant says you can turn it on when a question needs the web.
+The globe button (Web) turns web search on for the chat, and the setting is saved with the chat. ChatGPT models get Codex's own web search, and Claude models Claude Code's `WebSearch` tool. Up to 30 cited pages show as links under the reply. With web search off, the assistant says you can turn it on when a question needs the web.
 
 ### Tagging records with @
 
@@ -897,13 +891,13 @@ Orbit learns every night so the assistant doesn't start from scratch. Settings �
 
 Every chat is saved. Past chats lists your 100 most recent, Delete removes a chat and its messages, and New chat starts again. The dock reopens the last chat for the rest of the browser session. A chat's title is its first message, cut to 80 characters.
 
-Chats are private to the person who wrote them. Other workspace members, including owners and admins, can't read them, and agent tokens and the MCP server have no access. What goes to the model provider: the system prompt (your name and email, the brand profile and the rules), the tools it has loaded, the chat so far with today's date and time on your latest message, and the results of the tools it called.
+Chats are private to the person who wrote them. Other workspace members, including owners and admins, can't read them, and agent tokens and the MCP server have no access. What goes to Claude or ChatGPT, through your Orbit Agent: Orbit's instructions (your name and email, the brand profile and the rules), Orbit's tools, each message with its Orbit block, and the results of the tools it called.
 
-The assistant does not read `LLM_MODEL`; that only sets the default for call summaries and other single model calls. `LLM_API_BASE_URL` (default `https://api.llmapi.ai/v1`) applies to both.
+The assistant doesn't use `LLM_API_KEY`, `LLM_MODEL` or `LLM_API_BASE_URL`; they are for call summaries, Mail AI, workflows and Orbit's other background AI.
 
 ## AI accounts
 
-Settings › Connections, AI accounts lets each person use their own Claude or ChatGPT plan in the assistant. Models from a connected account appear in the model picker, and usage counts against that plan. Accounts are per person: nobody else in the workspace can use or see yours.
+The assistant runs only on each person's own Claude or ChatGPT plan, set up in Settings › Connections, AI accounts. Models from a signed-in account appear in the model picker, and usage counts against that plan. Accounts are per person: nobody else in the workspace can use or see yours.
 
 ### Claude (Orbit Agent)
 
@@ -947,8 +941,7 @@ ChatGPT in Orbit is Codex as it runs in a terminal: each chat is one Codex threa
 
 | Method | Path | Auth | What it does |
 | --- | --- | --- | --- |
-| `POST` | `/api/assistant` | Signed-in session; 60 requests per 10 minutes per person | Send a message (`steer: true` while a turn runs), decide on proposed changes, or `resume: true` to answer messages left waiting. Streams NDJSON events. |
-| `GET` | `/api/assistant/probe` | `Authorization: Bearer <CRON_SECRET>` | Checks tool calling (and, with `search=1`, web search) on each model |
+| `POST` | `/api/assistant` | Signed-in session; 60 requests per 10 minutes per person | Send a message (`steer: true` while a turn runs), or `resume: true` to answer messages left waiting. Streams NDJSON events. |
 | `POST` | `/api/companion/pair` | None; one-time pairing code in the body; 10 attempts per 10 minutes per IP | Swaps a pairing code for an agent token |
 | `GET` | `/api/companion/me` | `Authorization: Bearer oa_…` | The paired Mac, its user and workspace |
 | `POST` | `/api/companion/start` | `Authorization: Bearer oa_…` | Called when the agent starts: ends its jobs that were running and expires their undecided cards |
@@ -1100,12 +1093,12 @@ Every variable Orbit reads. `.env.example` lists them with comments (aliases suc
 | `DOCS_LIVE_RELAY` | Live Docs in local development | `1` runs an in-process relay for live editing when Supabase isn't configured. Only for a single local server; leave it unset in production. |
 | `SITE_URL` (or `NEXT_PUBLIC_SITE_URL`) | Links in emails, ClickUp, Linear and invites; webhooks and Teams subscriptions | The https origin, with or without `https://`. |
 | `WORKFLOW_LIMIT_<SERVICE>_PER_MINUTE`, `_PER_HOUR`, `_AT_ONCE` | Workflow runs | Optional. Shared limits for workflow calls to `LLM` (600 a minute, 100 at once), `WEB_SEARCH` (120, 30), `PARALLEL` (120, 30), `MINDCASE` (30, 5), `CONTEXT_DEV` (60, 10), `HUNTER` (60, 10), `ENROW` (60, 10), `ICYPEAS` (60, 10), `SMARTLEAD` (60 a minute and 1,000 an hour per workspace key), `SMARTLEAD_PUSH` (40 a minute and 700 an hour per workspace key for adding prospects and looking them up, so syncing replies and events always keeps a share of the Smartlead key's budget) and `SMARTLEAD_STATS` (10 a minute across the Smartlead account, for lead statistics) and `HEYREACH` (300 a minute per workspace key). |
-| `CRON_SECRET` | `/api/cron/sync`, `/api/cron/workflows`, `/api/workflows/worker`, `/api/cron/campaigns`, `/api/cron/mail`, `/api/cron/mail-due`, `/api/assistant/probe` | Bearer secret. Workflow workers also need `SITE_URL` to call themselves. |
+| `CRON_SECRET` | `/api/cron/sync`, `/api/cron/workflows`, `/api/workflows/worker`, `/api/cron/campaigns`, `/api/cron/mail`, `/api/cron/mail-due` | Bearer secret. Workflow workers also need `SITE_URL` to call themselves. |
 | `MAIL_STORAGE_LIMIT_MB` | Mail mirror | Optional. The database size at which the mail backfill pauses (default 400). Raise it on a Pro Supabase project. |
 | `MAIL_HARD_STOP_MB` | Mail mirror | Optional. The database size at which all mail sync stops, new mail included (default 18% above `MAIL_STORAGE_LIMIT_MB`, so 472 on the defaults). |
 | `NEXT_PUBLIC_TIMEZONE` | Optional | Default `Europe/London`. |
 | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`, `MICROSOFT_TENANT`, `MICROSOFT_REDIRECT_URI` | Mail, Capture, calendar, invites, Teams | See Microsoft inbox. |
-| `LLM_API_KEY`, `LLM_API_BASE_URL`, `LLM_MODEL` | Assistant, call summaries, Mail AI (summaries, prepared replies, Write with AI, Ask, invites from a thread), activity and task pads, workflow AI steps, Capture's business filter | Default gateway `https://api.llmapi.ai/v1`, default model `claude-haiku-5-5` (the assistant and workflow steps pick their own). |
+| `LLM_API_KEY`, `LLM_API_BASE_URL`, `LLM_MODEL` | Call summaries, Mail AI (summaries, prepared replies, Write with AI, Ask, invites from a thread), activity and task pads, workflow AI steps, Capture's business filter | Default gateway `https://api.llmapi.ai/v1`, default model `claude-haiku-5-5` (workflow steps pick their own). The assistant doesn't use them. |
 | `GRANOLA_API_KEY`, `GRANOLA_API_BASE_URL` | Granola for the key's owner | Others connect their own key in Settings. |
 | `CLICKUP_API_TOKEN`, `CLICKUP_API_BASE_URL` | ClickUp | |
 | `MACHINE_MAIL_API_KEY` | Agent mailbox | MachineMail organisation key. Server only. See Agent mailbox. |

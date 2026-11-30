@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
-import { deleteConversation, getConversation, history, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { deleteConversation, getConversation, type AssistantEvent } from "@/lib/assistant/chat";
 import { discardChatFiles, prepareChatFile, readChatFile, sweepChatFiles } from "@/lib/assistant/files";
 import { describeAction, recordNames, runTool } from "@/lib/assistant/tools";
 import { createCompany } from "@/lib/crm/companies";
@@ -8,7 +8,9 @@ import { sweepEmailAttachments } from "@/lib/crm/email-attachments";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { resetStorageBucketCache } from "@/lib/storage";
-import { createUser, messageText, queryAsUser, resetDatabase } from "./helpers";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { createUser, queryAsUser, resetDatabase } from "./helpers";
+import { chatTurn, pairMac } from "./agent-helpers";
 
 const SUPABASE = "https://project.supabase.test";
 
@@ -22,6 +24,8 @@ function storage() {
     const method = init?.method ?? "GET";
     calls.push({ method, url });
     if (url === `${SUPABASE}/storage/v1/bucket`) return Response.json({ name: "bucket" });
+    const download = url.match(/\/storage\/v1\/object\/sign\/(email-attachments|knowledge)\/(.+)$/);
+    if (download && method === "POST") return Response.json({ signedURL: `/object/sign/${download[1]}/${download[2]}?token=read` });
     const sign = url.match(/\/storage\/v1\/object\/upload\/sign\/(email-attachments|knowledge)\/(.+)$/);
     if (sign) return Response.json({ url: `/object/upload/sign/${sign[1]}/${sign[2]}?token=signed` });
     const object = url.match(/\/storage\/v1\/object\/(email-attachments|knowledge)\/(.+)$/);
@@ -43,19 +47,6 @@ function storage() {
   return { fetchImpl, calls, objects };
 }
 
-function gateway(replies: string[]) {
-  const requests: { messages: { role: string; content: unknown }[] }[] = [];
-  const fetchImpl = (async (_url: string, init?: RequestInit) => {
-    requests.push(JSON.parse(String(init?.body)));
-    return Response.json({
-      model: "claude-sonnet-5-5",
-      choices: [{ message: { role: "assistant", content: replies.shift() ?? "Done." } }],
-      usage: { prompt_tokens: 10, completion_tokens: 5 },
-    });
-  }) as typeof fetch;
-  return { fetchImpl, requests };
-}
-
 async function withFetch<T>(fetchImpl: typeof fetch, run: () => Promise<T>) {
   const original = globalThis.fetch;
   globalThis.fetch = fetchImpl;
@@ -66,29 +57,30 @@ async function withFetch<T>(fetchImpl: typeof fetch, run: () => Promise<T>) {
   }
 }
 
-const deadline = () => Date.now() + 120_000;
-
 describe("chat files", () => {
   let owner: UserActor;
   let other: UserActor;
+  let macs: Map<string, AuthenticatedCompanion>;
 
   before(async () => {
     await resetDatabase();
     owner = await createUser("chatfiles@orbit.test", "Mark Ridgeon");
     other = await createUser("chatfiles-other@orbit.test", "Jane Doe");
+    macs = new Map([
+      [owner.userId, (await pairMac(owner)).auth],
+      [other.userId, (await pairMac(other)).auth],
+    ]);
   });
 
   beforeEach(() => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = SUPABASE;
     process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test";
-    process.env.LLM_API_KEY = "test-key";
     resetStorageBucketCache();
   });
 
   afterEach(() => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-    delete process.env.LLM_API_KEY;
   });
 
   after(async () => {
@@ -101,15 +93,10 @@ describe("chat files", () => {
     return prepared.id;
   }
 
-  async function sendWith(actor: UserActor, message: string, files: string[], replies = ["Got it."]) {
-    const fake = gateway(replies);
-    const events: AssistantEvent[] = [];
-    await sendMessage(actor, { message, model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false, files }, (event) => events.push(event), {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    const conversation = (events.find((event) => event.type === "conversation") as Extract<AssistantEvent, { type: "conversation" }>).conversation;
-    return { conversation, requests: fake.requests, events };
+  async function sendWith(actor: UserActor, message: string, files: string[], fetchImpl?: typeof fetch) {
+    const turn = await chatTurn(actor, macs.get(actor.userId)!, { message, files }, [{ text: "Got it." }], { fetchImpl });
+    const conversation = (await getConversation(actor, turn.conversationId)).conversation;
+    return { conversation, input: turn.input, events: turn.events };
   }
 
   it("prepares a signed upload in private storage and refuses empty and oversized files", async () => {
@@ -128,13 +115,15 @@ describe("chat files", () => {
     const env = storage();
     const brief = await upload(env, "Brief.txt", new TextEncoder().encode("The pilot covers three markets."), "text/plain");
     const photo = await upload(env, "Whiteboard.png", new Uint8Array([137, 80, 78, 71]), "image/png");
-    const { conversation, requests, events } = await sendWith(owner, "What does the brief say?", [brief, photo]);
-    const last = requests[0].messages.at(-1)!;
-    const sent = { role: last.role, content: messageText(last.content) };
-    assert.equal(sent.role, "user");
-    assert.match(sent.content, /^What does the brief say\?\n\n\[Orbit note: the user attached these files/);
-    assert.ok(sent.content.includes(`- Brief.txt (text/plain, 1 KB, chat file id ${brief})`), sent.content);
-    assert.ok(sent.content.includes(`- Whiteboard.png (image/png, 1 KB, chat file id ${photo}, an image you can't see)`), sent.content);
+    const { conversation, input, events } = await sendWith(owner, "What does the brief say?", [brief, photo], env.fetchImpl);
+    const [notes, typed] = input.messages;
+    assert.equal(input.messages.length, 2);
+    assert.match(notes.text, /^\[Orbit note: the user attached these files/);
+    assert.ok(notes.text.includes(`- Brief.txt (text/plain, 1 KB, chat file id ${brief})`), notes.text);
+    assert.ok(notes.text.includes(`- Whiteboard.png (image/png, 1 KB, chat file id ${photo}, an image sent with this message)`), notes.text);
+    assert.deepEqual([typed.text, typed.composed], ["What does the brief say?", false]);
+    assert.deepEqual(typed.images.map((image) => [image.fileId, image.mediaType]), [[photo, "image/png"]]);
+    assert.match(typed.images[0].url, new RegExp(`^${SUPABASE}/storage/v1/object/sign/email-attachments/chat/${photo}\\?token=read$`));
     const user = (events.find((event) => event.type === "user") as Extract<AssistantEvent, { type: "user" }>).message;
     assert.deepEqual(user.files.map((file) => file.name), ["Brief.txt", "Whiteboard.png"]);
     const saved = await getConversation(owner, conversation.id);
@@ -146,9 +135,10 @@ describe("chat files", () => {
     await assert.rejects(sendWith(owner, "Again", [brief]), /A file has expired\. Attach it again\./);
 
     const only = await upload(env, "Notes.md", new TextEncoder().encode("# Notes"), "text/markdown");
-    const alone = await sendWith(owner, "", [only]);
+    const alone = await sendWith(owner, "", [only], env.fetchImpl);
     assert.equal(alone.conversation.title, "Notes.md");
-    assert.match(messageText(alone.requests[0].messages.at(-1)!.content), /^\[Orbit note: the user attached this file/);
+    assert.equal(alone.input.messages.length, 1);
+    assert.match(alone.input.messages[0].text, /^\[Orbit note: the user attached this file/);
   });
 
   it("reads a long file in parts and keeps the text so it's only extracted once", async () => {
@@ -176,7 +166,7 @@ describe("chat files", () => {
     const image = (await withFetch(env.fetchImpl, () => runTool(owner, "read_chat_file", { fileId: photo }))) as { image: boolean; text: null; note: string };
     assert.equal(image.image, true);
     assert.equal(image.text, null);
-    assert.match(image.note, /can't pass images to the model yet/);
+    assert.match(image.note, /came with the user's message as an image you can see/);
     const zip = await upload(env, "Bundle.zip", new Uint8Array([80, 75, 3, 4]), "application/zip");
     const unreadable = (await withFetch(env.fetchImpl, () => runTool(owner, "read_chat_file", { fileId: zip }))) as { error: string };
     assert.match(unreadable.error, /Can't read text from Bundle\.zip\. Use PDF, Word/);
@@ -240,7 +230,7 @@ describe("chat files", () => {
     const kept = await upload(env, "Kept.txt", new TextEncoder().encode("Keep me."), "text/plain");
     const unsent = await upload(env, "Unsent.txt", new TextEncoder().encode("Forget me."), "text/plain");
     const fresh = await upload(env, "Fresh.txt", new TextEncoder().encode("Too new."), "text/plain");
-    await sendWith(owner, "Here you go", [kept]);
+    await sendWith(owner, "Here you go", [kept], env.fetchImpl);
     await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = any($1::uuid[])", [[kept, unsent]]);
     assert.equal(await sweepEmailAttachments(env.fetchImpl), 0);
     assert.ok(await sweepChatFiles(env.fetchImpl) >= 1);
@@ -254,7 +244,7 @@ describe("chat files", () => {
     const env = storage();
     const first = await upload(env, "One.txt", new TextEncoder().encode("One."), "text/plain");
     const second = await upload(env, "Two.txt", new TextEncoder().encode("Two."), "text/plain");
-    const { conversation } = await sendWith(owner, "Two files", [first, second]);
+    const { conversation } = await sendWith(owner, "Two files", [first, second], env.fetchImpl);
     await assert.rejects(deleteConversation(other, conversation.id, env.fetchImpl), /Conversation not found/);
     await deleteConversation(owner, conversation.id, env.fetchImpl);
     assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = any($1::uuid[])", [[first, second]])).rowCount, 0);
@@ -262,17 +252,12 @@ describe("chat files", () => {
     assert.ok(!env.objects.has(`email-attachments/chat/${second}`));
 
     const orphan = await upload(env, "Orphan.txt", new TextEncoder().encode("Orphan."), "text/plain");
-    const cascade = await sendWith(owner, "One more", [orphan]);
+    const cascade = await sendWith(owner, "One more", [orphan], env.fetchImpl);
     await getAdminPool().query("delete from crm.assistant_conversations where id = $1", [cascade.conversation.id]);
     const row = (await getAdminPool().query<{ conversation_id: string | null; message_id: string | null }>("select conversation_id, message_id from crm.chat_files where id = $1", [orphan])).rows[0];
     assert.deepEqual(row, { conversation_id: null, message_id: null });
     await getAdminPool().query("update crm.chat_files set created_at = now() - interval '2 days' where id = $1", [orphan]);
     await sweepChatFiles(env.fetchImpl);
     assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = $1", [orphan])).rowCount, 0);
-  });
-
-  it("leaves rows built without files alone in the history", () => {
-    const rows = [{ id: "1", role: "user" as const, content: "Hi", tool_calls: null, tool_call_id: null, tool_name: null, actions: null, sources: null, provider_state: null, created_at: new Date() }];
-    assert.deepEqual(history(rows), [{ role: "user", content: "Hi" }]);
   });
 });

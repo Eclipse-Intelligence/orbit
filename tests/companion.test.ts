@@ -7,7 +7,6 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { STUCK_RESULT, answerCard, companionTools, getConversation, listConversations, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
 import { CANT_RUN, CONTENT_MAX, REUSED_ID, cleanGranted, kept } from "@/lib/assistant/agent";
 import { agentToolLabel, agentToolLines } from "@/lib/assistant/agent-labels";
-import { SEEN_IMAGE_LINE, UNSEEN_IMAGE_LINE, findTool, toolDescription } from "@/lib/assistant/tools";
 import { createWorkspace } from "@/lib/crm/workspaces";
 import { DECLINED, DECLINED_FOR_MESSAGE, EXPIRED, MAX_POSTS, type CompanionCall, type CompanionInput, type CompanionJob, type CompanionPost, type CompanionRequest } from "@/companion/src/protocol";
 import {
@@ -164,7 +163,7 @@ describe("Orbit Agent turns", () => {
     assert.equal(work.job.sessionId, null);
     assert.deepEqual(request.granted, []);
     assert.ok(request.tools.some((tool) => tool.name === "send_proposal"));
-    assert.ok(!request.tools.some((tool) => tool.name === "find_tools" || tool.name === "continue_result"));
+    assert.ok(!request.tools.some((tool) => tool.name === "continue_result"));
     assert.ok(request.tools.find((tool) => tool.name === "create_task")!.write);
     assert.ok(!request.tools.find((tool) => tool.name === "search_records")!.write);
     assert.match(request.system, /You are the assistant inside Orbit/);
@@ -307,7 +306,7 @@ describe("Orbit Agent turns", () => {
     const lonely = await createUser("agent-none@orbit.test", "Mark Ridgeon");
     await assert.rejects(
       sendMessage(lonely, { message: "Hi", model: "claude/claude-opus-5-5", reasoning: "medium", webSearch: false }, () => undefined, { deadline: deadline() }),
-      /To use your Claude account, pair your Mac in Settings › Connections/,
+      /Pair your Mac in Settings › Connections to use your Claude or ChatGPT account\./,
     );
     assert.equal((await listConversations(lonely)).length, 0);
 
@@ -742,11 +741,17 @@ describe("Orbit Agent job lifecycle", () => {
   const request = { model: "claude-haiku-5-5", effort: "low", webSearch: false, system: "", tools: [] } as unknown as Omit<CompanionRequest, "granted">;
 
   async function conversation(title: string) {
-    const fetchImpl: typeof fetch = async () =>
-      Response.json({ model: "claude-sonnet-5-5", choices: [{ message: { role: "assistant", content: "Hello." } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
-    const events: AssistantEvent[] = [];
-    await sendMessage(owner, { message: title, model: "claude-sonnet-5-5", reasoning: "low", webSearch: false }, (event) => events.push(event), { deadline: deadline(), fetchImpl });
-    return conversationOf(events);
+    const created = await getAdminPool().query<{ id: string }>(
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, $3, 'claude/claude-haiku-5-5', 'low', false) returning id",
+      [owner.workspaceId, owner.userId, title],
+    );
+    await getAdminPool().query("insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content) values ($1, $2, $3, 'user', $4)", [
+      created.rows[0].id,
+      owner.workspaceId,
+      owner.userId,
+      title,
+    ]);
+    return created.rows[0].id;
   }
 
   async function status(jobId: string) {
@@ -905,7 +910,6 @@ describe("transcript for catch-up", () => {
   it("passes earlier turns as context and the latest message last, without leaving anything out", () => {
     const long = "y".repeat(1_200_000);
     const prompt = buildPrompt([
-      { role: "system", content: "ignored" },
       { role: "user", content: "Who is Acme?" },
       { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "search_records", arguments: '{"query":"Acme"}' } }] },
       { role: "tool", tool_call_id: "c1", content: long },
@@ -1586,10 +1590,10 @@ describe("Round one review rules", () => {
     await end(work.job.id);
   });
 
-  it("keeps the description other models get, and tells Claude images come with the message", () => {
-    assert.ok(toolDescription(findTool("read_chat_file")!).includes(UNSEEN_IMAGE_LINE));
-    const agent = companionTools({}).find((tool) => tool.name === "read_chat_file")!;
-    assert.ok(agent.description.includes(SEEN_IMAGE_LINE) && !agent.description.includes(UNSEEN_IMAGE_LINE));
+  it("tells the model images come with the message", () => {
+    const agent = companionTools().find((tool) => tool.name === "read_chat_file")!;
+    assert.match(agent.description, /Images have no text to read: they come with the user's message\./);
+    assert.doesNotMatch(agent.description, /can't be seen/);
   });
 });
 

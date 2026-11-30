@@ -18,10 +18,7 @@ type FileRow = { id: string; name: string; content_type: string; size: number; m
 
 const READABLE = "PDF, Word, PowerPoint, Excel, text, CSV and HTML files";
 
-const IMAGE_NOTE =
-  "This is an image. Orbit can't pass images to the model yet, so you can't see what it shows. Tell the user that, and ask them to describe it or paste any text in it. It can still be attached to an email.";
-
-const SEEN_IMAGE_NOTE = "This is an image, so it has no text to read here. It came with the user's message as an image you can see. It can still be attached to an email.";
+const IMAGE_NOTE = "This is an image, so it has no text to read here. It came with the user's message as an image you can see. It can still be attached to an email.";
 
 export function isChatImage(file: Pick<ChatFile, "name" | "contentType">) {
   return isImage(file.name, file.contentType);
@@ -139,11 +136,10 @@ function shownSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function chatFileNote(files: ChatFile[], options: { seesImages?: boolean } = {}) {
+export function chatFileNote(files: ChatFile[]) {
   if (files.length === 0) return "";
-  const imageNote = options.seesImages ? ", an image sent with this message" : ", an image you can't see";
   const lines = files.map(
-    (file) => `- ${file.name} (${file.contentType}, ${shownSize(file.size)}, chat file id ${file.id}${isImage(file.name, file.contentType) ? imageNote : ""})`,
+    (file) => `- ${file.name} (${file.contentType}, ${shownSize(file.size)}, chat file id ${file.id}${isImage(file.name, file.contentType) ? ", an image sent with this message" : ""})`,
   );
   return `[Orbit note: the user attached ${files.length === 1 ? "this file" : "these files"} to the message. Read text with read_chat_file, add one to Knowledge with add_to_knowledge and chatFileId, or attach one to an email by putting its id in attachmentIds.]\n${lines.join("\n")}`;
 }
@@ -170,10 +166,10 @@ async function fileBytes(row: FileRow, fetchImpl: typeof fetch) {
   return bytes;
 }
 
-export async function readChatFile(actor: UserActor, id: string, offset = 0, fetchImpl: typeof fetch = fetch, options: { seesImages?: boolean } = {}) {
+export async function readChatFile(actor: UserActor, id: string, offset = 0, fetchImpl: typeof fetch = fetch) {
   const row = await ownFile(actor, id);
   const file = summary(row);
-  if (isImage(row.name, row.content_type)) return { file, image: true, text: null, nextOffset: null, note: options.seesImages ? SEEN_IMAGE_NOTE : IMAGE_NOTE };
+  if (isImage(row.name, row.content_type)) return { file, image: true, text: null, nextOffset: null, note: IMAGE_NOTE };
   let content = row.content;
   if (content === null) {
     if (isAudio(row.name, row.content_type)) {

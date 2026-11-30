@@ -33,7 +33,7 @@ import {
 import { approvalFor, docRefusalForCard, editsWithoutApproval } from "@/lib/assistant/docs";
 import { needsEmailConfirm, docIdsIn } from "@/lib/assistant/email-policy";
 import { chatFileNote, isChatImage } from "@/lib/assistant/files";
-import type { ToolCall } from "@/lib/assistant/gateway";
+import type { ToolCall } from "@/lib/assistant/types";
 import { approvalNote, turnContext } from "@/lib/assistant/prompt";
 import { ACTION_ALTERNATIVES, findTool, isWriteCall, resolveToolCall, runTool, toolJson, toolLabel } from "@/lib/assistant/tools";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
@@ -121,7 +121,7 @@ export function stepLabel(name: string, input: Record<string, unknown>) {
 
 function agentUserContent(row: MessageRow) {
   const typed = expandMentions(row.content);
-  return [typed.trim() ? typed : "", chatFileNote(row.files ?? [], { seesImages: true }), row.page_context ?? ""].filter(Boolean).join("\n\n");
+  return [typed.trim() ? typed : "", chatFileNote(row.files ?? []), row.page_context ?? ""].filter(Boolean).join("\n\n");
 }
 
 function isCommand(row: MessageRow) {
@@ -199,7 +199,7 @@ export async function buildAgentInput(
     if (earlier.length === 0 && !context.email) {
       const notes = latest.flatMap((row) => {
         const tagged = expandMentions(row.content) !== row.content ? `[Orbit note: the records tagged in "${plainMentions(row.content).trim()}": ${expandMentions(row.content).trim()}]` : "";
-        return [tagged, chatFileNote(row.files ?? [], { seesImages: true }), row.page_context ?? "", row === anchor ? block : ""].filter(Boolean);
+        return [tagged, chatFileNote(row.files ?? []), row.page_context ?? "", row === anchor ? block : ""].filter(Boolean);
       });
       const untyped = latest.filter((row) => !plainMentions(row.content).trim());
       const turn: CompanionMessage[] = [];

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, it } from "node:test";
 import { readFileSync } from "node:fs";
-import { TOOL_BY_NAME, describeAction, findTool, runTool, toolDefinitions } from "@/lib/assistant/tools";
+import { TOOL_BY_NAME, describeAction, findTool, runTool } from "@/lib/assistant/tools";
+import { companionTools } from "@/lib/assistant/chat";
 import { connectLinear, disconnectLinear, linearConnection } from "@/lib/crm/linear-connection";
 import { createCompany } from "@/lib/crm/companies";
 import type { UserActor } from "@/lib/crm/types";
@@ -305,9 +306,9 @@ describe("linear in the assistant", () => {
       assert.deepEqual(await runTool(other, name, { ...args }), { error: "Linear isn't connected in this workspace.", field: null }, name);
     }
     assert.equal(fake.calls.length, 0);
-    const hidden = toolDefinitions({ linear: false }).map((tool) => tool.function.name);
+    const hidden = companionTools({ linear: false }).map((tool) => tool.name);
     assert.ok(!hidden.some((name) => name.startsWith("linear_")));
-    assert.ok(toolDefinitions({ linear: true }).some((tool) => tool.function.name === "linear_create_issue"));
+    assert.ok(companionTools({ linear: true }).some((tool) => tool.name === "linear_create_issue"));
     await assert.rejects(connectLinear(other), /can't be connected here/);
     const member = { ...owner, role: "member" as const };
     await assert.rejects(disconnectLinear(member), /Only owners and admins can change where Linear is connected/);

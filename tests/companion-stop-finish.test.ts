@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { POST as postComplete } from "@/app/api/companion/jobs/[id]/complete/route";
-import { getConversation, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
+import { getConversation, stopConversation } from "@/lib/assistant/chat";
 import { AGENT_VERSION_HEADER } from "@/companion/src/protocol";
 import { AGENT_VERSION } from "@/companion/src/release";
 import {
@@ -22,15 +22,19 @@ import type { CompanionRequest } from "@/companion/src/protocol";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 import { agentJob, pairMac as pair } from "./agent-helpers";
 
-const deadline = () => Date.now() + 60_000;
 const request = { model: "claude-haiku-5-5", effort: "low", webSearch: false, system: "", tools: [] } as unknown as Omit<CompanionRequest, "granted">;
 
 async function chat(actor: UserActor, title: string) {
-  const fetchImpl: typeof fetch = async () =>
-    Response.json({ model: "claude-sonnet-5-5", choices: [{ message: { role: "assistant", content: "Hello." } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
-  const events: AssistantEvent[] = [];
-  await sendMessage(actor, { message: title, model: "claude-sonnet-5-5", reasoning: "low", webSearch: false }, (event) => events.push(event), { deadline: deadline(), fetchImpl });
-  return (events[0] as Extract<AssistantEvent, { type: "conversation" }>).conversation.id;
+  const admin = getAdminPool();
+  const created = await admin.query<{ id: string }>(
+    "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, $3, 'claude/claude-sonnet-5-5', 'low', false) returning id",
+    [actor.workspaceId, actor.userId, title],
+  );
+  const id = created.rows[0].id;
+  for (const [role, content] of [["user", title], ["assistant", "Hello."]]) {
+    await admin.query("insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content) values ($1, $2, $3, $4, $5)", [id, actor.workspaceId, actor.userId, role, content]);
+  }
+  return id;
 }
 
 async function status(jobId: string) {
@@ -148,8 +152,21 @@ describe("Stop and finishing an Orbit Agent job", () => {
     assert.deepEqual(rows.rows[1].sources, [{ url: "https://news.test/a", title: "A" }]);
     assert.equal(rows.rows[1].model, "claude-haiku-5-5");
     assert.equal(rows.rows[2].model, "orbit-notice");
-    assert.equal((await getConversation(owner, id)).working, null);
     assert.equal((await complete(work.job.id, {})).status, 409);
+    let followOn: string | undefined;
+    for (let tries = 0; tries < 100 && !followOn; tries += 1) {
+      const found = await getAdminPool().query<{ id: string }>(
+        `select j.id from crm.ai_companion_jobs j join crm.assistant_conversations c on c.id = j.conversation_id
+         where j.conversation_id = $1 and j.status = 'queued' and c.turn_runner is null`,
+        [id],
+      );
+      followOn = found.rows[0]?.id;
+      if (!followOn) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(followOn, "the message sent while it worked gets a follow-on job");
+    assert.equal((await getConversation(owner, id)).working?.where, "mac");
+    const steered = await getAdminPool().query("select steering from crm.assistant_messages where conversation_id = $1 and content = 'Sent while it worked'", [id]);
+    assert.equal(steered.rows[0].steering, null);
   });
 });
 

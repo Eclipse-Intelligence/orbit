@@ -7,22 +7,16 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { GET as listCampaignsRoute } from "@/app/api/v1/campaigns/route";
 import { GET as listProspectsRoute, POST as addProspectsRoute } from "@/app/api/v1/campaigns/[id]/prospects/route";
-import { ALL_TOOLS_LOADED, companionTools } from "@/lib/assistant/chat";
+import { companionTools } from "@/lib/assistant/chat";
 import { coldEmailGuide } from "@/lib/assistant/guides";
 import {
   ASSISTANT_TOOLS,
-  ORBIT_TOOL_LIMIT,
-  REQUEST_TOOL_LIMIT,
-  TOOL_DOMAIN_NAMES,
   assistantTools,
   describeAction,
   domainTools,
-  fittingDomains,
   toolDomainNames,
-  type ToolDomain,
   recordNames,
   runTool,
-  toolDefinitions,
 } from "@/lib/assistant/tools";
 import { NO_LIFT, replyInCampaign, runCampaignAction } from "@/lib/campaigns/agent";
 import { saveCampaignConnection } from "@/lib/campaigns/connections";
@@ -817,99 +811,21 @@ describe("campaigns for the assistant, MCP and the API", () => {
     });
   });
 
-  describe("no request sends more than 128 tools", () => {
+  describe("every job gets every tool", () => {
     const switches = [true, false].flatMap((multiWorkspace) => [true, false].flatMap((eclipse) => [true, false].flatMap((linear) => [true, false].map((mcp) => ({ multiWorkspace, eclipse, linear, mcp })))));
 
-    it("keeps every gateway and ChatGPT request within the limit, whatever a chat loads and in whatever order", () => {
-      for (const options of switches) {
-        const forward = toolDefinitions({ ...options, domains: TOOL_DOMAIN_NAMES });
-        const backward = toolDefinitions({ ...options, domains: [...TOOL_DOMAIN_NAMES].reverse() });
-        for (const sent of [forward, backward, toolDefinitions(options)]) {
-          assert.ok(sent.length <= ORBIT_TOOL_LIMIT, `${JSON.stringify(options)}: ${sent.length}`);
-          assert.ok(sent.length + 2 <= REQUEST_TOOL_LIMIT);
-          assert.equal(new Set(sent.map((tool) => tool.function.name)).size, sent.length);
-        }
-      }
-      assert.ok(toolDefinitions().length + 2 <= REQUEST_TOOL_LIMIT, "the probe adds its own tool and web_search");
-    });
-
-    it("sends Orbit Agent every tool the switches allow, with no find_tools, on every job", () => {
+    it("sends Orbit Agent every tool the switches allow, on every job", () => {
       for (const options of switches) {
         const names = companionTools(options).map((tool) => tool.name);
-        const allowed = assistantTools(options).map((tool) => tool.name).filter((name) => name !== "find_tools");
-        assert.deepEqual([...names].sort(), [...allowed, "continue_result"].sort(), JSON.stringify(options));
-        assert.ok(!names.includes("find_tools"));
+        const allowed = assistantTools(options).map((tool) => tool.name);
+        assert.deepEqual([...names].sort(), [...allowed].sort(), JSON.stringify(options));
+        assert.equal(new Set(names).size, names.length);
         for (const domain of toolDomainNames(options)) for (const name of domainTools(domain, options)) assert.ok(names.includes(name), `${name} ${JSON.stringify(options)}`);
         for (const name of ["team_chat", "remember", "check_web", "social_lookup", "campaigns", "campaign_action"]) assert.ok(names.includes(name), name);
         assert.equal(names.includes("move_records_to_workspace"), options.multiWorkspace);
       }
       const full = companionTools({ multiWorkspace: true, eclipse: true, linear: true, mcp: true }).map((tool) => tool.name);
       assert.equal(full.length, ASSISTANT_TOOLS.length);
-      assert.match(ALL_TOOLS_LOADED, /every tool is already loaded/);
-    });
-
-    it("sends or lets the model load every area offered in a gateway chat, whatever its history", () => {
-      const histories = [[], TOOL_DOMAIN_NAMES, [...TOOL_DOMAIN_NAMES].reverse(), ["chat"], ["workspace", "chat"]] as (readonly ToolDomain[])[];
-      for (const options of switches) {
-        const findEnum = (tools: { name: string; parameters: unknown }[]) =>
-          ((tools.find((tool) => tool.name === "find_tools")?.parameters as { properties?: { domains?: { items?: { enum?: string[] } } } } | undefined)?.properties?.domains?.items?.enum ?? []);
-        for (const history of histories) {
-          const chat = assistantTools({ ...options, domains: history, used: history });
-          const names = chat.map((tool) => tool.name);
-          for (const domain of toolDomainNames(options)) {
-            const sent = domainTools(domain, options).every((name) => names.includes(name));
-            assert.ok(sent || (names.includes("find_tools") && findEnum(chat).includes(domain)), `chat ${JSON.stringify(options)} ${domain}`);
-          }
-        }
-      }
-    });
-
-    it("keeps check_web, social_lookup and remember when a gateway chat has loaded everything", () => {
-      for (const options of switches) {
-        for (const order of [TOOL_DOMAIN_NAMES, [...TOOL_DOMAIN_NAMES].reverse()]) {
-          const chat = toolDefinitions({ ...options, domains: order, used: order }).map((tool) => tool.function.name);
-          for (const name of ["check_web", "social_lookup", "remember"]) assert.ok(chat.includes(name), `${name}: ${JSON.stringify(options)}`);
-          assert.ok(chat.length <= ORBIT_TOOL_LIMIT);
-        }
-        const plain = toolDefinitions(options).map((tool) => tool.function.name);
-        assert.ok(plain.includes("check_web") && plain.includes("remember"));
-      }
-    });
-
-    it("drops the least recently used area in a gateway chat, and the last unused one, never web, settings or an area in use", async () => {
-      const AREAS = TOOL_DOMAIN_NAMES.filter((domain) => domain !== "mcp");
-      const full = { multiWorkspace: true, eclipse: true, linear: true };
-      assert.deepEqual(AREAS.slice(-3), ["web", "settings", "workspace"]);
-      const untouched = fittingDomains(AREAS, full, []);
-      assert.deepEqual(AREAS.filter((domain) => !untouched.includes(domain)), ["reader_recall"]);
-      const oneWorkspace = fittingDomains(AREAS, { ...full, multiWorkspace: false }, []);
-      assert.deepEqual(AREAS.filter((domain) => domain !== "workspace" && !oneWorkspace.includes(domain)), ["reader_recall"]);
-      const usedSettings = fittingDomains(AREAS, full, ["settings"]);
-      assert.ok(usedSettings.includes("settings") && usedSettings.includes("web"));
-      assert.deepEqual(AREAS.filter((domain) => !usedSettings.includes(domain)), ["reader_recall"]);
-
-      const webFirst = ["web", ...AREAS.filter((domain) => domain !== "web")] as typeof AREAS;
-      const allUsed = fittingDomains(webFirst, full, webFirst);
-      assert.deepEqual(webFirst.filter((domain) => !allUsed.includes(domain)), ["records"]);
-      assert.ok(allUsed.includes("web") && allUsed.includes("settings"));
-      const settingsOldest = ["settings", "web", ...AREAS.filter((domain) => domain !== "web" && domain !== "settings")] as typeof AREAS;
-      const kept = fittingDomains(settingsOldest, full, settingsOldest);
-      assert.ok(kept.includes("settings") && kept.includes("web"));
-      assert.deepEqual(settingsOldest.filter((domain) => !kept.includes(domain)), ["records"]);
-
-      const beforeCampaigns = AREAS.filter((domain) => domain !== "campaigns" && domain !== "reminders");
-      const loaded = (await runTool(owner, "find_tools", { domains: ["campaigns"] }, { ...full, loaded: beforeCampaigns })) as {
-        loaded: { domain: string }[];
-        unloaded: string[];
-        unloadedReason: string;
-      };
-      assert.deepEqual(loaded.loaded.map((item) => item.domain), ["campaigns"]);
-      assert.deepEqual(loaded.unloaded, ["records"]);
-      assert.match(loaded.unloadedReason, /used least recently/);
-      const fresh = (await runTool(owner, "find_tools", { domains: ["campaigns", "web"] }, full)) as { loaded: { domain: string }[]; notLoaded?: string[]; unloaded?: string[] };
-      assert.deepEqual(fresh.loaded.map((item) => item.domain), ["campaigns", "web"]);
-      assert.equal(fresh.notLoaded, undefined);
-      assert.equal(fresh.unloaded, undefined);
     });
   });
 

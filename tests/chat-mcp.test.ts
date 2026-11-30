@@ -3,7 +3,8 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { POST as mcpRoute } from "@/app/api/mcp/route";
-import { describeAction, isWriteCall, recordNames, resolveToolCall, runTool, toolDefinitions } from "@/lib/assistant/tools";
+import { describeAction, isWriteCall, recordNames, resolveToolCall, runTool } from "@/lib/assistant/tools";
+import { companionTools } from "@/lib/assistant/chat";
 import { needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { createPersonalToken } from "@/lib/auth/personal";
 import { MCP_CHAT_POSTS_PER_MINUTE } from "@/lib/auth/rate-limit";
@@ -318,9 +319,9 @@ describe("Chat over MCP and in the assistant", () => {
       assert.equal(isWriteCall("team_chat", { action: "send", conversationId: room, text: "Hi" }), false);
       assert.equal(resolveToolCall("team_chat", { action: "post" })?.write, true);
       assert.equal(needsEmailConfirm("team_chat", { action: "post", conversationId: room, text: "Hi" }, { requester: [mark.email] }), true);
-      const definition = toolDefinitions().find((tool) => tool.function.name === "team_chat")!;
-      assert.match(definition.function.description, /only that needs the user's approval/);
-      assert.doesNotMatch(definition.function.description, /Needs the user's approval: proposing it/);
+      const definition = companionTools().find((tool) => tool.name === "team_chat")!;
+      assert.match(definition.description, /only that needs the user's approval/);
+      assert.doesNotMatch(definition.description, /Needs the user's approval: proposing it/);
     });
 
     it("reads Chat as fenced outside content and posts only through the post action", async () => {

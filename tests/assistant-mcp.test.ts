@@ -2,26 +2,21 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
-import { companionTools, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { companionTools } from "@/lib/assistant/chat";
 import { needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { stablePrompt, systemPrompt } from "@/lib/assistant/prompt";
 import {
   ASSISTANT_TOOLS,
   EXTERNAL_NOTICE,
   MCP_TOOLS,
-  ORBIT_TOOL_LIMIT,
-  TOOL_DOMAIN_NAMES,
-  assistantTools,
   crossWorkspaceRefusal,
   describeAction,
   domainTools,
-  fittingDomains,
   hiddenToolRefusal,
   isWriteCall,
   recordNames,
   runTool,
   toolRefusal,
-  toolDefinitions,
   toolDomainNames,
 } from "@/lib/assistant/tools";
 import { createCompany } from "@/lib/crm/companies";
@@ -31,7 +26,7 @@ import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { addMcpServer, deleteMcpServer, listMcpServers, setMcpToolModes } from "@/lib/mcp/servers";
 import { routeOutsideWeb } from "@/lib/web-page";
-import { createAgent, createUser, messageText, resetDatabase, useServerlessPool } from "./helpers";
+import { createAgent, createUser, resetDatabase, useServerlessPool } from "./helpers";
 import { pairMac, runningJob } from "./agent-helpers";
 
 delete process.env.TYPESAFE_API_KEY;
@@ -140,14 +135,12 @@ describe("assistant MCP tools", () => {
       assert.ok(toolDomainNames({ mcp: true }).includes("mcp"));
       assert.deepEqual(domainTools("mcp", {}), []);
       assert.deepEqual(domainTools("mcp", { mcp: true }), ["mcp_tools", "mcp_read", "mcp_action"]);
-      const plain = toolDefinitions({ domains: TOOL_DOMAIN_NAMES }).map((tool) => tool.function.name);
-      const offered = toolDefinitions({ mcp: true, domains: TOOL_DOMAIN_NAMES }).map((tool) => tool.function.name);
+      const plain = companionTools().map((tool) => tool.name);
+      const offered = companionTools({ mcp: true }).map((tool) => tool.name);
       for (const name of MCP_TOOLS) {
         assert.ok(!plain.includes(name), name);
         assert.ok(offered.includes(name), name);
       }
-      assert.ok(!JSON.stringify(assistantTools({ domains: [] }).find((tool) => tool.name === "find_tools")).includes("mcp"));
-      assert.ok(JSON.stringify(assistantTools({ mcp: true, domains: [] }).find((tool) => tool.name === "find_tools")).includes("MCP servers the user has connected"));
 
       const without = stablePrompt(undefined, {});
       assert.doesNotMatch(without, /MCP servers/);
@@ -165,28 +158,6 @@ describe("assistant MCP tools", () => {
       assert.deepEqual(await runTool(loner, "mcp_tools", { query: "" }), { error: NONE, field: null });
       assert.deepEqual(await runTool(loner, "mcp_read", { server: "Notion", tool: "search_pages", argumentsJson: "{}" }), { error: NONE, field: null });
       assert.deepEqual(await runTool(loner, "mcp_action", { server: "Notion", tool: "create_pages", argumentsJson: "{}", summary: "x" }), { error: NONE, field: null });
-      const found = (await runTool(loner, "find_tools", { domains: ["mcp"] })) as { error: string };
-      assert.match(found.error, /Choose at least one area/);
-      assert.ok(!found.error.includes("mcp"));
-    });
-
-    it("keeps every request within the area limit and drops the least recently used area when it is full", () => {
-      const full = { multiWorkspace: true, eclipse: true, linear: true, mcp: true };
-      assert.equal(ASSISTANT_TOOLS.length, 132);
-      for (const order of [TOOL_DOMAIN_NAMES, [...TOOL_DOMAIN_NAMES].reverse()]) {
-        const sent = toolDefinitions({ ...full, domains: order, used: order }).map((tool) => tool.function.name);
-        assert.ok(sent.length <= ORBIT_TOOL_LIMIT, `${sent.length}`);
-        assert.equal(new Set(sent).size, sent.length);
-        for (const name of ["check_web", "social_lookup", "remember"]) assert.ok(sent.includes(name), name);
-      }
-      const untouched = fittingDomains(TOOL_DOMAIN_NAMES, full, []);
-      assert.ok(untouched.includes("mcp"));
-      const dropped = TOOL_DOMAIN_NAMES.filter((domain) => !untouched.includes(domain));
-      assert.deepEqual(dropped, ["reader_recall", "chat", "workspace"]);
-      const inUse = fittingDomains(TOOL_DOMAIN_NAMES, full, ["mcp"]);
-      assert.ok(inUse.includes("mcp"));
-      const noRoom = fittingDomains(["mcp", ...TOOL_DOMAIN_NAMES.filter((domain) => domain !== "mcp")], full, ["mcp"]);
-      assert.ok(noRoom.includes("mcp") && noRoom.includes("web") && noRoom.includes("settings"));
     });
   });
 
@@ -357,7 +328,7 @@ describe("assistant MCP tools", () => {
       assert.equal(isWriteCall("mcp_action", call), true);
       assert.equal(isWriteCall("mcp_read", call), false);
       assert.equal(isWriteCall("mcp_tools", {}), false);
-      assert.ok(toolDefinitions({ mcp: true, domains: ["mcp"] }).find((tool) => tool.function.name === "mcp_action")!.function.description.includes("Needs the user's approval"));
+      assert.ok(companionTools({ mcp: true }).find((tool) => tool.name === "mcp_action")!.description.includes("Needs the user's approval"));
       assert.deepEqual(describeAction("mcp_action", call), {
         title: "Notion · create_pages",
         lines: ["Make a Q4 plan page under Roadmaps.", "title: Q4 plan", "parent: Roadmaps"],
@@ -389,43 +360,6 @@ describe("assistant MCP tools", () => {
       } finally {
         original.describe = real;
       }
-    });
-
-    it("sends bad arguments back to the model as an error, with no card, in a gateway turn", async () => {
-      const requests: { messages: { role: string; content: unknown }[] }[] = [];
-      const replies = [
-        { calls: [{ id: "bad-1", name: "mcp_action", args: { ...call, argumentsJson: "{oops" } }] },
-        { content: "Sorry, retrying." },
-      ];
-      const fetchImpl = (async (_url: string, init?: RequestInit) => {
-        requests.push(JSON.parse(String(init?.body)));
-        const reply = replies.shift() ?? { content: "Done." };
-        return Response.json({
-          model: "claude-sonnet-5-5",
-          choices: [
-            {
-              message: {
-                role: "assistant",
-                content: "content" in reply ? reply.content : "",
-                tool_calls: "calls" in reply && reply.calls ? reply.calls.map((entry) => ({ id: entry.id, type: "function", function: { name: entry.name, arguments: JSON.stringify(entry.args) } })) : undefined,
-              },
-            },
-          ],
-          usage: { prompt_tokens: 10, completion_tokens: 5 },
-        });
-      }) as typeof fetch;
-      const events: AssistantEvent[] = [];
-      process.env.LLM_API_KEY = "test-key";
-      try {
-        await sendMessage(member, { message: "Make a page", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, (event) => events.push(event), { deadline: Date.now() + 120_000, fetchImpl });
-      } finally {
-        delete process.env.LLM_API_KEY;
-      }
-      assert.ok(!events.some((event) => event.type === "actions"));
-      assert.equal(requests.length, 2);
-      const sent = requests[1].messages.filter((message) => message.role === "tool").map((message) => messageText(message.content));
-      assert.equal(sent.length, 1);
-      assert.match(sent[0], /argumentsJson isn't valid JSON/);
     });
 
     it("lists every argument in full up to a generous cap", () => {

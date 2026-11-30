@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { decideActions, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { answerCard, getConversation } from "@/lib/assistant/chat";
 import { ACTION_ALTERNATIVES, describeAction, recordNames, runTool } from "@/lib/assistant/tools";
 import { createContact } from "@/lib/crm/contacts";
 import { saveMailbox } from "@/lib/crm/inbox";
@@ -10,7 +10,9 @@ import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { rememberNote } from "@/lib/learning/memories";
 import { syncMail } from "@/lib/mail/sync";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { createUser, resetDatabase } from "./helpers";
+import { chatTurn, pairMac, play } from "./agent-helpers";
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
 
@@ -71,11 +73,13 @@ function recipientsOf(calls: Call[]) {
 describe("assistant approval cards", () => {
   let owner: UserActor;
   let other: UserActor;
+  let mac: AuthenticatedCompanion;
   let messageId: string;
 
   before(async () => {
     await resetDatabase();
     owner = await createUser("cards@orbit.test", "Mark Ridgeon");
+    mac = (await pairMac(owner)).auth;
     await saveMailbox(owner, { email: "mark@eclipse.test", refreshToken: "refresh", accessToken: "access", expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
     await syncMail(owner, { budgetMs: 30_000, fetchImpl: outlook().fetchImpl });
     messageId = (await getAdminPool().query<{ id: string }>("select id from crm.mail_messages where provider_message_id = 'm-1'")).rows[0].id;
@@ -174,35 +178,19 @@ describe("assistant approval cards", () => {
     };
     assert.deepEqual(ACTION_ALTERNATIVES.save_email_draft.args(stray), { replyToEmailId: messageId, cc: ["sam@pulse.test"], body: stray.body });
 
-    process.env.LLM_API_KEY = "llm-test";
-    const replies = [
-      { tool_calls: [{ id: "call_cards_draft", type: "function", function: { name: "save_email_draft", arguments: JSON.stringify(stray) } }] },
-      { content: "Sent it." },
-    ];
-    const model: typeof fetch = async () =>
-      Response.json({ model: "claude-sonnet-5-5", choices: [{ message: { role: "assistant", content: "", ...replies.shift() } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
-    const events: AssistantEvent[] = [];
     const original = globalThis.fetch;
     const { fetchImpl, calls } = outlook();
     globalThis.fetch = fetchImpl;
     try {
-      await sendMessage(owner, { message: "Reply to Andrew", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, (event) => events.push(event), {
-        deadline: Date.now() + 60_000,
-        fetchImpl: model,
-      });
-      const proposed = events.filter((event): event is Extract<AssistantEvent, { type: "actions" }> => event.type === "actions").at(-1)!;
-      const shown = proposed.actions[0].lines;
+      const turn = await chatTurn(owner, mac, { message: "Reply to Andrew" }, [{ calls: [{ id: "call_cards_draft", name: "save_email_draft", args: stray }] }, { text: "Sent it." }]);
+      const shown = (await getConversation(owner, turn.conversationId)).messages.flatMap((message) => message.actions).find((action) => action.id === "call_cards_draft")!.lines;
       assert.ok(shown.includes("To: andrew@pulse.test"), shown.join("\n"));
       assert.ok(shown.includes("Cc: sam@pulse.test"), shown.join("\n"));
       assert.ok(!shown.some((line) => /Follow-up|Reminder|Sends /.test(line)), shown.join("\n"));
-      const conversationId = (events.find((event) => event.type === "conversation") as Extract<AssistantEvent, { type: "conversation" }>).conversation.id;
-      await decideActions(owner, { conversationId, decisions: [{ id: "call_cards_draft", approve: true, variant: "send" }] }, () => undefined, {
-        deadline: Date.now() + 60_000,
-        fetchImpl: model,
-      });
+      await answerCard(owner, { conversationId: turn.conversationId, id: "call_cards_draft", approve: true, variant: "send" });
+      await play(turn.work, turn.rest);
     } finally {
       globalThis.fetch = original;
-      delete process.env.LLM_API_KEY;
     }
     assert.ok(calls.some((call) => call.method === "POST" && call.url.endsWith("/send")));
     assert.deepEqual(recipientsOf(calls), { to: ["andrew@pulse.test"], cc: ["sam@pulse.test"], bcc: [] });

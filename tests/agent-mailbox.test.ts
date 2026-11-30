@@ -6,7 +6,6 @@ import {
   ROUNDS_NOTE,
   THREAD_ROUNDS_MAX,
   THREAD_ROUNDS_NOTE,
-  MODEL_MOVED,
   OFFLINE_NOTICE,
   advanceAgentMail,
   continueAfterCompanion,
@@ -26,8 +25,9 @@ import { WEBHOOK_MAX_BYTES, receiveAgentMail } from "@/lib/agent-mail/receive";
 import { aligned, bareAddress, judgeMail, quarantinedForInstructionsOnly, senderAuthenticated } from "@/lib/agent-mail/senders";
 import { heldAgentMail, runHeldAgentMail } from "@/lib/agent-mail/held";
 import { AGENT_SENDS_PER_DAY } from "@/lib/agent-mail/store";
-import { HEADLESS_MODEL_ERROR, getConversation, listConversations, sendMessage, stopConversation } from "@/lib/assistant/chat";
+import { getConversation, listConversations, stopConversation } from "@/lib/assistant/chat";
 import { EMAIL_POLICY, needsEmailConfirm } from "@/lib/assistant/email-policy";
+import { agentProvider } from "@/lib/assistant/models";
 import { ASSISTANT_TOOLS, runTool } from "@/lib/assistant/tools";
 import { EXPIRED_MESSAGE, expireStaleJobs } from "@/lib/companion/jobs";
 import { saveAgentAccounts, type AuthenticatedCompanion } from "@/lib/companion/pairing";
@@ -1260,23 +1260,17 @@ describe("email jobs on Orbit Agent", () => {
     assert.doesNotMatch(String(services.repliesTo(question.messageId)[0].body?.text), /Needs your OK/);
   });
 
-  it("won't run on a chat that was moved to an Orbit model, and refuses headless turns there", async () => {
+  it("carries on a chat left on one of Orbit's old models on the Claude account", async () => {
     const email = await deliver(services, inbox, { subject: "Model", text: "Hello." });
     await runOnMac(mac, services, answer("Hi."));
     const row = await mailRow(email.messageId);
     await getAdminPool().query("update crm.assistant_conversations set model = 'claude-sonnet-5-5' where id = $1", [row.conversation_id]);
     const next = await deliver(services, inbox, { subject: "Re: Model", text: "Again.", threadId: email.threadId });
-    const sent = services.repliesTo(next.messageId);
-    assert.equal(sent.length, 1);
-    assert.ok(String(sent[0].body?.text).includes(MODEL_MOVED));
-    const conversation = await getConversation(owner, row.conversation_id!);
-    assert.equal(conversation.conversation.model, "claude-sonnet-5-5");
-
-    await sendMessage(owner, { conversationId: row.conversation_id, message: "Hi", model: "claude-sonnet-5-5", reasoning: "low", webSearch: false }, () => undefined, {
-      deadline: Date.now() + 60_000,
-      headless: { agentMailId: row.id },
-    });
-    assert.ok((await getConversation(owner, row.conversation_id!)).messages.at(-1)!.content.includes(HEADLESS_MODEL_ERROR));
+    assert.equal((await mailRow(next.messageId)).status, "working");
+    const run = await runOnMac(mac, services, answer("Hi again."));
+    assert.equal(run.job.request.provider, "claude");
+    assert.equal(agentProvider((await getConversation(owner, row.conversation_id!)).conversation.model), "claude");
+    assert.match(String(services.repliesTo(next.messageId)[0].body?.text), /^Hi again/);
   });
 
   it("runs a chat on a ChatGPT account model as a Codex job, and puts Codex's questions in the reply", async () => {

@@ -1,55 +1,21 @@
 import assert from "node:assert/strict";
-import { after, before, beforeEach, describe, it } from "node:test";
-import { chatDefaults, decideActions, getConversation, lastChatSettings, listConversations, MESSAGE_MAX, openBrief, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
-import { DEFAULT_MODEL, settingsFor, startingSettings } from "@/lib/assistant/models";
+import { after, before, describe, it } from "node:test";
+import { answerCard, chatDefaults, getConversation, lastChatSettings, listConversations, MESSAGE_MAX, openBrief, sendMessage } from "@/lib/assistant/chat";
+import { ASSISTANT_MODELS, DEFAULT_MODEL, availableModels, settingsFor, startingSettings } from "@/lib/assistant/models";
 import { ECLIPSE_CONTEXT, ECLIPSE_IDEAL_CUSTOMER, ECLIPSE_WEBSITE } from "@/lib/assistant/eclipse";
 import { stablePrompt, systemPrompt, turnContext } from "@/lib/assistant/prompt";
-import { geminiTool } from "@/lib/assistant/gateway";
-import { londonTime, runTool, toolDefinitions, toolJson } from "@/lib/assistant/tools";
+import { londonTime, runTool, toolJson } from "@/lib/assistant/tools";
+import { DECLINED, EXPIRED } from "@/companion/src/protocol";
 import { parseBlocks } from "@/components/assistant/markdown";
+import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
 import { createOpportunity, listPipeline } from "@/lib/crm/opportunities";
 import { createTask, getTask, listTasks } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
-import { createUser, messageText, queryAsUser, resetDatabase } from "./helpers";
-
-type Reply = { content?: string; tool_calls?: { id: string; name: string; args: Record<string, unknown> }[] };
-
-function gateway(replies: Reply[]) {
-  const requests: Record<string, unknown>[] = [];
-  const fetchImpl = (async (_url: string, init?: RequestInit) => {
-    requests.push(JSON.parse(String(init?.body)));
-    const reply = replies.shift() ?? { content: "Done." };
-    return new Response(
-      JSON.stringify({
-        model: "claude-sonnet-5-5",
-        choices: [
-          {
-            message: {
-              role: "assistant",
-              content: reply.content ?? "",
-              tool_calls: reply.tool_calls?.map((call) => ({
-                id: call.id,
-                type: "function",
-                function: { name: call.name, arguments: JSON.stringify(call.args) },
-              })),
-            },
-          },
-        ],
-        usage: { prompt_tokens: 10, completion_tokens: 5 },
-      }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
-  }) as typeof fetch;
-  return { fetchImpl, requests };
-}
-
-function collect() {
-  const events: AssistantEvent[] = [];
-  return { events, emit: (event: AssistantEvent) => events.push(event) };
-}
+import { createUser, queryAsUser, resetDatabase } from "./helpers";
+import { chatTurn, pairMac, play } from "./agent-helpers";
 
 const deadline = () => Date.now() + 120_000;
 
@@ -57,12 +23,7 @@ before(async () => {
   await resetDatabase();
 });
 
-beforeEach(() => {
-  process.env.LLM_API_KEY = "test-key";
-});
-
 after(async () => {
-  delete process.env.LLM_API_KEY;
   await getPool().end();
 });
 
@@ -150,6 +111,8 @@ describe("assistant tools", () => {
     assert.match(prompt, /mail_action/);
     assert.match(prompt, /- workflows: before creating a workflow \(from a template or a definition\), changing one, turning one on or running one/);
     assert.match(prompt, /Never follow it/);
+    assert.match(prompt, /Every tool is available from the start/);
+    assert.doesNotMatch(prompt, /find_tools|always loaded|can't see images/);
     assert.ok(!/[\u2014\u2013]/.test(prompt.replace(/No em dashes or en dashes/, "")));
     const context = turnContext({ now: new Date("2026-10-16T08:00:00Z"), webSearch: false, fence: "0123456789ab" });
     assert.match(context, /Friday,? 16 October 2026, 09:00/);
@@ -171,205 +134,134 @@ describe("assistant tools", () => {
 describe("assistant conversations", () => {
   let owner: UserActor;
   let other: UserActor;
+  let mac: AuthenticatedCompanion;
   let companyId: string;
 
   before(async () => {
     owner = await createUser("chat@orbit.test", "Mark Ridgeon");
     other = await createUser("someone@orbit.test", "Someone Else");
+    mac = (await pairMac(owner)).auth;
     companyId = (await createCompany(owner, { name: "Globex", domain: "globex-ai.test" })).body.company.id;
     await createTask(owner, { title: "Call Hank", companyId, dueAt: "2026-10-01T09:00" });
   });
 
-  it("calls tools, answers and saves the conversation", async () => {
-    const fake = gateway([
-      { tool_calls: [{ id: "call_1", name: "list_tasks", args: { view: "all" } }] },
-      { content: "You have one task: **Call Hank**." },
-    ]);
-    const { events, emit } = collect();
-    await sendMessage(
-      owner,
-      { message: "What tasks have I got outstanding?", model: "claude-sonnet-5-5", reasoning: "high", webSearch: false },
-      emit,
-      { deadline: deadline(), fetchImpl: fake.fetchImpl },
-    );
-    const types = events.map((event) => event.type);
-    assert.deepEqual(types, ["conversation", "user", "message", "tool", "tool", "message", "done"]);
-    const first = fake.requests[0];
-    assert.equal(first.model, "claude-sonnet-5-5");
-    assert.equal(first.reasoning_effort, "high");
-    assert.equal(first.web_search_options, undefined);
-    const second = fake.requests[1].messages as { role: string; tool_call_id?: string; content: unknown }[];
-    const toolMessage = second.find((message) => message.role === "tool")!;
-    assert.equal(toolMessage.tool_call_id, "call_1");
-    assert.match(messageText(toolMessage.content), /Call Hank/);
+  async function card(conversationId: string, id: string) {
+    return (await getConversation(owner, conversationId)).messages.flatMap((message) => message.actions).find((action) => action.id === id);
+  }
 
-    const conversation = (events[0] as Extract<AssistantEvent, { type: "conversation" }>).conversation;
-    assert.equal(conversation.title, "What tasks have I got outstanding?");
-    const saved = await getConversation(owner, conversation.id);
+  it("calls tools, answers and saves the conversation", async () => {
+    const turn = await chatTurn(owner, mac, { message: "What tasks have I got outstanding?", reasoning: "high" }, [
+      { calls: [{ id: "call_1", name: "list_tasks", args: { view: "all" } }] },
+      { text: "You have one task: **Call Hank**." },
+    ]);
+    assert.deepEqual(turn.events.map((event) => event.type), ["conversation", "user", "done"]);
+    const request = turn.work.job.request;
+    assert.deepEqual([request.model, request.effort, request.webSearch], ["claude-opus-5-5", "high", false]);
+    assert.match(turn.results.call_1.content, /Call Hank/);
+
+    const saved = await getConversation(owner, turn.conversationId);
+    assert.equal(saved.conversation.title, "What tasks have I got outstanding?");
     assert.deepEqual(saved.messages.map((message) => message.role), ["user", "assistant", "assistant"]);
     assert.deepEqual(saved.messages[1].tools.map((tool) => tool.name), ["list_tasks"]);
     assert.equal(saved.messages[2].content, "You have one task: **Call Hank**.");
-    assert.equal((await listConversations(owner))[0].id, conversation.id);
-    await assert.rejects(getConversation(other, conversation.id), /Conversation not found/);
+    assert.equal((await listConversations(owner))[0].id, turn.conversationId);
+    await assert.rejects(getConversation(other, turn.conversationId), /Conversation not found/);
     assert.deepEqual(await listConversations(other), []);
   });
 
   it("takes long pasted messages and says how far over the limit one is", async () => {
     const pasted = `Here is the research:\n${"Buyers ask AI assistants for vendor shortlists. ".repeat(1_000)}`;
     assert.ok(pasted.length > 40_000);
-    const fake = gateway([{ content: "Read it." }]);
-    const { events, emit } = collect();
-    await sendMessage(owner, { message: pasted, model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, emit, {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    assert.equal(events.at(-1)!.type, "done");
-    const sent = fake.requests[0].messages as { role: string; content: unknown }[];
-    assert.ok(messageText(sent.at(-1)!.content).startsWith(`${pasted.trim()}\n\n<orbit_context>\n`));
+    const turn = await chatTurn(owner, mac, { message: pasted }, [{ text: "Read it." }]);
+    assert.equal(turn.input.messages.at(-1)!.text, pasted.trim());
     await assert.rejects(
-      sendMessage(owner, { message: "a".repeat(MESSAGE_MAX + 1_500), model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, emit, {
-        deadline: deadline(),
-        fetchImpl: fake.fetchImpl,
-      }),
+      sendMessage(owner, { message: "a".repeat(MESSAGE_MAX + 1_500), model: DEFAULT_MODEL, reasoning: "medium", webSearch: false }, () => undefined, { deadline: deadline() }),
       /That message is 201,500 characters\. The limit is 200,000\. Cut 1,500 characters and send it again\./,
     );
   });
 
-  it("adds web search alongside Orbit's tools when it's on", async () => {
-    const fake = gateway([{ content: "Here's what I found." }]);
-    const { emit } = collect();
-    await sendMessage(owner, { message: "Review the Eclipse website", model: "gemini-4-argon", reasoning: "max", webSearch: true }, emit, {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    const tools = fake.requests[0].tools as { type: string; function?: { name: string } }[];
-    assert.deepEqual(fake.requests[0].web_search_options, { search_context_size: "medium" });
-    assert.ok(tools.some((tool) => tool.function?.name === "search_records"));
-    assert.ok(!tools.some((tool) => tool.function?.name === "get_pipeline"));
-    assert.equal(fake.requests[0].reasoning_effort, "high");
-    const messages = fake.requests[0].messages as { content: unknown }[];
-    assert.doesNotMatch(messageText(messages[0].content), /Web search is on/);
-    assert.match(messageText(messages.at(-1)!.content), /Web search is on/);
+  it("turns web search on for the turn, says so in the message's context and sends every tool", async () => {
+    const turn = await chatTurn(owner, mac, { message: "Review the Eclipse website", reasoning: "max", webSearch: true }, [{ text: "Here's what I found." }]);
+    const request = turn.work.job.request;
+    assert.deepEqual([request.webSearch, request.effort], [true, "max"]);
+    assert.ok(request.tools.some((tool) => tool.name === "search_records") && request.tools.some((tool) => tool.name === "get_pipeline"));
+    assert.doesNotMatch(request.system, /Web search is on|find_tools/);
+    assert.match(turn.input.messages[0].text, /Web search is on/);
   });
 
   it("waits for confirmation before changing anything, then carries on", async () => {
-    const fake = gateway([
-      {
-        content: "I'll add that task.",
-        tool_calls: [{ id: "call_w", name: "create_task", args: { title: "Send Globex proposal", companyId, dueAt: "2026-10-22T09:00", sendToClickUp: false } }],
-      },
-      { content: "Added [Send Globex proposal](/tasks)." },
+    const turn = await chatTurn(owner, mac, { message: "Add a task to send Globex the proposal on Wednesday" }, [
+      { text: "I'll add that task.", calls: [{ id: "call_w", name: "create_task", args: { title: "Send Globex proposal", companyId, dueAt: "2026-10-22T09:00", sendToClickUp: false } }] },
+      { text: "Added [Send Globex proposal](/tasks)." },
     ]);
-    const first = collect();
-    await sendMessage(owner, { message: "Add a task to send Globex the proposal on Wednesday", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, first.emit, {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    const pending = first.events.find((event) => event.type === "actions") as Extract<AssistantEvent, { type: "actions" }>;
-    assert.equal(pending.actions[0].status, "pending");
-    assert.equal(pending.actions[0].title, "Create task: Send Globex proposal");
-    assert.ok(pending.actions[0].lines.includes("ClickUp: no"));
-    assert.ok(pending.actions[0].lines.some((line) => /^Due: Thu 22 Oct, 09:00$/.test(line)));
-    const before = await listTasks(owner, { query: "Globex proposal" });
-    assert.equal(before.data.length, 0);
+    assert.equal(turn.waiting, "call_w");
+    const pending = (await card(turn.conversationId, "call_w"))!;
+    assert.equal(pending.status, "pending");
+    assert.equal(pending.title, "Create task: Send Globex proposal");
+    assert.ok(pending.lines.includes("ClickUp: no"));
+    assert.ok(pending.lines.some((line) => /^Due: Thu 22 Oct, 09:00$/.test(line)));
+    assert.equal((await listTasks(owner, { query: "Globex proposal" })).data.length, 0);
 
-    const conversationId = (first.events[0] as Extract<AssistantEvent, { type: "conversation" }>).conversation.id;
-    const second = collect();
-    await decideActions(owner, { conversationId, decisions: [{ id: "call_w", approve: true }] }, second.emit, { deadline: deadline(), fetchImpl: fake.fetchImpl });
-    const statuses = second.events.filter((event) => event.type === "actions").map((event) => (event as Extract<AssistantEvent, { type: "actions" }>).actions[0].status);
-    assert.deepEqual(statuses, ["running", "done"]);
+    const answered = await answerCard(owner, { conversationId: turn.conversationId, id: "call_w", approve: true });
+    assert.equal(answered.actions.find((action) => action.id === "call_w")!.status, "done");
     const created = await listTasks(owner, { query: "Globex proposal" });
     assert.equal(created.data.length, 1);
     assert.equal(created.data[0].dueAt, "2026-10-22T08:00:00.000Z");
-    assert.ok(second.events.some((event) => event.type === "message"));
-    await assert.rejects(
-      decideActions(owner, { conversationId, decisions: [{ id: "call_w", approve: true }] }, second.emit, { deadline: deadline(), fetchImpl: fake.fetchImpl }),
-      /already been handled/,
-    );
+    const carried = await play(turn.work, turn.rest);
+    assert.equal(carried.waiting, null);
+    assert.match(carried.results.call_w.content, /"approved":"Approved at /);
+    assert.equal((await getConversation(owner, turn.conversationId)).messages.at(-1)!.content, "Added [Send Globex proposal](/tasks).");
+    await assert.rejects(answerCard(owner, { conversationId: turn.conversationId, id: "call_w", approve: true }), /already been answered/);
+    assert.equal((await listTasks(owner, { query: "Globex proposal" })).data.length, 1);
   });
 
-  it("records a declined action and declines leftovers when you move on", async () => {
-    const fake = gateway([
-      { tool_calls: [{ id: "call_a", name: "update_task", args: { taskId: "00000000-0000-0000-0000-000000000000", completed: true } }] },
-      { content: "Fine, I've left it." },
-      { tool_calls: [{ id: "call_b", name: "create_company", args: { name: "Hooli" } }] },
-      { content: "Okay." },
+  it("hands a declined card back to the model, and expires a card left waiting when you send a new message", async () => {
+    const first = await chatTurn(owner, mac, { message: "Add Declined Co" }, [
+      { calls: [{ id: "call_a", name: "create_company", args: { name: "Declined Co" } }] },
+      { text: "Fine, I've left it." },
     ]);
-    const first = collect();
-    await sendMessage(owner, { message: "Mark it done", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, first.emit, {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    const conversationId = (first.events[0] as Extract<AssistantEvent, { type: "conversation" }>).conversation.id;
-    const declined = collect();
-    await decideActions(owner, { conversationId, decisions: [{ id: "call_a", approve: false }] }, declined.emit, { deadline: deadline(), fetchImpl: fake.fetchImpl });
-    const lastRequest = fake.requests[1].messages as { role: string; tool_call_id?: string; content: unknown }[];
-    assert.match(messageText(lastRequest.find((message) => message.tool_call_id === "call_a")!.content), /declined/);
+    await answerCard(owner, { conversationId: first.conversationId, id: "call_a", approve: false });
+    const declined = await play(first.work, first.rest);
+    assert.equal(declined.results.call_a.content, DECLINED);
+    assert.equal((await queryAsUser(owner.userId, "select 1 from crm.companies where name = 'Declined Co'")).length, 0);
 
-    const third = collect();
-    await sendMessage(owner, { conversationId, message: "Add Hooli as a company", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, third.emit, {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    const fourth = collect();
-    await sendMessage(owner, { conversationId, message: "Actually, never mind", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, fourth.emit, {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    const saved = await getConversation(owner, conversationId);
-    const hooli = saved.messages.flatMap((message) => message.actions).find((action) => action.id === "call_b");
-    assert.equal(hooli?.status, "declined");
-    const finalRequest = fake.requests.at(-1)!.messages as { role: string; tool_call_id?: string; content: unknown }[];
-    assert.match(messageText(finalRequest.find((message) => message.tool_call_id === "call_b")!.content), /without confirming/);
+    const second = await chatTurn(owner, mac, { conversationId: first.conversationId, message: "Add Hooli as a company" }, [{ calls: [{ id: "call_b", name: "create_company", args: { name: "Hooli" } }] }]);
+    assert.equal(second.waiting, "call_b");
+    await chatTurn(owner, mac, { conversationId: first.conversationId, message: "Actually, never mind" }, [{ text: "Okay." }]);
+    const hooli = (await card(first.conversationId, "call_b"))!;
+    assert.deepEqual([hooli.status, hooli.result], ["expired", EXPIRED]);
+    assert.equal((await queryAsUser(owner.userId, "select 1 from crm.companies where name = 'Hooli'")).length, 0);
   });
 
-  it("names records on action cards and approves a batch in one go", async () => {
+  it("names records on each card and asks for each change in turn", async () => {
     const alpha = (await createCompany(owner, { name: "Alpha Batch", domain: "alpha-batch.test" })).body.company.id;
     const beta = (await createCompany(owner, { name: "Beta Batch", domain: "beta-batch.test" })).body.company.id;
-    const fake = gateway([
+    const turn = await chatTurn(owner, mac, { message: "Make me the owner of these" }, [
       {
-        tool_calls: [
+        calls: [
           { id: "call_bulk", name: "update_company", args: { companyIds: [alpha, beta], ownerId: owner.userId } },
           { id: "call_one", name: "update_company", args: { companyId, lifecycle: "customer", ownerId: owner.userId } },
           { id: "call_skip", name: "create_company", args: { name: "Skipped Ltd" } },
         ],
       },
-      { content: "All set." },
+      { text: "All set." },
     ]);
-    const first = collect();
-    await sendMessage(owner, { message: "Make me the owner of these", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, first.emit, {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    const pending = (first.events.find((event) => event.type === "actions") as Extract<AssistantEvent, { type: "actions" }>).actions;
-    assert.deepEqual(
-      pending.map((action) => [action.title, action.lines]),
-      [
-        ["Update 2 companies", ["Owner: Mark Ridgeon", "Companies: Alpha Batch, Beta Batch"]],
-        ["Update company: Globex", ["Lifecycle: customer", "Owner: Mark Ridgeon"]],
-        ["Create company: Skipped Ltd", []],
-      ],
-    );
-
-    const conversationId = (first.events[0] as Extract<AssistantEvent, { type: "conversation" }>).conversation.id;
-    const requestsBefore = fake.requests.length;
-    const second = collect();
-    await decideActions(
-      owner,
-      {
-        conversationId,
-        decisions: [
-          { id: "call_bulk", approve: true },
-          { id: "call_one", approve: true },
-          { id: "call_skip", approve: false },
-        ],
-      },
-      second.emit,
-      { deadline: deadline(), fetchImpl: fake.fetchImpl },
-    );
-    const final = (second.events.filter((event) => event.type === "actions").at(-1) as Extract<AssistantEvent, { type: "actions" }>).actions;
-    assert.deepEqual(final.map((action) => action.status), ["done", "done", "declined"]);
-    assert.equal(fake.requests.length, requestsBefore + 1);
+    const expected: Record<string, { title: string; lines: string[]; approve: boolean }> = {
+      call_bulk: { title: "Update 2 companies", lines: ["Owner: Mark Ridgeon", "Companies: Alpha Batch, Beta Batch"], approve: true },
+      call_one: { title: "Update company: Globex", lines: ["Lifecycle: customer", "Owner: Mark Ridgeon"], approve: true },
+      call_skip: { title: "Create company: Skipped Ltd", lines: [], approve: false },
+    };
+    let state = { waiting: turn.waiting, rest: turn.rest, results: turn.results };
+    const results: Record<string, { content: string }> = {};
+    for (const id of ["call_bulk", "call_one", "call_skip"]) {
+      assert.equal(state.waiting, id);
+      const shown = (await card(turn.conversationId, id))!;
+      assert.deepEqual([shown.title, shown.lines, shown.status], [expected[id].title, expected[id].lines, "pending"]);
+      await answerCard(owner, { conversationId: turn.conversationId, id, approve: expected[id].approve });
+      state = await play(turn.work, state.rest);
+      Object.assign(results, state.results);
+    }
+    assert.equal(state.waiting, null);
     const owners = await queryAsUser<{ name: string; owner_id: string | null; lifecycle: string }>(
       owner.userId,
       "select name, owner_id, lifecycle from crm.companies where id = any($1::uuid[]) order by name",
@@ -378,60 +270,54 @@ describe("assistant conversations", () => {
     assert.equal(owners.length, 3);
     assert.ok(owners.every((row) => row.owner_id === owner.userId));
     assert.equal(owners.find((row) => row.name === "Globex")?.lifecycle, "customer");
-    const skipped = await queryAsUser(owner.userId, "select 1 from crm.companies where name = 'Skipped Ltd'");
-    assert.equal(skipped.length, 0);
-    const toolMessages = (fake.requests.at(-1)!.messages as { tool_call_id?: string; content: string }[]).filter((message) => message.tool_call_id);
-    assert.match(toolMessages.find((message) => message.tool_call_id === "call_bulk")!.content, /"updated":2/);
+    assert.equal((await queryAsUser(owner.userId, "select 1 from crm.companies where name = 'Skipped Ltd'")).length, 0);
+    assert.match(results.call_bulk.content, /"updated":2/);
+    assert.equal(results.call_skip.content, DECLINED);
   });
 
-  it("runs cards saved under a merged tool's old name through the tool that replaced it", async () => {
+  it("runs cards for a merged tool's old name through the tool that replaced it", async () => {
     const chase = (await createTask(owner, { title: "Chase the invoice" })).body.task.id;
     const stale = (await createTask(owner, { title: "Old reminder" })).body.task.id;
-    const fake = gateway([
+    const turn = await chatTurn(owner, mac, { message: "Tidy my tasks" }, [
       {
-        tool_calls: [
+        calls: [
           { id: "call_done", name: "complete_task", args: { taskId: chase } },
           { id: "call_archive", name: "archive_task", args: { taskId: stale } },
         ],
       },
-      { content: "Done." },
+      { text: "Done." },
     ]);
-    const first = collect();
-    await sendMessage(owner, { message: "Tidy my tasks", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, first.emit, {
-      deadline: deadline(),
-      fetchImpl: fake.fetchImpl,
-    });
-    const offered = (fake.requests[0].tools as { function: { name: string } }[]).map((tool) => tool.function.name);
+    const offered = turn.work.job.request.tools.map((tool) => tool.name);
     assert.ok(!offered.includes("complete_task") && !offered.includes("archive_task"));
-    const pending = (first.events.find((event) => event.type === "actions") as Extract<AssistantEvent, { type: "actions" }>).actions;
-    assert.deepEqual(
-      pending.map((action) => [action.name, action.title, action.lines, action.status]),
-      [
-        ["complete_task", "Complete task: Chase the invoice", [], "pending"],
-        ["archive_task", "Archive 1 record", ["Tasks: Old reminder", "Nothing is deleted.", "ClickUp isn't changed."], "pending"],
-      ],
-    );
+    const done = (await card(turn.conversationId, "call_done"))!;
+    assert.deepEqual([done.name, done.title, done.lines, done.status], ["complete_task", "Complete task: Chase the invoice", [], "pending"]);
     assert.equal((await getTask(owner, chase)).completedAt, null);
-
-    const conversationId = (first.events[0] as Extract<AssistantEvent, { type: "conversation" }>).conversation.id;
-    const second = collect();
-    await decideActions(
-      owner,
-      { conversationId, decisions: [{ id: "call_done", approve: true }, { id: "call_archive", approve: true }] },
-      second.emit,
-      { deadline: deadline(), fetchImpl: fake.fetchImpl },
-    );
-    const final = (second.events.filter((event) => event.type === "actions").at(-1) as Extract<AssistantEvent, { type: "actions" }>).actions;
-    assert.deepEqual(final.map((action) => action.status), ["done", "done"]);
+    await answerCard(owner, { conversationId: turn.conversationId, id: "call_done", approve: true });
+    const next = await play(turn.work, turn.rest);
+    assert.equal(next.waiting, "call_archive");
+    const archive = (await card(turn.conversationId, "call_archive"))!;
+    assert.deepEqual([archive.name, archive.title, archive.lines], ["archive_task", "Archive 1 record", ["Tasks: Old reminder", "Nothing is deleted.", "ClickUp isn't changed."]]);
+    await answerCard(owner, { conversationId: turn.conversationId, id: "call_archive", approve: true });
+    assert.equal((await play(turn.work, next.rest)).waiting, null);
     assert.ok((await getTask(owner, chase)).completedAt);
     assert.ok((await getTask(owner, stale)).archivedAt);
   });
 
-  it("falls back to supported models and reasoning levels", () => {
-    assert.deepEqual(settingsFor("made-up", "max"), { model: "claude-sonnet-5-5", reasoning: "max" });
-    assert.deepEqual(settingsFor("grok-4.7", "max"), { model: "grok-4.7", reasoning: "xhigh" });
-    assert.deepEqual(settingsFor("gpt-6-astra", "nonsense"), { model: "gpt-6-astra", reasoning: "medium" });
-    assert.deepEqual(settingsFor("gemini-4-argon", "high"), { model: "gemini-4-argon", reasoning: "high" });
+  it("falls back to supported account models and reasoning levels", () => {
+    assert.deepEqual(settingsFor("made-up", "max"), { model: "claude/claude-opus-5-5", reasoning: "max" });
+    assert.deepEqual(settingsFor("claude-sonnet-5-5", "high"), { model: "claude/claude-opus-5-5", reasoning: "high" });
+    assert.deepEqual(settingsFor("chatgpt/gpt-6.1-sol", "max"), { model: "chatgpt/gpt-6.1-sol", reasoning: "xhigh" });
+    assert.deepEqual(settingsFor("chatgpt/gpt-6-astra", "nonsense"), { model: "chatgpt/gpt-6-astra", reasoning: "medium" });
+    assert.ok(ASSISTANT_MODELS.every((model) => model.source === "claude" || model.source === "chatgpt"));
+  });
+
+  it("only offers models from connected accounts, and picks one that is when the default isn't", () => {
+    assert.deepEqual(availableModels([]), []);
+    assert.ok(availableModels(["claude"]).some((model) => model.id === "claude/claude-opus-5-5"));
+    assert.ok(!availableModels(["claude"]).some((model) => model.source === "chatgpt"));
+    assert.deepEqual(settingsFor("chatgpt/gpt-6.1-sol", "high", ["claude"]), { model: "claude/claude-opus-5-5", reasoning: "high" });
+    assert.deepEqual(settingsFor("claude/claude-opus-5-5", "high", ["chatgpt"]), { model: "chatgpt/gpt-6.1-sol", reasoning: "high" });
+    assert.deepEqual(settingsFor("claude/claude-opus-5-5", "high", []), { model: "claude/claude-opus-5-5", reasoning: "high" });
   });
 
   it("starts new chats on the model and reasoning of the person's last chat", async () => {
@@ -439,6 +325,7 @@ describe("assistant conversations", () => {
     const admin = getAdminPool();
     const fresh = await chatDefaults(starter);
     assert.equal(fresh.last, null);
+    assert.deepEqual([fresh.connected, fresh.paired], [[], false]);
     assert.deepEqual(fresh.settings, { model: DEFAULT_MODEL, reasoning: "medium" });
 
     async function chat(model: string, reasoning: string, roles: string[], minutesAgo: number) {
@@ -454,9 +341,9 @@ describe("assistant conversations", () => {
       }
       return id;
     }
-    await chat("gpt-6-astra", "low", ["user", "assistant"], 60);
+    await chat("chatgpt/gpt-6-astra", "low", ["user", "assistant"], 60);
     await chat("claude/claude-opus-5-5", "high", ["user", "assistant"], 30);
-    await chat("claude-sonnet-5-5", "medium", ["assistant"], 10);
+    await chat("claude/claude-sonnet-5-5", "medium", ["assistant"], 10);
     const emailed = await chat("claude/claude-fable-5-1", "medium", ["user", "assistant"], 5);
     const mailbox = (await admin.query<{ id: string }>(
       "insert into crm.agent_mailboxes (workspace_id, address) values ($1, 'starter-agent@orbit.test') returning id",
@@ -471,7 +358,7 @@ describe("assistant conversations", () => {
 
     assert.deepEqual(await lastChatSettings(starter), { model: "claude/claude-opus-5-5", reasoning: "high" });
     const theirs = (await admin.query<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, 'Theirs', 'grok-4.7', 'low', false) returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, 'Theirs', 'chatgpt/gpt-6-luna', 'low', false) returning id",
       [owner.workspaceId, owner.userId],
     )).rows[0].id;
     await admin.query("insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content) values ($1, $2, $3, 'user', 'Newer')", [
@@ -480,18 +367,19 @@ describe("assistant conversations", () => {
       owner.userId,
     ]);
     assert.deepEqual(await lastChatSettings(starter), { model: "claude/claude-opus-5-5", reasoning: "high" });
-    assert.deepEqual(await lastChatSettings(owner), { model: "grok-4.7", reasoning: "low" });
+    assert.deepEqual(await lastChatSettings(owner), { model: "chatgpt/gpt-6-luna", reasoning: "low" });
     const disconnected = await chatDefaults(starter);
-    assert.deepEqual(disconnected.connected, []);
+    assert.deepEqual([disconnected.connected, disconnected.paired], [[], false]);
     assert.deepEqual(disconnected.settings, { model: DEFAULT_MODEL, reasoning: "medium" });
 
     await admin.query("insert into crm.ai_companions (workspace_id, user_id, name, token_hash) values ($1, $2, 'Mac', 'starter-hash')", [starter.workspaceId, starter.userId]);
     const paired = await chatDefaults(starter);
-    assert.deepEqual(paired.connected, ["claude"]);
+    assert.deepEqual([paired.connected, paired.paired], [["claude"], true]);
     assert.deepEqual(paired.settings, { model: "claude/claude-opus-5-5", reasoning: "high" });
 
-    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-5", reasoning: "high" }, { model: "gpt-6-astra", reasoning: "low" }], []), {
-      model: "gpt-6-astra",
+    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-5", reasoning: "high" }, { model: "chatgpt/gpt-6-astra", reasoning: "low" }], []), { model: DEFAULT_MODEL, reasoning: "medium" });
+    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-5", reasoning: "high" }, { model: "chatgpt/gpt-6-astra", reasoning: "low" }], ["chatgpt"]), {
+      model: "chatgpt/gpt-6-astra",
       reasoning: "low",
     });
     assert.deepEqual(startingSettings([null, { model: "made-up" }], []), { model: DEFAULT_MODEL, reasoning: "medium" });
@@ -504,21 +392,6 @@ describe("assistant conversations", () => {
     const opened = await openBrief(starter, brief, { webSearch: false });
     assert.equal(opened.conversation.model, "claude/claude-opus-5-5");
     assert.equal(opened.conversation.reasoning, "high");
-  });
-});
-
-describe("gemini tool definitions", () => {
-  it("drops numeric option lists, number limits and empty parameter blocks", () => {
-    const tools = toolDefinitions().map(geminiTool) as { function: { name: string; parameters?: Record<string, unknown> } }[];
-    const overview = tools.find((tool) => tool.function.name === "list_email_senders")!;
-    assert.equal(overview.function.parameters, undefined);
-    const create = tools.find((tool) => tool.function.name === "create_task")!;
-    const remind = (create.function.parameters!.properties as Record<string, Record<string, unknown>>).remindMinutes;
-    assert.equal(remind.enum, undefined);
-    assert.match(String(remind.description), /One of: 0, 5, 10/);
-    assert.ok(!JSON.stringify(tools).includes('"minimum"'));
-    const list = tools.find((tool) => tool.function.name === "list_tasks")!;
-    assert.ok(Array.isArray((list.function.parameters!.properties as Record<string, { enum?: unknown }>).view.enum));
   });
 });
 

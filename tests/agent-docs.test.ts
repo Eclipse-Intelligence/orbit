@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ASSISTANT_TOOLS, CORE_TOOLS, PROVIDER_ADDED_TOOLS, REQUEST_TOOL_LIMIT, TOOL_DOMAIN_NAMES, TOOL_DOMAINS, toolDefinitions } from "@/lib/assistant/tools";
+import { ASSISTANT_TOOLS, TOOL_DOMAIN_NAMES, TOOL_DOMAINS } from "@/lib/assistant/tools";
 import { SCOPES } from "@/lib/crm/scopes";
 import type { Actor, AgentActor, UserActor } from "@/lib/crm/types";
 import { createCrmMcpServer } from "@/server/mcp/server";
@@ -74,36 +74,13 @@ describe("agent docs", () => {
     assert.deepEqual(stale, [], `docs/assistant.md lists tools that no longer exist: ${stale.join(", ")}`);
   });
 
-  it("keeps the core tools small and every tool in one place", () => {
-    assert.ok(
-      CORE_TOOLS.length <= 30,
-      `The assistant sends ${CORE_TOOLS.length} core tools on every call. Keep it to 30 or fewer and put the rest in an area of TOOL_DOMAINS (see "Adding a tool" in docs/assistant.md).`,
-    );
-    assert.ok(
-      ASSISTANT_TOOLS.length <= REQUEST_TOOL_LIMIT + 4,
-      `The assistant has ${ASSISTANT_TOOLS.length} tools. The cap is ${REQUEST_TOOL_LIMIT + 4} (raised from 126 for the two campaign tools, reminders and the three MCP server tools); a chat that loads every area stops at the per-chat area limit. Merge overlapping tools to stay at ${REQUEST_TOOL_LIMIT + 4} or fewer.`,
-    );
-    for (const multiWorkspace of [true, false]) {
-      for (const eclipse of [true, false]) {
-        for (const linear of [true, false]) for (const mcp of [true, false]) {
-          const definitions = toolDefinitions({ multiWorkspace, eclipse, linear, mcp, domains: TOOL_DOMAIN_NAMES, used: TOOL_DOMAIN_NAMES });
-          const sent = definitions.length;
-          for (const name of ["check_web", "social_lookup", "remember"]) assert.ok(definitions.some((tool) => tool.function.name === name), `${name} is never dropped`);
-          assert.ok(
-            sent + PROVIDER_ADDED_TOOLS <= REQUEST_TOOL_LIMIT,
-            `A chat that loads every area sends ${sent} tools, and ChatGPT adds web_search and Orbit Agent continue_result. Some model APIs refuse more than ${REQUEST_TOOL_LIMIT}.`,
-          );
-        }
-      }
-    }
-    const placed = [...CORE_TOOLS, ...TOOL_DOMAIN_NAMES.flatMap((domain) => TOOL_DOMAINS[domain].tools)];
+  it("lists each tool in at most one area of the prompt's map, and only real tools", () => {
+    const placed = TOOL_DOMAIN_NAMES.flatMap((domain) => TOOL_DOMAINS[domain].tools);
     const names = ASSISTANT_TOOLS.map((tool) => tool.name);
-    const unplaced = names.filter((name) => !placed.includes(name));
-    assert.deepEqual(unplaced, [], `Put these tools in CORE_TOOLS or an area of TOOL_DOMAINS: ${unplaced.join(", ")}`);
     const twice = placed.filter((name, index) => placed.indexOf(name) !== index);
-    assert.deepEqual(twice, [], `These tools are in more than one place: ${twice.join(", ")}`);
+    assert.deepEqual(twice, [], `These tools are in more than one area: ${twice.join(", ")}`);
     const unknown = placed.filter((name) => !names.includes(name));
-    assert.deepEqual(unknown, [], `These names in CORE_TOOLS or TOOL_DOMAINS aren't tools: ${unknown.join(", ")}`);
+    assert.deepEqual(unknown, [], `These names in TOOL_DOMAINS aren't tools: ${unknown.join(", ")}`);
   });
 
   it("describes every assistant tool parameter, nested ones included", () => {

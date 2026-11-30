@@ -14,14 +14,12 @@
     "db:reset": "tsx scripts/setup-db.ts --reset",
     "agent:create": "tsx scripts/create-agent.ts",
     "tasks:link": "tsx scripts/link-tasks.ts",
-    "eval": "tsx scripts/eval.ts",
     "mcp": "tsx scripts/mcp-stdio.ts",
     "companion:pack": "node scripts/pack-companion.mjs",
     "extension:build": "node scripts/build-extension.mjs",
     "extension:zip": "node scripts/build-extension.mjs --zip"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.135.0",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.13.1",

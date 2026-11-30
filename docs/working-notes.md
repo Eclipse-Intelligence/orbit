@@ -20,7 +20,6 @@ These are the habits and decisions settled with Mark while building Orbit. Read 
   The full `npm test` takes 10 to 15 minutes; run it when a change is broad.
 
 - **Shared test database:** two agents using `crm_test` at the same time break each other's runs. Give each parallel run its own database, for example `createdb crm_test_<name>`, then use the command above with that name in both URLs.
-- **No real-model evals.** Mark doesn't run `npm run eval` against the real LLM API, and doesn't want to be asked for the key. Check assistant changes with the offline harness (`tests/assistant-evals.test.ts`) and unit tests. Adding tasks under `evals/tasks` is still fine.
 - **Never call real services from tests.** Always run with `LLM_API_KEY` and `TYPESAFE_API_KEY` empty. `npm test` already blanks them.
 - **Phone sweep for UI changes.** Run `npm run sweep` against a running app. It checks the core flows on iPhone (390x844) and iPad (820x1180) sizes: Mail, the assistant, quick add, a record page, the board, an opportunity, Tasks, Calendar, Settings, Workflows and the menus. Check that things are visible, not just present.
 - **Safari.** Mark uses Safari on his Mac, iPhone and iPad. Treat any change to how emails or iframes render as Safari-risky.

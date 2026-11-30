@@ -202,7 +202,7 @@ describe("looks done in the brief, assistant, API and MCP", () => {
 
     it("offers the button only while the brief is the only thing in the chat and idle", async () => {
       const brief = (await admin().query<{ id: string }>("select id from crm.daily_briefs where user_id = $1 and workspace_id = $2", [mark.userId, mark.workspaceId])).rows[0];
-      const opened = await openBrief(mark, brief.id, { model: "claude-sonnet-5-5", reasoning: "low" });
+      const opened = await openBrief(mark, brief.id, { model: "claude/claude-sonnet-5-5", reasoning: "low" });
       assert.equal(opened.messages[0].suggestsClosing, true);
       assert.equal(opened.messages[0].suggestsTasks, undefined);
       const messages = opened.messages;
@@ -221,7 +221,7 @@ describe("looks done in the brief, assistant, API and MCP", () => {
     it("shows both buttons when the brief has both kinds of suggestion, and neither on an old brief", async () => {
       const brief = (await admin().query<{ id: string; body: string }>("select id, body from crm.daily_briefs where user_id = $1 and workspace_id = $2", [mark.userId, mark.workspaceId])).rows[0];
       await admin().query("update crm.daily_briefs set body = body || $2, conversation_id = null where id = $1", [brief.id, "\n\n### Opportunities gone quiet\n- [Hooli](/opportunities/x). Suggested task: Check in with Hooli"]);
-      const opened = await openBrief(mark, brief.id, { model: "claude-sonnet-5-5", reasoning: "low" });
+      const opened = await openBrief(mark, brief.id, { model: "claude/claude-sonnet-5-5", reasoning: "low" });
       assert.equal(opened.messages[0].suggestsClosing, true);
       assert.equal(opened.messages[0].suggestsTasks, true);
       const state = { messages: opened.messages, busy: false, working: false };

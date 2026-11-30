@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import {
   AGENT_VERSION_HEADER,
   type CompanionEnding,
@@ -10,7 +11,8 @@ import {
 } from "@/companion/src/protocol";
 import { AGENT_VERSION } from "@/companion/src/release";
 import { applyCompanionPosts, companionInput, requestCompanionPermission, waitCompanionPermission } from "@/lib/assistant/agent";
-import { finishCompanionJob, nextCompanionJob, runCompanionTool } from "@/lib/companion/jobs";
+import { sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { companionForJob, finishCompanionJob, nextCompanionJob, runCompanionTool } from "@/lib/companion/jobs";
 import { authenticateCompanion, createPairingCode, redeemPairing, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool } from "@/lib/db/pool";
@@ -33,7 +35,7 @@ export function agentJob(auth: AuthenticatedCompanion, job: CompanionJob) {
   let seq = 0;
   return {
     job,
-    open: (sessionFound = false): Promise<CompanionInput> => companionInput(auth, job.id, sessionFound),
+    open: (sessionFound = false, fetchImpl?: typeof fetch): Promise<CompanionInput> => companionInput(auth, job.id, sessionFound, fetchImpl),
     post: (...posts: NewPost[]) =>
       applyCompanionPosts(
         auth,
@@ -86,4 +88,61 @@ export async function runningJob(auth: AuthenticatedCompanion, conversationId: s
     request: { model: "claude-fable-5-1", effort: "medium", webSearch: false, system: "", tools: [], granted: [] },
   };
   return agentJob(auth, job);
+}
+
+export type ScriptCall = { id: string; name: string; args?: Record<string, unknown> };
+export type ScriptStep = { text?: string; calls?: ScriptCall[]; posted?: boolean };
+export type Played = { waiting: string | null; rest: ScriptStep[]; results: Record<string, { content: string; isError: boolean }> };
+
+export async function play(work: AgentJob, steps: ScriptStep[]): Promise<Played> {
+  const results: Played["results"] = {};
+  for (const [index, step] of steps.entries()) {
+    const calls = step.calls ?? [];
+    if (!step.posted) {
+      await work.post({ kind: "step", key: `step-${randomUUID()}`, text: step.text ?? "", calls: calls.map((call) => ({ id: call.id, name: `mcp__orbit__${call.name}`, input: call.args ?? {} })) });
+    }
+    for (const [at, call] of calls.entries()) {
+      const name = `mcp__orbit__${call.name}`;
+      const { decision } = await work.ask({ toolUseId: call.id, toolName: name, input: call.args ?? {} });
+      if (!decision) return { waiting: call.id, rest: [{ calls: calls.slice(at), posted: true }, ...steps.slice(index + 1)], results };
+      const result = decision.behavior === "allow" ? await work.tool(call.id, call.name, call.args ?? {}) : { content: decision.message, isError: true };
+      results[call.id] = result;
+      await work.post({ kind: "result", key: call.id, name, content: result.content, isError: result.isError });
+    }
+  }
+  await work.complete();
+  return { waiting: null, rest: [], results };
+}
+
+export type ChatInput = {
+  message: string;
+  conversationId?: string | null;
+  model?: string;
+  reasoning?: string;
+  webSearch?: boolean;
+  files?: string[];
+  page?: unknown;
+  title?: string;
+};
+
+export function conversationOf(events: AssistantEvent[]) {
+  const found = events.find((event) => event.type === "conversation");
+  assert.ok(found && found.type === "conversation", "the turn should name its conversation");
+  return found.conversation.id;
+}
+
+export async function chatTurn(actor: UserActor, auth: AuthenticatedCompanion, input: ChatInput, steps: ScriptStep[], options: { fetchImpl?: typeof fetch } = {}) {
+  const events: AssistantEvent[] = [];
+  await sendMessage(actor, { model: "claude/claude-opus-5-5", reasoning: "medium", webSearch: false, ...input }, (event) => events.push(event), {
+    deadline: Date.now() + 60_000,
+    detach: true,
+    fetchImpl: options.fetchImpl,
+  });
+  const conversationId = conversationOf(events);
+  const claimed = await claimJob(auth);
+  const work = agentJob(await companionForJob(auth, claimed.job.id), claimed.job);
+  const opened = await work.open(Boolean(work.job.sessionId), options.fetchImpl);
+  await work.post({ kind: "session", sessionId: work.job.sessionId ?? `sess-${conversationId}`, through: opened.through });
+  const played = await play(work, steps);
+  return { events, conversationId, work, input: opened, ...played };
 }

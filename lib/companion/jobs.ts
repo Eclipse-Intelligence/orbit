@@ -419,7 +419,6 @@ export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: stri
     eclipse: switches.eclipse === true,
     linear: switches.linear === true,
     mcp: switches.mcp === true,
-    seesImages: true,
   })) as Record<string, unknown> | null;
   return { content: toolJson(output), isError: Boolean(output && typeof output === "object" && "error" in output) };
 }

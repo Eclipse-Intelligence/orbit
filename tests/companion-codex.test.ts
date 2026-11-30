@@ -1506,7 +1506,7 @@ describe("ChatGPT chats on Orbit Agent", () => {
     assert.doesNotMatch(text, /Ask me something/);
   });
 
-  it("keeps a chat's provider from what it ran on, even after a switch to one of Orbit's models", async () => {
+  it("keeps a chat's provider from what it ran on", async () => {
     const turn = sendMessage(owner, { message: "Hello Claude", model: "claude/claude-opus-5-5", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000 });
     const job = await claim();
     const input = await companionInput(auth, job.id, false);
@@ -1515,7 +1515,6 @@ describe("ChatGPT chats on Orbit Agent", () => {
     await turn;
     const stored = await getAdminPool().query<{ agent_provider: string }>("select agent_provider from crm.assistant_conversations where id = $1", [job.conversationId]);
     assert.equal(stored.rows[0].agent_provider, "claude");
-    await sendMessage(owner, { conversationId: job.conversationId, message: "On Orbit", model: "claude-sonnet-5-5", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 30_000 }).catch(() => undefined);
     assert.equal((await getConversation(owner, job.conversationId)).conversation.agentProvider, "claude");
     await assert.rejects(
       sendMessage(owner, { conversationId: job.conversationId, message: "To ChatGPT", model: "chatgpt/gpt-6.1-sol", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 30_000 }),

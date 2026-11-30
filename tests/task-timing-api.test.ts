@@ -5,7 +5,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { PATCH as restUpdateTask } from "@/app/api/v1/tasks/[id]/route";
 import { POST as restCreateTask } from "@/app/api/v1/tasks/route";
 import { pageContext, readPageInput } from "@/lib/assistant/page-context";
-import { describeAction, runTool, taskTimingRefusal, taskTimingRefusalFor, toolDefinitions } from "@/lib/assistant/tools";
+import { describeAction, runTool, taskTimingRefusal, taskTimingRefusalFor } from "@/lib/assistant/tools";
+import { companionTools } from "@/lib/assistant/chat";
 import { createTask } from "@/lib/crm/tasks";
 import { SCOPES } from "@/lib/crm/scopes";
 import type { AgentActor, UserActor } from "@/lib/crm/types";
@@ -170,9 +171,9 @@ describe("task due day or time over MCP", () => {
 
 describe("task due day or time in the assistant", () => {
   it("offers dueDate and durationMinutes and says to send a time only when the user gave one", () => {
-    const definitions = toolDefinitions();
+    const definitions = companionTools();
     for (const name of ["create_task", "update_task"]) {
-      const parameters = definitions.find((tool) => tool.function.name === name)?.function.parameters as { properties: Record<string, { description?: string }> };
+      const parameters = definitions.find((tool) => tool.name === name)?.parameters as { properties: Record<string, { description?: string }> };
       assert.ok(parameters.properties.dueDate, name);
       assert.ok(parameters.properties.durationMinutes, name);
       assert.match(parameters.properties.dueAt.description ?? "", /only when the user gave a time/i);

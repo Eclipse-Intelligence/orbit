@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { after } from "next/server";
-import { AssistantError, StoppedError, complete, type ChatMessage, type ProviderState, type Source, type ToolCall } from "@/lib/assistant/gateway";
-import { agentProvider, assistantModel, settingsFor, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
+import { AssistantError, type Source, type ToolCall } from "@/lib/assistant/types";
+import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
 import { chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
-import { approvalNote, systemPrompt, turnContext } from "@/lib/assistant/prompt";
-import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
+import { systemPrompt } from "@/lib/assistant/prompt";
+import { withoutMarkers } from "@/lib/assistant/untrusted";
 import { docLinkOf } from "@/lib/assistant/doc-link";
 import {
-  ACTION_ALTERNATIVES,
   actionAlternative,
   assistantTools,
   crossWorkspaceRefusal,
@@ -19,18 +18,12 @@ import {
   describeAction,
   findTool,
   isWriteCall,
-  loadedDomains,
-  usedDomains,
   matchWorkspace,
   recordNames,
-  runTool,
-  toolDefinitions,
   toolDescription,
   toolJson,
   toolLabel,
   WORKSPACE_READ_TOOLS,
-  SEEN_IMAGE_LINE,
-  UNSEEN_IMAGE_LINE,
   hiddenToolRefusal,
   toolRefusal,
   type ToolOptions,
@@ -41,11 +34,10 @@ import { ownText } from "@/lib/assistant/web-gate";
 import { linearHere } from "@/lib/crm/linear-connection";
 import { listMcpServers } from "@/lib/mcp/servers";
 import { brandOrEmpty } from "@/lib/crm/brand";
-import { approvalFor, docRefusalForCard, editsWithoutApproval, type DocApproval } from "@/lib/assistant/docs";
+import type { DocApproval } from "@/lib/assistant/docs";
 import type { DocDiffLine } from "@/lib/docs/types";
 import { DECLINED_FOR_MESSAGE, type CompanionImage, type CompanionSteer, type Effort } from "@/companion/src/protocol";
 import {
-  CUT_OFF_REPLY,
   ORBIT_NOTICE_MODEL,
   cancelCompanionJob,
   cancelConversationJobs,
@@ -81,17 +73,7 @@ import type { UserActor } from "@/lib/crm/types";
 import { workspaceActors } from "@/lib/crm/workspaces";
 import { query, type Db } from "@/lib/db/pool";
 
-export const MAX_ROUNDS = 40;
-export const STOPPED_MESSAGE = "Stopped after a lot of steps. Say \"carry on\" or narrow the question.";
-export const FULL_MESSAGE = "That was too much to read at once. Say \"carry on\" or narrow the question.";
-export const CUT_OFF_MESSAGE = CUT_OFF_REPLY;
-export const CUT_OFF_CALL = "Your reply was cut off before it finished, so this call didn't run. Make it again, and keep each reply shorter (fewer calls at once, or less text in the arguments).";
-export const BROKEN_CALL = "The arguments for this call weren't valid JSON, so it didn't run. Call it again with valid arguments.";
-const EMPTY_REPLY = "I didn't get an answer back. Try again.";
 const STOP_POLL_MS = 3_000;
-const HISTORY_BUDGET = 900_000;
-const OLD_RESULT_MAX = 100_000;
-const CURRENT_RESULT_MAX = 400_000;
 const COMPANION_POLL_MS = 500;
 const COMPANION_CLAIM_MS = 20_000;
 const TITLE_MAX = 80;
@@ -116,8 +98,6 @@ export type AssistantAction = {
   baseRevision?: number;
   agent?: AgentCard;
 };
-
-export const ALL_TOOLS_LOADED = "On Orbit Agent every tool is already loaded, so call any tool directly and never call find_tools.";
 
 export type ConversationSummary = {
   id: string;
@@ -168,7 +148,6 @@ export type MessageRow = {
   tool_name: string | null;
   actions: AssistantAction[] | null;
   sources: Source[] | null;
-  provider_state: ProviderState | null;
   files?: ChatFile[] | null;
   page_context?: string | null;
   turn_context?: string | null;
@@ -209,6 +188,10 @@ export function chatProvider(row: { model: string; agent_provider?: AgentProvide
   return row.agent_provider ?? agentProvider(row.model);
 }
 
+function shownAction(action: AssistantAction): AssistantAction {
+  return !action.agent && (action.status === "pending" || action.status === "running") ? { ...action, status: "expired" } : action;
+}
+
 function display(row: MessageRow): DisplayMessage {
   return {
     id: row.id,
@@ -217,7 +200,7 @@ function display(row: MessageRow): DisplayMessage {
     tools: (row.tool_calls ?? [])
       .filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)) && !(row.actions ?? []).some((action) => action.id === call.id || action.agent?.callId === call.id))
       .map((call) => ({ id: call.id, name: call.function.name, label: findTool(call.function.name) ? toolLabel(call.function.name) : stepLabel(call.function.name, parseArgs(call.function.arguments)) })),
-    actions: row.actions ?? [],
+    actions: (row.actions ?? []).map(shownAction),
     sources: row.sources ?? [],
     files: row.files ?? [],
     createdAt: iso(row.created_at) ?? new Date().toISOString(),
@@ -240,7 +223,7 @@ function parseArgs(raw: string) {
   return argsOf(raw) ?? {};
 }
 
-export const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, provider_state, files, page_context, turn_context, steering, model, created_at";
+export const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, files, page_context, turn_context, steering, model, created_at";
 const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until, agent_provider";
 const EMAIL_MARK = "exists (select 1 from crm.agent_mail_threads t where t.conversation_id = crm.assistant_conversations.id) as email";
 
@@ -269,13 +252,9 @@ async function insertMessage(
   message: {
     role: "user" | "assistant" | "tool";
     content: string;
-    toolCalls?: ToolCall[] | null;
     toolCallId?: string | null;
     toolName?: string | null;
-    sources?: Source[] | null;
     model?: string | null;
-    usage?: Record<string, unknown> | null;
-    state?: ProviderState | null;
     files?: ChatFile[];
     pageContext?: string | null;
     steering?: "waiting" | null;
@@ -284,8 +263,8 @@ async function insertMessage(
   return withActor(actor, async (db) => {
     const result = await db.query<MessageRow>(
       `insert into crm.assistant_messages
-         (conversation_id, workspace_id, user_id, role, content, tool_calls, tool_call_id, tool_name, sources, model, usage, provider_state, files, page_context, steering)
-       values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15)
+         (conversation_id, workspace_id, user_id, role, content, tool_call_id, tool_name, model, files, page_context, steering)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
        returning ${MESSAGE_COLUMNS}`,
       [
         conversationId,
@@ -293,13 +272,9 @@ async function insertMessage(
         actor.userId,
         message.role,
         message.content,
-        message.toolCalls && message.toolCalls.length > 0 ? JSON.stringify(message.toolCalls) : null,
         message.toolCallId ?? null,
         message.toolName ?? null,
-        message.sources && message.sources.length > 0 ? JSON.stringify(message.sources) : null,
         message.model ?? null,
-        message.usage ? JSON.stringify(message.usage) : null,
-        message.state ? JSON.stringify(message.state) : null,
         message.files && message.files.length > 0 ? JSON.stringify(message.files) : null,
         message.pageContext || null,
         message.steering ?? null,
@@ -317,17 +292,11 @@ async function insertMessage(
   });
 }
 
-async function saveActions(actor: UserActor, messageId: string, actions: AssistantAction[]) {
-  await withActor(actor, (db) =>
-    db.query("update crm.assistant_messages set actions = $2::jsonb where id = $1", [messageId, JSON.stringify(actions)]),
-  );
-}
-
 async function claimActions(
   actor: UserActor,
   messageId: string,
   next: (action: AssistantAction) => AssistantAction["status"] | null,
-  options: { strict: boolean; from?: AssistantAction["status"]; extra?: Partial<AssistantAction> },
+  options: { from?: AssistantAction["status"]; extra?: Partial<AssistantAction> } = {},
 ) {
   return withActor(actor, async (db) => {
     const result = await db.query<{ actions: AssistantAction[] | null }>("select actions from crm.assistant_messages where id = $1 for update", [messageId]);
@@ -336,29 +305,12 @@ async function claimActions(
     const actions = current.map((action) => {
       const status = next(action);
       if (!status) return action;
-      if (action.status !== (options.from ?? "pending")) {
-        if (options.strict) throw new AssistantError("That action has already been handled.");
-        return action;
-      }
+      if (action.status !== (options.from ?? "pending")) return action;
       claimed.push(action);
       return { ...action, ...options.extra, status };
     });
     if (claimed.length > 0) await db.query("update crm.assistant_messages set actions = $2::jsonb where id = $1", [messageId, JSON.stringify(actions)]);
     return { actions, claimed };
-  });
-}
-
-async function patchAction(actor: UserActor, messageId: string, id: string, patch: Partial<AssistantAction>) {
-  return withActor(actor, async (db) => {
-    const result = await db.query<{ actions: AssistantAction[] }>(
-      `update crm.assistant_messages set actions = (
-         select jsonb_agg(case when entry.item->>'id' = $2 then entry.item || $3::jsonb else entry.item end order by entry.position)
-         from jsonb_array_elements(actions) with ordinality as entry(item, position)
-       )
-       where id = $1 returning actions`,
-      [messageId, id, JSON.stringify(patch)],
-    );
-    return result.rows[0]?.actions ?? [];
   });
 }
 
@@ -377,31 +329,17 @@ export async function listConversations(actor: UserActor): Promise<ConversationS
 export const STUCK_MS = 6 * 60_000;
 export const STUCK_RESULT = "This didn't finish. Check whether it happened before trying again.";
 
-async function settleStuckActions(actor: UserActor, conversationId: string, rows: MessageRow[]) {
+async function settleStuckActions(actor: UserActor, rows: MessageRow[]) {
   const now = Date.now();
-  const answered = new Set(rows.filter((row) => row.role === "tool").map((row) => row.tool_call_id));
-  let settled = false;
   for (const row of rows) {
     const stuck = (action: AssistantAction) =>
       action.status === "running" && now - new Date(action.startedAt ?? row.created_at).getTime() > STUCK_MS;
     if (!(row.actions ?? []).some(stuck)) continue;
-    const { claimed } = await claimActions(actor, row.id, (action) => (stuck(action) ? "failed" : null), {
-      strict: false,
-      from: "running",
-      extra: { result: STUCK_RESULT },
-    });
-    for (const action of claimed) {
-      settled = true;
-      if (answered.has(action.id) || action.agent) continue;
-      await insertMessage(actor, conversationId, { role: "tool", content: toolJson({ error: STUCK_RESULT }), toolCallId: action.id, toolName: action.name });
-    }
+    await claimActions(actor, row.id, (action) => (stuck(action) ? "failed" : null), { from: "running", extra: { result: STUCK_RESULT } });
   }
-  return settled;
 }
 
 export type Working = { where: "mac" | "orbit"; steps: number; current: string | null; since: string };
-
-const MID_TURN_MS = 6 * 60_000;
 
 type JobProgress = { status: string; created_at: Date; claimed_at: Date | null; events: { id: string; label: string; status: string }[] };
 
@@ -411,24 +349,15 @@ export function anchorOf<T extends { role: string; steering?: Steering | null }>
 
 function workingState(all: MessageRow[], conversation: ConversationRow, job: JobProgress | null): Working | null {
   const rows = all.filter((row) => row.steering !== "waiting");
-  const updatedAt = conversation.updated_at;
   if (job) {
     if (conversation.stopped_at && new Date(conversation.stopped_at).getTime() >= new Date(job.created_at).getTime()) return null;
     const done = new Set(job.events.filter((event) => event.status === "done").map((event) => event.id));
     const running = [...job.events].reverse().find((event) => event.status === "running" && !done.has(event.id));
     return { where: "mac", steps: done.size, current: running?.label ?? null, since: new Date(job.claimed_at ?? job.created_at).toISOString() };
   }
-  const since = anchorOf(rows)?.created_at ?? updatedAt;
-  const steps = () => rows.filter((row) => row.role === "tool" && new Date(row.created_at) >= new Date(since)).length;
-  if (conversation.turn_until && new Date(conversation.turn_until).getTime() > Date.now()) {
-    return { where: "orbit", steps: steps(), current: null, since: new Date(since).toISOString() };
-  }
-  const last = rows.at(-1);
-  if (!last || Date.now() - new Date(updatedAt).getTime() > MID_TURN_MS) return null;
-  const waitingOnTools = last.role === "assistant" && (last.tool_calls ?? []).length > 0 && !(last.actions ?? []).some((action) => action.status === "pending");
-  if (last.role !== "user" && last.role !== "tool" && !waitingOnTools) return null;
-  if (conversation.stopped_at && new Date(conversation.stopped_at) >= new Date(since)) return null;
-  return { where: "orbit", steps: steps(), current: null, since: new Date(since).toISOString() };
+  if (!conversation.turn_until || new Date(conversation.turn_until).getTime() <= Date.now()) return null;
+  const since = anchorOf(rows)?.created_at ?? conversation.updated_at;
+  return { where: "orbit", steps: 0, current: null, since: new Date(since).toISOString() };
 }
 
 export async function getConversation(actor: UserActor, id: string) {
@@ -436,7 +365,7 @@ export async function getConversation(actor: UserActor, id: string) {
     await readConversation(db, actor, id);
     return readMessages(db, id);
   });
-  await settleStuckActions(actor, id, before);
+  await settleStuckActions(actor, before);
   return withActor(actor, async (db) => {
     const conversation = await readConversation(db, actor, id);
     const messages = await readMessages(db, id);
@@ -500,77 +429,6 @@ async function openConversation(
   });
 }
 
-function clipResult(content: string, max: number) {
-  return content.length > max
-    ? `${content.slice(0, max)}\n[Cut ${content.length - max} characters to save space. Call the tool again if you need the rest.]`
-    : content;
-}
-
-function weight(message: ChatMessage) {
-  const calls = message.role === "assistant" && message.tool_calls ? message.tool_calls.reduce((sum, call) => sum + call.function.arguments.length, 0) : 0;
-  return (typeof message.content === "string" ? message.content.length : 0) + calls;
-}
-
-function userContent(row: MessageRow) {
-  const note = chatFileNote(row.files ?? []);
-  const typed = expandMentions(row.content);
-  return [typed.trim() ? typed : "", note, row.page_context ?? ""].filter(Boolean).join("\n\n");
-}
-
-export function history(all: MessageRow[], budget = HISTORY_BUDGET, context = ""): ChatMessage[] {
-  const rows = all.filter((row) => row.steering !== "waiting");
-  const answered = new Set(rows.filter((row) => row.role === "tool").map((row) => row.tool_call_id));
-  const anchor = anchorOf(rows);
-  const lastUser = anchor ? rows.indexOf(anchor) : -1;
-  const messages: ChatMessage[] = [];
-  const results = new Map<string, number[]>();
-  rows.forEach((row, index) => {
-    if (row.role === "tool" && row.tool_call_id) results.set(row.tool_call_id, [...(results.get(row.tool_call_id) ?? []), index]);
-  });
-  const called = new Set(rows.flatMap((row) => (row.role === "assistant" ? (row.tool_calls ?? []).map((call) => call.id) : [])));
-  const placed = new Set<string>();
-  const result = (index: number): ChatMessage => {
-    const row = rows[index];
-    return { role: "tool", tool_call_id: row.tool_call_id!, content: clipResult(row.content, index > lastUser ? CURRENT_RESULT_MAX : OLD_RESULT_MAX) };
-  };
-  let anchorAt = -1;
-  rows.forEach((row, index) => {
-    if (row.role === "user") {
-      if (index === lastUser) anchorAt = messages.length;
-      messages.push({ role: "user", content: index === lastUser && context ? `${userContent(row)}\n\n${context}` : userContent(row) });
-    } else if (row.role === "tool" && row.tool_call_id) {
-      if (!called.has(row.tool_call_id)) messages.push(result(index));
-    } else if (row.role === "assistant") {
-      const calls = (row.tool_calls ?? []).filter((call) => answered.has(call.id) && !placed.has(call.id));
-      if (calls.length === 0 && !row.content.trim()) return;
-      const state = row.provider_state ?? null;
-      messages.push(
-        calls.length > 0
-          ? { role: "assistant", content: row.content || null, tool_calls: calls, state }
-          : { role: "assistant", content: row.content || "", state },
-      );
-      for (const call of calls) placed.add(call.id);
-      const answers = calls.flatMap((call) => results.get(call.id) ?? []).sort((first, second) => first - second);
-      for (const at of answers) messages.push(result(at));
-    }
-  });
-  if (messages[0]?.role === "assistant") {
-    messages.unshift({ role: "user", content: BRIEF_PREFACE });
-    if (anchorAt >= 0) anchorAt += 1;
-  }
-  const suffix = new Array<number>(messages.length + 1).fill(0);
-  for (let index = messages.length - 1; index >= 0; index -= 1) suffix[index] = suffix[index + 1] + weight(messages[index]);
-  if (suffix[0] <= budget) return messages;
-  const starts = messages.flatMap((message, index) => (message.role === "user" && (anchorAt < 0 || index <= anchorAt) ? [index] : []));
-  const start = starts.find((index) => suffix[index] <= budget) ?? starts[starts.length - 1] ?? 0;
-  const kept = messages.slice(start);
-  const first = kept[0];
-  if (first?.role === "user") {
-    kept[0] = { role: "user", content: `(Earlier parts of this conversation were left out to save space. Ask the user if you need something from them.)\n\n${first.content}` };
-  }
-  return kept;
-}
-
 export const BRIEF_PREFACE =
   "(Orbit wrote the user's morning brief overnight and opened this conversation with it. The next message is that brief, not something the user wrote. " +
   `Each line under ${QUIET_HEADING} ends with "${SUGGESTED_TASK}" and a task. When the user says "${CREATE_THOSE}" or asks for those tasks, first call list_tasks once with mine true and skip any opportunity that already has an open task. Then call create_task once for each remaining suggestion, all in one round so each gets its own approval card: the suggested text as title, the id from the opportunity's /opportunities/<id> link as opportunityId, and today as dueDate unless the user says otherwise. Don't search for the records. Each line under ${LOOKS_DONE_HEADING} is an open task with a call, email or meeting that may have done it. When the user says "${CLOSE_THOSE}" or asks to close those tasks, first call list_tasks once with mine true, then call update_task once for each of those tasks that still has an open looksDone, all in one round so each gets its own approval card: the task's id as taskId, completed true and the looksDone activityId as activityId, and nothing else. Skip any task that is done or has no looksDone now.)`;
@@ -632,7 +490,7 @@ function titleFrom(message: string) {
 async function declinePending(actor: UserActor, conversationId: string, rows: MessageRow[], reason: string) {
   for (const row of rows) {
     if (!(row.actions ?? []).some((action) => action.status === "pending" && !action.agent)) continue;
-    const { claimed } = await claimActions(actor, row.id, (action) => (action.status === "pending" && !action.agent ? "declined" : null), { strict: false });
+    const { claimed } = await claimActions(actor, row.id, (action) => (action.status === "pending" && !action.agent ? "declined" : null));
     for (const action of claimed) {
       await insertMessage(actor, conversationId, {
         role: "tool",
@@ -741,15 +599,13 @@ async function runTurns(actor: UserActor, conversation: ConversationRow, emit: E
   }
 }
 
-export function companionTools(options: ToolOptions) {
-  return assistantTools(options)
-    .filter((tool) => tool.name !== "find_tools")
-    .map((tool) => ({
-      name: tool.name,
-      description: toolDescription(tool).replace(UNSEEN_IMAGE_LINE, SEEN_IMAGE_LINE),
-      parameters: tool.parameters,
-      write: Boolean(tool.write),
-    }));
+export function companionTools(options: ToolOptions = {}) {
+  return assistantTools(options).map((tool) => ({
+    name: tool.name,
+    description: toolDescription(tool),
+    parameters: tool.parameters,
+    write: Boolean(tool.write),
+  }));
 }
 
 type Refusal = { error: string; field: string | null };
@@ -894,7 +750,7 @@ export async function companionSteers(auth: AuthenticatedCompanion, jobId: strin
   });
   const steers: CompanionSteer[] = [];
   for (const row of rows) {
-    const text = [expandMentions(row.content).trim() ? expandMentions(row.content) : "", chatFileNote(row.files ?? [], { seesImages: true }), row.page_context ?? ""].filter(Boolean).join("\n\n");
+    const text = [expandMentions(row.content).trim() ? expandMentions(row.content) : "", chatFileNote(row.files ?? []), row.page_context ?? ""].filter(Boolean).join("\n\n");
     steers.push({ id: row.id, text, images: await steerImages(row.files ?? [], fetchImpl), composed: true });
   }
   return steers;
@@ -910,7 +766,7 @@ export async function isBriefConversation(actor: UserActor, conversationId: stri
   });
 }
 
-export async function promptFor(actor: UserActor, conversation: ConversationRow, options: { headless?: boolean; fetchImpl?: typeof fetch; seesImages?: boolean } = {}) {
+export async function promptFor(actor: UserActor, conversation: ConversationRow, options: { headless?: boolean; fetchImpl?: typeof fetch } = {}) {
   let steady = true;
   const fallback = <T,>(value: T) => () => {
     steady = false;
@@ -951,42 +807,12 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
   const learned = await memoryBriefing(actor, { focus }).catch(() => "");
   const shown = options.headless ? [] : workspaces;
   return {
-    system: systemPrompt(actor, { links, about: aboutYouSection(about, colleagues), brand, workspaces: shown, sections: { eclipse, linear, mcpServers }, seesImages: options.seesImages }),
+    system: systemPrompt(actor, { links, about: aboutYouSection(about, colleagues), brand, workspaces: shown, sections: { eclipse, linear, mcpServers } }),
     learned,
     briefReady: Boolean(brief) && !briefChat,
     tools: { multiWorkspace: shown.length > 1, eclipse, linear, mcp: mcpServers.length > 0 } satisfies ToolOptions,
     steady,
   };
-}
-
-function contextFor(now: Date, conversation: ConversationRow, prompt: { learned: string; briefReady: boolean }, fence: string) {
-  return turnContext({ now, webSearch: conversation.web_search, briefReady: prompt.briefReady, notes: prompt.learned, fence });
-}
-
-async function savedContext(actor: UserActor, conversation: ConversationRow, rows: MessageRow[], prompt: { learned: string; briefReady: boolean }) {
-  const user = anchorOf(rows.filter((row) => row.steering !== "waiting"));
-  if (!user) return "";
-  if (user.turn_context) return user.turn_context;
-  const rendered = contextFor(new Date(), conversation, prompt, messageFence(user.id));
-  return withActor(actor, async (db) => {
-    const saved = await db.query("update crm.assistant_messages set turn_context = $2 where id = $1 and turn_context is null", [user.id, rendered]);
-    if ((saved.rowCount ?? 0) > 0) return rendered;
-    const stored = await db.query<{ turn_context: string | null }>("select turn_context from crm.assistant_messages where id = $1", [user.id]);
-    return stored.rows[0]?.turn_context ?? rendered;
-  });
-}
-
-function historyCalls(rows: Pick<MessageRow, "tool_calls">[]) {
-  return rows.flatMap((row) => (row.tool_calls ?? []).map((call) => ({ name: call.function.name, arguments: call.function.arguments })));
-}
-
-function historyUse(rows: Pick<MessageRow, "tool_calls">[]) {
-  return usedDomains(historyCalls(rows));
-}
-
-function toolsFor(rows: MessageRow[], options: ToolOptions) {
-  const calls = historyCalls(rows);
-  return toolDefinitions({ ...options, domains: loadedDomains(calls), used: usedDomains(calls) });
 }
 
 function rowSignature(row: MessageRow) {
@@ -1028,7 +854,7 @@ async function runCompanionTurn(
   const baseline = await newestSeq(actor, conversation.id);
   const before = await withActor(actor, (db) => readMessages(db, conversation.id));
   const folded = new Set(before.filter((row) => row.steering === "folded").map((row) => row.id));
-  const prompt = await promptFor(actor, conversation, { headless: Boolean(headless), fetchImpl, seesImages: true });
+  const prompt = await promptFor(actor, conversation, { headless: Boolean(headless), fetchImpl });
   const jobId = await enqueueCompanionJob(
     actor,
     conversation.id,
@@ -1038,7 +864,7 @@ async function runCompanionTurn(
       model: apiModel,
       effort: conversation.reasoning as Effort,
       webSearch: conversation.web_search,
-      system: `${prompt.system}\n\n${ALL_TOOLS_LOADED}`,
+      system: prompt.system,
       tools: companionTools(prompt.tools),
     },
     {
@@ -1123,8 +949,6 @@ export type HeadlessTurn = { agentMailId: string; queued?: (job: { jobId: string
 
 type TurnOptions = { deadline: number; fetchImpl?: typeof fetch; signal?: AbortSignal; headless?: HeadlessTurn; detach?: boolean; runner?: string };
 
-export const HEADLESS_MODEL_ERROR = "Email jobs only run on Orbit Agent, so they need a Claude or ChatGPT account model.";
-
 async function turnMarker(actor: UserActor, conversationId: string) {
   return withActor(actor, async (db) => {
     const result = await db.query<{ stopped_at: Date | null; last_user: string | null }>(
@@ -1138,12 +962,15 @@ async function turnMarker(actor: UserActor, conversationId: string) {
   });
 }
 
-export async function connectedSources(actor: UserActor): Promise<ModelSource[]> {
-  const companions = await listCompanions(actor);
+function sourcesOf(companions: Awaited<ReturnType<typeof listCompanions>>): ModelSource[] {
   return [
     ...(companions.some((companion) => companion.accounts.claude !== false) ? (["claude"] as const) : []),
     ...(companions.some((companion) => companion.accounts.codex) ? (["chatgpt"] as const) : []),
   ];
+}
+
+export async function connectedSources(actor: UserActor): Promise<ModelSource[]> {
+  return sourcesOf(await listCompanions(actor));
 }
 
 export async function lastChatSettings(actor: UserActor): Promise<{ model: string; reasoning: string } | null> {
@@ -1163,8 +990,9 @@ export async function lastChatSettings(actor: UserActor): Promise<{ model: strin
 }
 
 export async function chatDefaults(actor: UserActor) {
-  const [last, connected] = await Promise.all([lastChatSettings(actor).catch(() => null), connectedSources(actor).catch(() => null)]);
-  return { connected, last, settings: startingSettings([last], connected ?? []) };
+  const [last, companions] = await Promise.all([lastChatSettings(actor).catch(() => null), listCompanions(actor).catch(() => null)]);
+  const connected = companions ? sourcesOf(companions) : null;
+  return { connected, paired: companions ? companions.length > 0 : null, last, settings: startingSettings([last], connected ?? []) };
 }
 
 export async function stopConversation(actor: UserActor, id: string) {
@@ -1193,16 +1021,12 @@ async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Em
         }, STOP_POLL_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
   try {
-    await runRounds(actor, conversation, emit, { ...options, signal });
+    await runAgentTurn(actor, conversation, emit, { ...options, signal });
     return !signal.aborted;
   } catch (error) {
     if (!(error instanceof AssistantError)) throw error;
-    if (error instanceof StoppedError || signal.aborted) return false;
-    const failed = await insertMessage(actor, conversation.id, {
-      role: "assistant",
-      content: failureReply(error.message),
-      ...(agentProvider(conversation.model) ? { model: ORBIT_NOTICE_MODEL } : {}),
-    });
+    if (signal.aborted) return false;
+    const failed = await insertMessage(actor, conversation.id, { role: "assistant", content: failureReply(error.message), model: ORBIT_NOTICE_MODEL });
     emit({ type: "message", message: display(failed) });
     return true;
   } finally {
@@ -1210,180 +1034,18 @@ async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Em
   }
 }
 
-const DRAFT_EVERY_MS = 80;
+export const RETIRED_MODEL = "This chat used one of Orbit's own models, which are gone. Send a message to carry on with your Claude or ChatGPT account.";
 
-function draftEmitter(emit: Emit) {
-  let last = 0;
-  return (text: string) => {
-    const now = Date.now();
-    if (now - last < DRAFT_EVERY_MS) return;
-    last = now;
-    emit({ type: "draft", text: withoutMarkers(text) });
-  };
-}
-
-async function runRounds(actor: UserActor, conversation: ConversationRow, emit: Emit, options: TurnOptions) {
-  const { deadline, fetchImpl, signal } = options;
+async function runAgentTurn(actor: UserActor, conversation: ConversationRow, emit: Emit, options: TurnOptions) {
   const chosen = assistantModel(conversation.model);
-  const pickUp = async () => {
-    if (options.headless || !options.runner) return true;
-    const ids = await takeWaiting(actor, conversation.id, "folded", { runner: options.runner });
-    if (!ids) return false;
-    if (ids.length > 0) emit({ type: "steered", ids });
-    return true;
-  };
   const provider = agentProvider(conversation.model);
-  if (chosen && provider) {
-    if (!(await pickUp())) return;
-    return runCompanionTurn(actor, conversation, provider, chosen.apiModel, emit, deadline, signal, options.headless, fetchImpl, options.detach);
+  if (!chosen || !provider) throw new AssistantError(RETIRED_MODEL);
+  if (!options.headless && options.runner) {
+    const ids = await takeWaiting(actor, conversation.id, "folded", { runner: options.runner });
+    if (!ids) return;
+    if (ids.length > 0) emit({ type: "steered", ids });
   }
-  if (options.headless) throw new AssistantError(HEADLESS_MODEL_ERROR);
-  const prompt = await promptFor(actor, conversation, { fetchImpl });
-  const { system, tools: toolOptions } = prompt;
-  const switches = { multiWorkspace: toolOptions.multiWorkspace, eclipse: toolOptions.eclipse, linear: toolOptions.linear, mcp: toolOptions.mcp };
-  let continuedAfterCut = false;
-  for (let round = 0; round < MAX_ROUNDS; round += 1) {
-    if (signal?.aborted) return;
-    const remaining = deadline - Date.now();
-    if (remaining < 15_000) {
-      const paused = await insertMessage(actor, conversation.id, {
-        role: "assistant",
-        content: "Ran out of time. Say \"carry on\".",
-      });
-      emit({ type: "message", message: display(paused) });
-      return;
-    }
-    if (!(await pickUp())) return;
-    const rows = await withActor(actor, (db) => readMessages(db, conversation.id));
-    const tools = toolsFor(rows, toolOptions);
-    const fence = turnFence(rows, conversation.id);
-    const context = await savedContext(actor, conversation, rows, prompt);
-    const messages = history(rows, HISTORY_BUDGET, context);
-    if (round > 0 && messages.reduce((sum, message) => sum + weight(message), 0) > HISTORY_BUDGET) {
-      const full = await insertMessage(actor, conversation.id, { role: "assistant", content: FULL_MESSAGE });
-      emit({ type: "message", message: display(full) });
-      return;
-    }
-    const result = await complete({
-      model: conversation.model,
-      reasoning: conversation.reasoning,
-      webSearch: conversation.web_search,
-      messages: [{ role: "system", content: system }, ...messages],
-      tools,
-      timeoutMs: Math.min(240_000, remaining - 5_000),
-      fetchImpl,
-      actor,
-      signal,
-      onText: draftEmitter(emit),
-    });
-    if (signal?.aborted) return;
-    const cutOff = Boolean(result.cutOff || result.contextFull);
-    const stopsHere = cutOff && (continuedAfterCut || result.toolCalls.length === 0 || Boolean(result.contextFull));
-    const text = result.content.trim() ? withoutMarkers(result.content) : "";
-    const saved = await insertMessage(actor, conversation.id, {
-      role: "assistant",
-      content: stopsHere ? [text, result.contextFull ? FULL_MESSAGE : CUT_OFF_MESSAGE].filter(Boolean).join("\n\n") : text || result.toolCalls.length > 0 ? withoutMarkers(result.content) : EMPTY_REPLY,
-      toolCalls: result.toolCalls,
-      sources: result.sources,
-      model: result.model,
-      usage: result.usage,
-      state: result.state ?? null,
-    });
-    const blocked = result.toolCalls.filter((call) => cutOff || argsOf(call.function.arguments) === null);
-    for (const call of blocked) {
-      await insertMessage(actor, conversation.id, {
-        role: "tool",
-        content: toolJson({ error: cutOff ? CUT_OFF_CALL : BROKEN_CALL }),
-        toolCallId: call.id,
-        toolName: call.function.name,
-      });
-    }
-    emit({ type: "message", message: display(saved) });
-    if (stopsHere || result.toolCalls.length === 0) return;
-    if (cutOff) {
-      continuedAfterCut = true;
-      continue;
-    }
-    const runnable = result.toolCalls.filter((call) => !blocked.includes(call));
-    const reads = runnable.filter((call) => !isWriteCall(call.function.name, parseArgs(call.function.arguments)));
-    let writes = runnable.filter((call) => isWriteCall(call.function.name, parseArgs(call.function.arguments)));
-    await Promise.all(
-      reads.map(async (call) => {
-        const label = toolLabel(call.function.name);
-        emit({ type: "tool", id: call.id, name: call.function.name, label, status: "running" });
-        const output = await runTool(actor, call.function.name, parseArgs(call.function.arguments), { deadline: deadline - 20_000, fence, ...switches, loaded: historyUse(rows) });
-        if (signal?.aborted) return;
-        await insertMessage(actor, conversation.id, {
-          role: "tool",
-          content: toolJson(output),
-          toolCallId: call.id,
-          toolName: call.function.name,
-        });
-        emit({ type: "tool", id: call.id, name: call.function.name, label, status: "done" });
-      }),
-    );
-    if (signal?.aborted) return;
-    const refused = await refusedWrites(actor, writes, switches);
-    for (const call of writes.filter((entry) => refused.has(entry.id))) {
-      await insertMessage(actor, conversation.id, {
-        role: "tool",
-        content: toolJson(refused.get(call.id)),
-        toolCallId: call.id,
-        toolName: call.function.name,
-      });
-    }
-    writes = writes.filter((call) => !refused.has(call.id));
-    if (writes.length > 0) {
-      const unattended = new Set<string>();
-      for (const call of writes) {
-        if (await editsWithoutApproval(actor, call.function.name, parseArgs(call.function.arguments)).catch(() => false)) unattended.add(call.id);
-      }
-      const names = await recordNames(
-        actor,
-        writes.map((call) => parseArgs(call.function.arguments)),
-        writes.map((call) => call.function.name),
-      ).catch(() => new Map<string, string>());
-      const crossBrand = await crossBrandWorkspaces(actor, [...rows, saved]).catch(() => []);
-      let actions: AssistantAction[] = writes.map((call) => {
-        const described = cardFor(call, names, crossBrand);
-        const automatic = unattended.has(call.id);
-        return {
-          id: call.id,
-          name: call.function.name,
-          ...described,
-          ...docLinkOf(call.function.name, parseArgs(call.function.arguments)),
-          ...(automatic ? { unattended: true } : {}),
-          ...(actionAlternative(call.function.name) ? { alternative: actionAlternative(call.function.name) } : {}),
-          status: automatic ? "running" : "pending",
-          ...(automatic ? { startedAt: new Date().toISOString() } : {}),
-        };
-      });
-      await saveActions(actor, saved.id, actions);
-      emit({ type: "actions", messageId: saved.id, actions });
-      for (const call of writes.filter((entry) => unattended.has(entry.id))) {
-        const label = toolLabel(call.function.name);
-        emit({ type: "tool", id: call.id, name: call.function.name, label, status: "running" });
-        const output = (await runTool(actor, call.function.name, parseArgs(call.function.arguments), {
-          deadline: deadline - 20_000,
-          callId: call.id,
-          unattended: true,
-          fence,
-        })) as Record<string, unknown> | null;
-        const failed = Boolean(output && typeof output === "object" && "error" in output);
-        await insertMessage(actor, conversation.id, { role: "tool", content: toolJson(output), toolCallId: call.id, toolName: call.function.name });
-        actions = await patchAction(actor, saved.id, call.id, { status: failed ? "failed" : "done", result: failed ? String((output as { error: unknown }).error) : null });
-        emit({ type: "tool", id: call.id, name: call.function.name, label, status: "done" });
-        emit({ type: "actions", messageId: saved.id, actions });
-      }
-      if (actions.some((action) => action.status === "pending")) return;
-      continue;
-    }
-  }
-  const stopped = await insertMessage(actor, conversation.id, {
-    role: "assistant",
-    content: STOPPED_MESSAGE,
-  });
-  emit({ type: "message", message: display(stopped) });
+  await runCompanionTurn(actor, conversation, provider, chosen.apiModel, emit, options.deadline, options.signal, options.headless, options.fetchImpl, options.detach);
 }
 
 export async function sendMessage(
@@ -1429,19 +1091,17 @@ export async function sendMessage(
     return;
   }
   const settings = settingsFor(input.model, input.reasoning);
-  const picked = assistantModel(settings.model);
-  if (picked && picked.source !== "orbit") {
-    const connected = await connectedSources(actor).catch(() => null);
-    if (connected && !connected.includes(picked.source)) {
-      const paired = (await listCompanions(actor).catch(() => [])).length > 0;
-      throw new AssistantError(
-        !paired
-          ? `To use your ${picked.source === "claude" ? "Claude" : "ChatGPT"} account, pair your Mac in Settings › Connections, or pick one of Orbit's models.`
-          : picked.source === "claude"
-            ? "To use your Claude account, sign in to Claude on Orbit Agent. See Settings › Connections."
-            : "To use your ChatGPT account, sign in to ChatGPT on Orbit Agent. See Settings › Connections.",
-      );
-    }
+  const picked = assistantModel(settings.model)!;
+  const connected = await connectedSources(actor).catch(() => null);
+  if (connected && !connected.includes(picked.source)) {
+    const paired = (await listCompanions(actor).catch(() => [])).length > 0;
+    throw new AssistantError(
+      !paired
+        ? PAIR_FIRST
+        : picked.source === "claude"
+          ? "To use your Claude account, sign in to Claude on Orbit Agent. See Settings › Connections."
+          : "To use your ChatGPT account, sign in to ChatGPT on Orbit Agent. See Settings › Connections.",
+    );
   }
   const conversation = await openConversation(actor, {
     conversationId: input.conversationId,
@@ -1452,14 +1112,14 @@ export async function sendMessage(
   });
   emit({ type: "conversation", conversation: summary(conversation) });
   const rows = await withActor(actor, (db) => readMessages(db, conversation.id));
-  await settleStuckActions(actor, conversation.id, rows);
+  await settleStuckActions(actor, rows);
   if (!input.keepPending) await declinePending(actor, conversation.id, rows, "The user moved on without confirming this action.");
   const page = await readPage(actor, input.page, message);
   if (!options.headless) {
     const earlier = (await takeWaiting(actor, conversation.id, null)) ?? [];
     if (earlier.length > 0) emit({ type: "steered", ids: earlier });
   }
-  if (agentProvider(conversation.model)) await withActor(actor, (db) => cancelConversationJobs(db, conversation.id));
+  await withActor(actor, (db) => cancelConversationJobs(db, conversation.id));
   const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, pageContext: page });
   emit({ type: "user", message: display(user) });
   await runTurns(actor, conversation, emit, options, "turn");
@@ -1493,12 +1153,11 @@ async function stoppedTurn(actor: UserActor, conversation: ConversationRow) {
   });
 }
 
-async function answerWaiting(actor: UserActor, conversationId: string, deadline: number, onlyAgent: boolean, fetchImpl?: typeof fetch) {
-  const conversation = await withActor(actor, (db) => readConversation(db, actor, conversationId));
-  const onAgent = agentProvider(conversation.model) !== null;
-  if ((onlyAgent && !onAgent) || conversation.email) return false;
+async function answerWaiting(actor: UserActor, conversationId: string, deadline: number, fetchImpl?: typeof fetch) {
   if (!(await steersReady(actor, conversationId))) return false;
-  return runTurns(actor, conversation, () => undefined, { deadline, detach: onAgent, fetchImpl }, "steers");
+  const conversation = await withActor(actor, (db) => readConversation(db, actor, conversationId));
+  if (conversation.email) return false;
+  return runTurns(actor, conversation, () => undefined, { deadline, detach: true, fetchImpl }, "steers");
 }
 
 const SWEEP_TURN_MS = 240_000;
@@ -1511,7 +1170,7 @@ export async function sweepWaitingSteers(until: number, options: { fetchImpl?: t
     if (until - Date.now() < SWEEP_START_MS) break;
     const actor = await actorFor(row.user_id, row.workspace_id).catch(() => null);
     if (!actor) continue;
-    const ran = await answerWaiting(actor, row.conversation_id, Math.min(until, Date.now() + SWEEP_TURN_MS), false, options.fetchImpl).catch((error) => {
+    const ran = await answerWaiting(actor, row.conversation_id, Math.min(until, Date.now() + SWEEP_TURN_MS), options.fetchImpl).catch((error) => {
       console.error("Couldn't answer messages left waiting", error instanceof Error ? error.message : error);
       return false;
     });
@@ -1522,7 +1181,7 @@ export async function sweepWaitingSteers(until: number, options: { fetchImpl?: t
 
 export function continueSteersLater(actor: UserActor, conversationId: string) {
   const work = async () => {
-    await answerWaiting(actor, conversationId, Date.now() + DETACHED_MS, true);
+    await answerWaiting(actor, conversationId, Date.now() + DETACHED_MS);
   };
   const guarded = () => work().catch((error) => console.error("Couldn't answer the messages sent while Orbit Agent was working", error instanceof Error ? error.message : error));
   try {
@@ -1538,120 +1197,33 @@ export async function decideActions(
   actor: UserActor,
   input: { conversationId: string; decisions: ActionDecision[] },
   emit: Emit,
-  options: TurnOptions,
+  options: Pick<TurnOptions, "headless">,
 ) {
   const { conversation, rows } = await withActor(actor, async (db) => ({
     conversation: await readConversation(db, actor, input.conversationId),
     rows: await readMessages(db, input.conversationId),
   }));
   emit({ type: "conversation", conversation: summary(conversation) });
-  const agentCards = rows.flatMap((row) => (row.actions ?? []).filter((action) => action.agent && input.decisions.some((decision) => decision.id === action.id)).map((action) => ({ row, action })));
-  if (agentCards.length > 0) {
-    for (const { row, action } of agentCards) {
-      const decision = input.decisions.find((entry) => entry.id === action.id)!;
-      try {
-        const actions = await answerAgentCard(
-          actor,
-          { conversationId: conversation.id, id: action.id, approve: decision.approve, variant: decision.variant },
-          { source: options.headless ? "email" : undefined, agentMailId: options.headless?.agentMailId ?? null },
-        );
-        emit({ type: "actions", messageId: row.id, actions });
-      } catch (error) {
-        if (error instanceof CrmError) throw new AssistantError(/already been answered/.test(error.message) ? "That action has already been handled." : error.message);
-        throw error;
-      }
+  const cards = rows.flatMap((row) => (row.actions ?? []).filter((action) => action.agent && input.decisions.some((decision) => decision.id === action.id)).map((action) => ({ row, action })));
+  if (cards.length === 0) throw new AssistantError("That action is no longer available.");
+  for (const { row, action } of cards) {
+    const decision = input.decisions.find((entry) => entry.id === action.id)!;
+    try {
+      const actions = await answerAgentCard(
+        actor,
+        { conversationId: conversation.id, id: action.id, approve: decision.approve, variant: decision.variant },
+        { source: options.headless ? "email" : undefined, agentMailId: options.headless?.agentMailId ?? null },
+      );
+      emit({ type: "actions", messageId: row.id, actions });
+    } catch (error) {
+      if (error instanceof CrmError) throw new AssistantError(/already been answered/.test(error.message) ? "That action has already been handled." : error.message);
+      throw error;
     }
-    emit({ type: "done" });
-    return;
   }
-  const decisions = new Map(input.decisions.map((decision) => [decision.id, decision.approve]));
-  const approved = approvalNote(new Date());
-  const variants = new Map(input.decisions.map((decision) => [decision.id, decision.variant]));
-  const owner = rows.find((row) => (row.actions ?? []).some((action) => decisions.has(action.id)));
-  if (!owner || decisions.size === 0) throw new AssistantError("That action is no longer available.");
-  const fence = turnFence(rows.slice(0, rows.indexOf(owner) + 1), conversation.id);
-  const chosen = (owner.actions ?? []).filter((action) => decisions.has(action.id));
-  if (chosen.length !== decisions.size) throw new AssistantError("Some of those actions are no longer available.");
-  if (chosen.some((action) => action.status !== "pending")) throw new AssistantError("That action has already been handled.");
-  const callFor = (id: string) => (owner.tool_calls ?? []).find((entry) => entry.id === id);
-  const runs = (action: AssistantAction) => Boolean(decisions.get(action.id) && callFor(action.id));
-  const claim = await claimActions(actor, owner.id, (action) => (decisions.has(action.id) ? (runs(action) ? "running" : "declined") : null), {
-    strict: true,
-    extra: { startedAt: new Date().toISOString() },
-  });
-  const runner = options.headless ? undefined : randomUUID();
-  if (runner) await claimTurn(actor, conversation.id, runner, options.deadline + LEASE_SLACK_MS, true);
-  let handed = false;
-  try {
-    let actions = claim.actions;
-    emit({ type: "actions", messageId: owner.id, actions });
-    const update = async (id: string, patch: Partial<AssistantAction>) => {
-      actions = await patchAction(actor, owner.id, id, patch);
-      emit({ type: "actions", messageId: owner.id, actions });
-    };
-    for (const action of claim.claimed) {
-      const call = callFor(action.id);
-      if (!runs(action) || !call) {
-        await insertMessage(actor, conversation.id, {
-          role: "tool",
-          content: toolJson({ declined: true, message: "The user declined this action." }),
-          toolCallId: action.id,
-          toolName: action.name,
-        });
-        continue;
-      }
-      const alternative = variants.get(action.id) ? ACTION_ALTERNATIVES[action.name] : undefined;
-      const chosenAlternative = alternative && alternative.key === variants.get(action.id) ? alternative : undefined;
-      const callArgs = parseArgs(call.function.arguments);
-      const output = (await runTool(actor, chosenAlternative?.tool ?? call.function.name, chosenAlternative ? chosenAlternative.args(callArgs) : callArgs, {
-        deadline: options.deadline - 20_000,
-        callId: call.id,
-        approval: action.name === "save_doc" ? approvalFor(action) : action.approval,
-        source: options.headless ? "email" : undefined,
-        fence,
-      })) as Record<string, unknown> | null;
-      const failed = Boolean(output && typeof output === "object" && "error" in output);
-      await insertMessage(actor, conversation.id, {
-        role: "tool",
-        content: toolJson({
-          approved,
-          ...(output && typeof output === "object" && !Array.isArray(output) ? output : { result: output }),
-          ...(chosenAlternative ? { note: `The user chose ${chosenAlternative.label}, so this ran ${chosenAlternative.tool} instead of ${action.name}.` } : {}),
-        }),
-        toolCallId: action.id,
-        toolName: action.name,
-      });
-      await update(action.id, {
-        status: failed ? "failed" : "done",
-        result: failed ? docRefusalForCard(String((output as { error: unknown }).error)) : null,
-        ...(chosenAlternative && !failed ? { chose: chosenAlternative.key, title: chosenAlternative.title(action.title), lines: chosenAlternative.lines(action.lines) } : {}),
-      });
-    }
-    if (actions.some((entry) => entry.status === "pending")) {
-      emit({ type: "done" });
-      return;
-    }
-    handed = true;
-    await runTurns(actor, conversation, emit, options, "turn", runner);
-    emit({ type: "done" });
-  } finally {
-    if (runner && !handed) await releaseTurn(actor, conversation.id, runner).catch(() => undefined);
-  }
+  emit({ type: "done" });
 }
 
 export async function answerCard(actor: UserActor, input: { conversationId: string; id: string } & AgentAnswer) {
   const actions = await answerAgentCard(actor, input);
   return { actions };
-}
-
-export function readDecisions(body: Record<string, unknown>): ActionDecision[] | null {
-  const variant = (value: unknown) => (value === "send" ? { variant: "send" as const } : {});
-  if (typeof body.actionId === "string") return [{ id: body.actionId, approve: body.approve === true, ...variant(body.variant) }];
-  if (!Array.isArray(body.decisions)) return null;
-  const decisions = body.decisions.flatMap((entry) =>
-    entry && typeof entry === "object" && typeof (entry as ActionDecision).id === "string"
-      ? [{ id: (entry as ActionDecision).id, approve: (entry as ActionDecision).approve === true, ...variant((entry as ActionDecision).variant) }]
-      : [],
-  );
-  return decisions.length > 0 && decisions.length <= 100 ? decisions : null;
 }

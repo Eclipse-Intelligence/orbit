@@ -7,6 +7,7 @@ import { scopesForRole } from "@/lib/crm/scopes";
 import { hashToken } from "@/lib/crm/tokens";
 import type { UserActor } from "@/lib/crm/types";
 import { query } from "@/lib/db/pool";
+import { PAIR_FIRST } from "@/lib/assistant/models";
 import { AGENT_VERSION_HEADER, MINIMUM_AGENT_VERSION, type AgentAccounts } from "@/companion/src/protocol";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
 
@@ -259,7 +260,7 @@ function sinceText(iso: string, now: number) {
 export async function companionOfflineMessage(actor: UserActor, now = Date.now()) {
   const companions = await listCompanions(actor);
   if (companions.length === 0) {
-    return "Pair your Mac in Settings › Connections to use your Claude or ChatGPT account.";
+    return PAIR_FIRST;
   }
   const latest = companions
     .filter((companion) => companion.lastSeenAt)

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
+import { getConversation } from "@/lib/assistant/chat";
 import { systemPrompt } from "@/lib/assistant/prompt";
-import { ASSISTANT_TOOLS, ORBIT_TOOL_LIMIT, WORKSPACE_READ_TOOLS, crossWorkspaceRefusal, runTool, toolDefinitions } from "@/lib/assistant/tools";
+import { ASSISTANT_TOOLS, WORKSPACE_READ_TOOLS, crossWorkspaceRefusal, runTool } from "@/lib/assistant/tools";
 import { createActivity } from "@/lib/crm/activities";
 import { createBoard } from "@/lib/crm/boards";
 import { runCaptureAction } from "@/lib/crm/capture-actions";
@@ -15,33 +15,11 @@ import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import type { WorkflowDefinition } from "@/lib/workflows/definition";
 import { createWorkflow, decideApproval, saveWorkflow, setWorkflowStatus, startRun } from "@/lib/workflows/store";
-import { createUser, messageText, resetDatabase } from "./helpers";
-import { pairMac, runningJob } from "./agent-helpers";
+import { createUser, resetDatabase } from "./helpers";
+import { chatTurn, pairMac, runningJob } from "./agent-helpers";
 
 type Labelled = { workspace: { id: string; name: string }; note?: string; current?: boolean; error?: string };
 type Found = Labelled & { companies?: { id: string; name: string }[]; data?: { id: string; title?: string }[]; company?: { id: string; name: string } };
-
-function gateway(replies: { content?: string; calls?: { id: string; name: string; args: Record<string, unknown> }[] }[]) {
-  const requests: { messages: { role: string; content: unknown; tool_call_id?: string }[]; tools: { function: { name: string; parameters: { properties?: Record<string, unknown> } } }[] }[] = [];
-  const fetchImpl = (async (_url: string, init?: RequestInit) => {
-    requests.push(JSON.parse(String(init?.body)));
-    const reply = replies.shift() ?? { content: "Done." };
-    return Response.json({
-      model: "claude-sonnet-5-5",
-      choices: [
-        {
-          message: {
-            role: "assistant",
-            content: reply.content ?? "",
-            tool_calls: reply.calls?.map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } })),
-          },
-        },
-      ],
-      usage: { prompt_tokens: 10, completion_tokens: 5 },
-    });
-  }) as typeof fetch;
-  return { fetchImpl, requests };
-}
 
 function inWorkspace(actor: UserActor, id: string, name: string, role: UserActor["role"] = "owner"): UserActor {
   return { ...actor, workspaceId: id, workspaceName: name, role, scopes: scopesForRole(role) };
@@ -83,7 +61,6 @@ describe("assistant across workspaces", () => {
     assert.deepEqual(withParam, [...WORKSPACE_READ_TOOLS].sort());
     for (const name of ["get_overview", "get_pipeline", "get_board", "list_quiet_relationships", "search_records", "get_company"]) assert.ok(withParam.includes(name), name);
     assert.ok(ASSISTANT_TOOLS.every((tool) => !tool.write || !("workspace" in ((tool.parameters.properties ?? {}) as object))));
-    assert.ok(toolDefinitions({ multiWorkspace: true, eclipse: true, linear: true }).length <= ORBIT_TOOL_LIMIT);
   });
 
   it("reads the current workspace by default, exactly as before", async () => {
@@ -209,28 +186,17 @@ describe("assistant across workspaces", () => {
   });
 
   it("hands a change to another workspace back to the model instead of a card, and tells it the workspaces", async () => {
-    process.env.LLM_API_KEY = "test-key";
-    const fake = gateway([
+    const mac = (await pairMac(eclipse, "Rename Mac")).auth;
+    const turn = await chatTurn(eclipse, mac, { message: "Rename Acme Consulting" }, [
       { calls: [{ id: "call_cross", name: "update_company", args: { companyId: consulting, name: "Changed" } }] },
-      { content: "That company is in Mark Ridgeon. Switch to it in the sidebar and ask again." },
+      { text: "That company is in Mark Ridgeon. Switch to it in the sidebar and ask again." },
     ]);
-    const events: AssistantEvent[] = [];
-    try {
-      await sendMessage(eclipse, { message: "Rename Acme Consulting", model: "claude-sonnet-5-5", reasoning: "medium", webSearch: false }, (event) => events.push(event), {
-        deadline: Date.now() + 120_000,
-        fetchImpl: fake.fetchImpl,
-      });
-    } finally {
-      delete process.env.LLM_API_KEY;
-    }
-    assert.ok(!events.some((event) => event.type === "actions"));
-    assert.equal(fake.requests.length, 2);
-    const system = messageText(fake.requests[0].messages[0].content);
-    assert.match(system, /The user is working in Eclipse\. They are also in Mark Ridgeon\./);
-    const searchTool = fake.requests[0].tools.find((tool) => tool.function.name === "search_records");
-    assert.ok(searchTool?.function.parameters.properties?.workspace);
-    const result = fake.requests[1].messages.find((message) => message.role === "tool" && message.tool_call_id === "call_cross");
-    assert.match(messageText(result?.content), /That company is in Mark Ridgeon/);
+    assert.equal(turn.waiting, null);
+    assert.match(turn.work.job.request.system, /The user is working in Eclipse\. They are also in Mark Ridgeon\./);
+    const searchTool = turn.work.job.request.tools.find((tool) => tool.name === "search_records");
+    assert.ok((searchTool?.parameters as { properties?: Record<string, unknown> }).properties?.workspace);
+    assert.match(turn.results.call_cross.content, /That company is in Mark Ridgeon/);
+    assert.ok(!(await getConversation(eclipse, turn.conversationId)).messages.some((message) => message.actions.length > 0));
     assert.equal((await getCompany(ridgeon, consulting)).name, "Acme Consulting");
   });
 

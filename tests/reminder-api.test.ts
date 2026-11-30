@@ -6,7 +6,7 @@ import { POST as restComplete } from "@/app/api/v1/reminders/[id]/complete/route
 import { POST as restReopen } from "@/app/api/v1/reminders/[id]/reopen/route";
 import { DELETE as restDelete, GET as restGet, PATCH as restPatch } from "@/app/api/v1/reminders/[id]/route";
 import { GET as restList, POST as restCreate } from "@/app/api/v1/reminders/route";
-import { describeAction, isWriteCall, recordNames, runTool, TOOL_DOMAINS, toolDomain } from "@/lib/assistant/tools";
+import { describeAction, findTool, isWriteCall, recordNames, runTool, TOOL_DOMAINS } from "@/lib/assistant/tools";
 import { systemPrompt } from "@/lib/assistant/prompt";
 import { createPersonalToken } from "@/lib/auth/personal";
 import { PEOPLE_ONLY, type Reminder } from "@/lib/crm/reminders";
@@ -256,7 +256,7 @@ describe("reminders over REST, MCP and the assistant", () => {
   describe("assistant", () => {
     it("keeps reminders in their own area, reads without a card and writes through one", async () => {
       assert.deepEqual(TOOL_DOMAINS.reminders.tools, ["reminders"]);
-      assert.equal(toolDomain("create_reminder"), "reminders");
+      assert.equal(findTool("create_reminder")?.name, "reminders");
       assert.equal(isWriteCall("reminders", { action: "list" }), false);
       assert.equal(isWriteCall("list_reminders", {}), false);
       for (const action of ["create", "update", "complete", "reopen", "delete"]) assert.equal(isWriteCall("reminders", { action }), true, action);
