@@ -799,7 +799,7 @@ Set `LLM_API_KEY` to turn it on. Without it, every request returns "The assistan
 
 ### Files in the chat
 
-Attach files to a message with the paperclip next to Web, or drop them on the assistant: up to 10 a message and 25 MB in total. They upload straight to private storage and show as chips you can remove before sending, then stay on the message in the chat. The assistant can read PDF, Word, PowerPoint, Excel, text, CSV and HTML files, add a file to Knowledge for a company or Eclipse when you approve it, and attach it to an email it sends or drafts. It can't see images yet, and says so. Files are private to you until you add one to Knowledge. They're kept as long as the chat, deleted with it, and files you attach but never send are removed after a day.
+Attach files to a message with the paperclip next to Web, or drop them on the assistant: up to 10 a message and 25 MB in total. They upload straight to private storage and show as chips you can remove before sending, then stay on the message in the chat. The assistant can read PDF, Word, PowerPoint, Excel, text, CSV and HTML files, add a file to Knowledge for a company or Eclipse when you approve it, and attach it to an email it sends or drafts. On your Claude account (Orbit Agent) the assistant sees images you attach; other models can't see images yet, and say so. Files are private to you until you add one to Knowledge. They're kept as long as the chat, deleted with it, and files you attach but never send are removed after a day.
 
 ### About you
 

@@ -9,7 +9,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   return withApi(async () => {
     const { id } = await context.params;
     const auth = await requireCompanionJob(request, id);
-    const body = await readObject(request, 200_000);
+    const body = await readObject(request, 4_000_000);
     const result = await runCompanionTool(auth, id, {
       id: typeof body.id === "string" ? body.id : "",
       name: typeof body.name === "string" ? body.name : "",

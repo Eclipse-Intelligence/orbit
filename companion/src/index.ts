@@ -1,21 +1,22 @@
-import { createSdkMcpServer, getSessionInfo, query, tool } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
 import type { AccountInfo, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
 import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { ApiError, createApi, type Api } from "./api";
-import { CLAUDE_DIR, chatFolder, clearConfig, loadConfig, prepareChats, prepareClaude, saveConfig } from "./config";
+import { CLAUDE_DIR, chatFolder, clearConfig, loadConfig, prepareChats, prepareClaude, saveConfig, sessionFileExists } from "./config";
 import { installLaunchAgent, LOG_FILE, uninstallLaunchAgent } from "./launch";
 import type { CompanionJob } from "./protocol";
 import { AGENT_VERSION } from "./release";
-import { STRIPPED_ENV, cleanEnv, runSession, type Sdk } from "./turn";
+import { STRIPPED_ENV, cleanEnv, retrying, runSession, type Sdk } from "./turn";
 
 const VERSION = AGENT_VERSION;
 const DRAFT_EVERY_MS = 500;
 const DEFAULT_URL = "https://orbit.geteclipse.co";
 const ACCOUNT_TIMEOUT_MS = 45_000;
 const HEARTBEAT_MS = 15_000;
-const sdk: Sdk = { query, createSdkMcpServer, tool, getSessionInfo };
+const sdk: Sdk = { query, createSdkMcpServer, tool };
+const RETRY_MS = 2_000;
 
 type Args = { pair?: string; url?: string; name?: string; logout: boolean; help: boolean; version: boolean; install: boolean; uninstall: boolean; login: boolean };
 
@@ -177,6 +178,8 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     const ending = await runSession(job, {
       sdk,
       folder,
+      sessionExists: (sessionId) => sessionFileExists(CLAUDE_DIR, sessionId),
+      onRejected: (what) => log(`  ${what}`),
       env: process.env,
       signal: cancel.signal,
       fatal: isCancelled,
@@ -204,7 +207,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
       },
     });
     if (cancel.signal.aborted) throw new ApiError("That question was cancelled in Orbit.", 409);
-    await api.complete(job.id, ending);
+    await retrying(() => api.complete(job.id, ending), { signal: cancel.signal, fatal: isCancelled, retryMs: RETRY_MS });
     log(`Done in ${Math.round((Date.now() - started) / 1000)}s.`);
   } catch (error) {
     if (stopping) return;

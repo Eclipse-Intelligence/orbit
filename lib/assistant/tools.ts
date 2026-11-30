@@ -226,6 +226,9 @@ export type Names = (id: unknown) => string;
 
 type Defer = (work: () => Promise<unknown>) => void;
 
+export const UNSEEN_IMAGE_LINE = "Images can't be seen: the result says so.";
+export const SEEN_IMAGE_LINE = "Images have no text to read: they come with the user's message.";
+
 type ToolContext = { callId?: string; deadline?: number; defer?: Defer; unattended?: boolean; approval?: DocApproval; multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean; fence?: string; loaded?: readonly ToolDomain[]; seesImages?: boolean };
 
 function undoRefusal(reason: string) {
@@ -3799,7 +3802,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "read_chat_file",
     label: "Reading an attached file",
     description:
-      "Read the text of a file the user attached in this chat, by its chat file id, 100,000 characters at a time. Works for PDF, Word, PowerPoint, Excel, text, CSV and HTML files. Start at offset 0 and pass nextOffset to keep reading. To read, review or check a whole file, keep going until nextOffset is null before answering. Images have no text to read: the result says what to do.",
+      `Read the text of a file the user attached in this chat, by its chat file id, 100,000 characters at a time. Works for PDF, Word, PowerPoint, Excel, text, CSV and HTML files. Start at offset 0 and pass nextOffset to keep reading. To read, review or check a whole file, keep going until nextOffset is null before answering. ${UNSEEN_IMAGE_LINE}`,
     parameters: {
       type: "object",
       properties: {

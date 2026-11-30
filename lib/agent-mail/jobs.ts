@@ -24,8 +24,9 @@ import { MachineMailError, downloadAttachment, replyToMessage, retryableStatus }
 import { ATTACHMENT_MAX_BYTES, storageConfigured } from "@/lib/storage";
 import { appTimeZone } from "@/lib/time";
 
-export const EMAIL_ROUNDS_MAX = 8;
-export const THREAD_ROUNDS_MAX = 24;
+import { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX } from "@/lib/agent-mail/limits";
+
+export { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX };
 export const REPLY_ATTEMPTS = 3;
 export const OFFLINE_NOTICE = "Got it. Orbit Agent isn't running on your Mac, so I'll start as soon as it is.";
 export const CONFIRM_PROMPT = "Reply yes to go ahead, or tell me what to change.";
@@ -606,7 +607,9 @@ export async function advanceAgentMail(actor: UserActor, mailId: string, options
       job = await latestJob(actor, row.id);
       if (job && (job.status === "queued" || job.status === "running")) {
         const waiting = job.status === "running" ? await cardWaiting(actor, job) : null;
-        if (waiting) await finishWithReply(actor, row, mailbox, job.conversation_id, options, { pending: waiting, note: null });
+        if (!waiting) return;
+        const note = row.rounds >= EMAIL_ROUNDS_MAX ? ROUNDS_NOTE : (await threadRounds(actor, row)) >= THREAD_ROUNDS_MAX ? THREAD_ROUNDS_NOTE : null;
+        await finishWithReply(actor, row, mailbox, job.conversation_id, options, { pending: waiting, note });
         return;
       }
     }

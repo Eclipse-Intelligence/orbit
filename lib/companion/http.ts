@@ -37,7 +37,14 @@ export async function readObject(request: Request, maxBytes: number) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new CrmError("invalid_input", "Request body must be a JSON object.", 400);
   }
-  return body as Record<string, unknown>;
+  return withoutNulls(body) as Record<string, unknown>;
+}
+
+export function withoutNulls(value: unknown): unknown {
+  if (typeof value === "string") return value.includes("\u0000") ? value.replaceAll("\u0000", "") : value;
+  if (Array.isArray(value)) return value.map(withoutNulls);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) => [withoutNulls(key) as string, withoutNulls(entry)]));
+  return value;
 }
 
 export const NO_STORE = { "cache-control": "no-store" };

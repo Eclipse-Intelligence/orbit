@@ -1,6 +1,7 @@
 import {
   DECLINED,
   EXPIRED,
+  MAX_POSTS,
   type CompanionDecision,
   type CompanionImage,
   type CompanionInput,
@@ -15,6 +16,7 @@ import { agentToolLabel, agentToolLines } from "@/lib/assistant/agent-labels";
 import {
   BRIEF_PREFACE,
   MESSAGE_COLUMNS,
+  STUCK_RESULT,
   actionCard,
   anchorOf,
   moveWaiting,
@@ -31,7 +33,8 @@ import type { ToolCall } from "@/lib/assistant/gateway";
 import { approvalNote, turnContext } from "@/lib/assistant/prompt";
 import { ACTION_ALTERNATIVES, findTool, isWriteCall, resolveToolCall, runTool, toolJson, toolLabel } from "@/lib/assistant/tools";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
-import { addEvents, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
+import { ORBIT_NOTICE_MODEL, addEvents, companionJob as jobOf, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
+import { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX } from "@/lib/agent-mail/limits";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { buildPrompt, type TranscriptMessage } from "@/lib/companion/transcript";
 import { withActor } from "@/lib/crm/context";
@@ -50,6 +53,8 @@ export type AgentQuestion = { question: string; header: string; multiSelect: boo
 export type AgentCard = {
   jobId: string;
   kind: AgentCardKind;
+  call?: { name: string; arguments: string };
+  input?: Record<string, unknown>;
   granted?: GrantedPermission[];
   questions?: AgentQuestion[];
   plan?: string;
@@ -62,9 +67,12 @@ export type AgentAnswer = { approve: boolean; always?: boolean; answers?: Record
 
 export const EMAIL_QUESTION = "The user is answering by email, where they can't pick options. Put the question in your reply instead.";
 export const CARD_GONE = "That card has expired. Ask again.";
+export const CANT_RUN = "This change can't run because Orbit didn't keep what it would do. Ask again.";
+export const REUSED_ID = "This tool use id was already used in an earlier turn, so nothing ran. Call the tool again.";
 
 const ORBIT_PREFIX = "mcp__orbit__";
-const CONTENT_MAX = 4_000_000;
+export const CONTENT_MAX = 4_000_000;
+const MARKER_ROOM = 200;
 const WAIT_POLL_MS = 1_000;
 const IMAGE_LINK_SECONDS = 3_600;
 const COMMAND = /^\/[A-Za-z][\w:-]*(?:\s[\s\S]*)?$/;
@@ -80,12 +88,27 @@ function args(raw: string) {
   }
 }
 
-function clamp(text: string) {
-  return text.length > CONTENT_MAX ? text.slice(0, CONTENT_MAX) : text;
+export function cutMarker(cut: number) {
+  return `\n[Cut ${cut.toLocaleString("en-GB")} characters from Orbit's copy. Claude received all of it.]`;
+}
+
+export function kept(text: string, total = text.length) {
+  if (total <= CONTENT_MAX) return text;
+  const room = CONTENT_MAX - MARKER_ROOM;
+  return `${text.slice(0, room)}${cutMarker(total - room)}`;
+}
+
+function piece(current: number, content: string, total: number) {
+  if (total <= CONTENT_MAX) return content;
+  const room = CONTENT_MAX - MARKER_ROOM;
+  if (current >= room) return "";
+  const take = room - current;
+  return content.length >= take ? `${content.slice(0, take)}${cutMarker(total - room)}` : content;
 }
 
 export function stepLabel(name: string, input: Record<string, unknown>) {
-  return findTool(name) ? toolLabel(name) : agentToolLabel(name, input);
+  const label = toolLabel(name);
+  return findTool(name) || label !== name ? label : agentToolLabel(name, input);
 }
 
 function agentUserContent(row: MessageRow) {
@@ -144,10 +167,6 @@ async function contextFor(db: Db, conversationId: string, anchor: MessageRow, co
   return rendered;
 }
 
-function composed(id: string, text: string, images: CompanionImage[]): CompanionMessage {
-  return { id, text, images, command: false };
-}
-
 export async function buildAgentInput(
   db: Db,
   conversationId: string,
@@ -161,7 +180,7 @@ export async function buildAgentInput(
   const command = !context.email && isCommand(last) && last.steering !== "folded" ? last : null;
   const body = command ? rows.slice(0, -1) : rows;
   const messages: CompanionMessage[] = [];
-  if (body.length > 0) {
+  if (body.some((row) => row.role === "user")) {
     const anchor = anchorOf(body);
     const trailing = body.findLastIndex((row) => row.role !== "user") + 1;
     const latest = body.slice(trailing);
@@ -178,9 +197,9 @@ export async function buildAgentInput(
       const preface = earlier.some((row) => row.model === BRIEF_MESSAGE_MODEL) ? `${BRIEF_PREFACE}\n\n` : "";
       text = `${preface}${buildPrompt(converted)}`;
     }
-    messages.push(composed(body.at(-1)!.id, text, await imagesOf(body.filter((row) => row.role === "user"), fetchImpl)));
+    messages.push({ id: body.at(-1)!.id, text, images: await imagesOf(body.filter((row) => row.role === "user"), fetchImpl), composed: context.email || earlier.length > 0 });
   }
-  if (command) messages.push({ id: command.id, text: command.content.trim(), images: [], command: true });
+  if (command) messages.push({ id: command.id, text: command.content.trim(), images: [], composed: false });
   return messages;
 }
 
@@ -198,12 +217,13 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
       await db.query("update crm.assistant_conversations set agent_session_id = null, agent_watermark = 0, agent_notes = null where id = $1", [conversation.id]);
     }
     const watermark = sessionFound ? Number(state.rows[0]?.agent_watermark ?? 0) : 0;
-    const found = await db.query<MessageRow & { seq: string }>(
-      `select ${MESSAGE_COLUMNS}, seq::text as seq from crm.assistant_messages
+    const found = await db.query<MessageRow & { position: string }>(
+      `select ${MESSAGE_COLUMNS}, seq::text as position from crm.assistant_messages
        where conversation_id = $1 and seq > $2 and steering is distinct from 'waiting' order by seq`,
       [conversation.id, watermark],
     );
-    const rows = found.rows;
+    const all = found.rows;
+    const rows = all.filter((row) => row.model !== ORBIT_NOTICE_MODEL);
     const messages = await buildAgentInput(
       db,
       conversation.id,
@@ -212,7 +232,7 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
       sessionFound ? (state.rows[0]?.agent_notes ?? null) : null,
       fetchImpl,
     );
-    const through = rows.length > 0 ? Number(rows.at(-1)!.seq) : watermark;
+    const through = all.length > 0 ? Number(all.at(-1)!.position) : watermark;
     return { messages, through, fresh: !sessionFound };
   });
 }
@@ -232,18 +252,20 @@ async function raiseWatermark(db: Db, conversationId: string, seq: string | numb
 
 async function applyPost(db: Db, actor: UserActor, jobId: string, conversationId: string, post: CompanionPost, events: ToolEvent[]) {
   if (post.kind === "session") {
-    await db.query("update crm.assistant_conversations set agent_session_id = $2, agent_watermark = greatest(agent_watermark, $3::bigint) where id = $1", [
-      conversationId,
-      post.sessionId,
-      String(post.through),
-    ]);
+    await db.query(
+      `update crm.assistant_conversations
+       set agent_notes = case when agent_session_id is distinct from $2 then null else agent_notes end,
+         agent_session_id = $2, agent_watermark = greatest(agent_watermark, $3::bigint)
+       where id = $1`,
+      [conversationId, post.sessionId, String(post.through)],
+    );
     return;
   }
   if (post.kind === "steered") {
     const moved = await moveWaiting(db, conversationId, "folded", [post.id]);
     if (moved.length === 0) return;
-    const seq = await db.query<{ seq: string }>("select seq::text from crm.assistant_messages where id = $1", [post.id]);
-    if (seq.rows[0]) await raiseWatermark(db, conversationId, seq.rows[0].seq);
+    const folded = await db.query<{ position: string }>("select seq::text as position from crm.assistant_messages where id = $1", [post.id]);
+    if (folded.rows[0]) await raiseWatermark(db, conversationId, folded.rows[0].position);
     return;
   }
   if (post.kind === "step") {
@@ -254,15 +276,15 @@ async function applyPost(db: Db, actor: UserActor, jobId: string, conversationId
       key,
     ]);
     const known = new Set((before.rows[0]?.tool_calls ?? []).map((call) => call.id));
-    const saved = await db.query<{ seq: string }>(
+    const saved = await db.query<{ position: string }>(
       `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, tool_calls, agent_key, companion_job_id)
        select c.id, c.workspace_id, $2, 'assistant', $3, $4::jsonb, $5, $6 from crm.assistant_conversations c where c.id = $1
        on conflict (conversation_id, agent_key) where agent_key is not null
        do update set content = excluded.content, tool_calls = excluded.tool_calls
-       returning seq::text`,
-      [conversationId, actor.userId, clamp(withoutMarkers(post.text)), calls.length > 0 ? JSON.stringify(calls) : null, key, jobId],
+       returning seq::text as position`,
+      [conversationId, actor.userId, kept(withoutMarkers(post.text)), calls.length > 0 ? JSON.stringify(calls) : null, key, jobId],
     );
-    if (saved.rows[0]) await raiseWatermark(db, conversationId, saved.rows[0].seq);
+    if (saved.rows[0]) await raiseWatermark(db, conversationId, saved.rows[0].position);
     for (const call of calls) {
       if (known.has(call.id)) continue;
       events.push({ type: "tool", id: call.id, name: call.function.name, label: stepLabel(call.function.name, args(call.function.arguments)), status: "running" });
@@ -272,21 +294,22 @@ async function applyPost(db: Db, actor: UserActor, jobId: string, conversationId
   const key = `result:${post.key}`;
   const name = post.name.startsWith(ORBIT_PREFIX) ? post.name.slice(ORBIT_PREFIX.length) : post.name;
   if (post.part === 0) {
-    const saved = await db.query<{ seq: string }>(
+    const saved = await db.query<{ position: string }>(
       `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, tool_call_id, tool_name, agent_key, companion_job_id)
        select c.id, c.workspace_id, $2, 'tool', $3, $4, $5, $6, $7 from crm.assistant_conversations c where c.id = $1
        on conflict (conversation_id, agent_key) where agent_key is not null
        do update set content = excluded.content
-       returning seq::text`,
-      [conversationId, actor.userId, clamp(post.content), post.key, name, key, jobId],
+       returning seq::text as position`,
+      [conversationId, actor.userId, piece(0, post.content, post.length), post.key, name, key, jobId],
     );
-    if (saved.rows[0]) await raiseWatermark(db, conversationId, saved.rows[0].seq);
+    if (saved.rows[0]) await raiseWatermark(db, conversationId, saved.rows[0].position);
   } else {
-    await db.query(
-      `update crm.assistant_messages set content = left(content || $3, ${CONTENT_MAX})
-       where conversation_id = $1 and agent_key = $2`,
-      [conversationId, key, post.content],
-    );
+    const current = await db.query<{ length: number }>("select char_length(content) as length from crm.assistant_messages where conversation_id = $1 and agent_key = $2", [
+      conversationId,
+      key,
+    ]);
+    const added = piece(current.rows[0]?.length ?? 0, post.content, post.length);
+    if (added) await db.query("update crm.assistant_messages set content = content || $3 where conversation_id = $1 and agent_key = $2", [conversationId, key, added]);
   }
   if (post.part === post.parts - 1) events.push({ type: "tool", id: post.key, name, label: stepLabel(name, {}), status: "done" });
 }
@@ -319,7 +342,7 @@ function record(value: unknown) {
 
 export function readCompanionPosts(body: Record<string, unknown>): CompanionPost[] {
   const list = Array.isArray(body.posts) ? body.posts : [];
-  return list.slice(0, 500).flatMap((raw): CompanionPost[] => {
+  return list.slice(0, MAX_POSTS).flatMap((raw): CompanionPost[] => {
     const post = record(raw);
     const seq = typeof post.seq === "number" && Number.isInteger(post.seq) && post.seq > 0 ? post.seq : null;
     if (seq === null) return [];
@@ -337,7 +360,9 @@ export function readCompanionPosts(body: Record<string, unknown>): CompanionPost
     if (post.kind === "result" && typeof post.key === "string" && post.key) {
       const parts = typeof post.parts === "number" && Number.isInteger(post.parts) && post.parts > 0 ? post.parts : 1;
       const part = typeof post.part === "number" && Number.isInteger(post.part) && post.part >= 0 && post.part < parts ? post.part : 0;
-      return [{ seq, kind: "result", key: post.key.slice(0, 200), name: text(post.name, 200), content: text(post.content, CONTENT_MAX), isError: post.isError === true, part, parts }];
+      const content = text(post.content, CONTENT_MAX);
+      const length = typeof post.length === "number" && Number.isInteger(post.length) && post.length >= content.length ? post.length : content.length;
+      return [{ seq, kind: "result", key: post.key.slice(0, 200), name: text(post.name, 200), content, isError: post.isError === true, part, parts, length }];
     }
     return [];
   });
@@ -353,7 +378,9 @@ export function cleanGranted(value: unknown): GrantedPermission[] {
   return (Array.isArray(value) ? value : []).slice(0, 20).flatMap((raw): GrantedPermission[] => {
     const entry = record(raw);
     if (entry.type === "addRules" && entry.behavior === "allow") {
-      const rules = (Array.isArray(entry.rules) ? entry.rules : []).map(cleanRule).filter((rule): rule is PermissionRule => rule !== null);
+      const rules = (Array.isArray(entry.rules) ? entry.rules : [])
+        .map(cleanRule)
+        .filter((rule): rule is PermissionRule => rule !== null && !rule.toolName.startsWith(ORBIT_PREFIX));
       return rules.length > 0 ? [{ type: "addRules", rules, behavior: "allow" }] : [];
     }
     if (entry.type === "addDirectories") {
@@ -378,7 +405,7 @@ export function readCompanionPermission(body: Record<string, unknown>): Companio
     decisionReason: optional(body.decisionReason),
     blockedPath: optional(body.blockedPath),
     granted: cleanGranted(body.granted),
-    orbit: body.orbit === true,
+    orbit: body.toolName.startsWith(ORBIT_PREFIX),
     subagent: body.subagent === true,
   };
 }
@@ -444,7 +471,7 @@ async function storeResult(db: Db, actor: UserActor, conversationId: string, job
     `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, tool_call_id, tool_name, agent_key, companion_job_id)
      select c.id, c.workspace_id, $2, 'tool', $3, $4, $5, $6, $7 from crm.assistant_conversations c where c.id = $1
      on conflict (conversation_id, agent_key) where agent_key is not null do update set content = excluded.content`,
-    [conversationId, actor.userId, clamp(content), toolUseId, name, `result:${toolUseId}`, jobId],
+    [conversationId, actor.userId, kept(content), toolUseId, name, `result:${toolUseId}`, jobId],
   );
 }
 
@@ -468,10 +495,7 @@ async function ownedDocs(db: Db, actor: UserActor, ids: string[]) {
   return new Set(result.rows.map((row) => row.id));
 }
 
-async function runOrbitWrite(
-  actor: UserActor,
-  input: { conversationId: string; jobId: string; call: ToolCall; card: AssistantAction; variant?: "send"; source?: "email"; unattended?: boolean; fence: string },
-) {
+async function runOrbitWrite(actor: UserActor, input: { call: ToolCall; card: AssistantAction; variant?: "send"; source?: "email"; unattended?: boolean; fence: string }) {
   const { call, card } = input;
   const alternative = input.variant ? ACTION_ALTERNATIVES[card.name] : undefined;
   const chosen = alternative && alternative.key === input.variant ? alternative : undefined;
@@ -504,22 +528,34 @@ async function conversationRows(actor: UserActor, conversationId: string) {
   return withActor(actor, async (db) => (await db.query<MessageRow>(`select ${MESSAGE_COLUMNS} from crm.assistant_messages where conversation_id = $1 order by seq`, [conversationId])).rows);
 }
 
+async function existingCard(actor: UserActor, conversationId: string, toolUseId: string) {
+  return withActor(actor, async (db) => {
+    const found = await db.query<{ actions: AssistantAction[] | null }>(
+      "select actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1",
+      [conversationId, JSON.stringify([{ id: toolUseId }])],
+    );
+    return (found.rows[0]?.actions ?? []).find((action) => action.id === toolUseId) ?? null;
+  });
+}
+
+function settled(card: AssistantAction): CompanionDecision | null {
+  if (card.status === "expired") return { behavior: "deny", message: EXPIRED };
+  if (card.status === "pending" || card.status === "running") return null;
+  return card.agent?.decision ?? { behavior: "deny", message: card.result || STUCK_RESULT };
+}
+
 export async function requestCompanionPermission(auth: AuthenticatedCompanion, jobId: string, permission: CompanionPermission): Promise<{ decision: CompanionDecision | null }> {
   const job = await runningJob(auth, jobId);
   const actor = auth.actor;
   const conversationId = job.conversation_id;
   const email = Boolean(job.agent_mail_id);
-  const existing = await withActor(actor, async (db) => {
-    const found = await db.query<{ actions: AssistantAction[] | null }>(
-      "select actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1",
-      [conversationId, JSON.stringify([{ id: permission.toolUseId }])],
-    );
-    return (found.rows[0]?.actions ?? []).find((action) => action.id === permission.toolUseId) ?? null;
-  });
-  if (existing?.agent) return { decision: existing.status === "expired" ? { behavior: "deny", message: EXPIRED } : (existing.agent.decision ?? null) };
+  const existing = await existingCard(actor, conversationId, permission.toolUseId);
+  if (existing) {
+    if (existing.agent?.jobId !== jobId) return { decision: { behavior: "deny", message: REUSED_ID } };
+    return { decision: settled(existing) };
+  }
 
-  const orbitName = permission.orbit && permission.toolName.startsWith(ORBIT_PREFIX) ? permission.toolName.slice(ORBIT_PREFIX.length) : null;
-  if (orbitName !== null) return orbitPermission(auth, jobId, job, permission, orbitName);
+  if (permission.toolName.startsWith(ORBIT_PREFIX)) return orbitPermission(auth, jobId, job, permission, permission.toolName.slice(ORBIT_PREFIX.length));
 
   if (permission.toolName === "AskUserQuestion" && email) return { decision: { behavior: "deny", message: EMAIL_QUESTION } };
   const kind: AgentCardKind = permission.toolName === "AskUserQuestion" ? "question" : permission.toolName === "ExitPlanMode" ? "plan" : "tool";
@@ -539,6 +575,7 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
     agent: {
       jobId,
       kind,
+      input: permission.input,
       ...(kind === "tool" && permission.granted.length > 0 ? { granted: permission.granted } : {}),
       ...(questions ? { questions } : {}),
       ...(plan !== undefined ? { plan } : {}),
@@ -550,6 +587,23 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
   });
   if (email) emailContinuesLater(actor, jobId);
   return { decision: null };
+}
+
+async function takeEmailRound(db: Db, mailId: string) {
+  const found = await db.query<{ rounds: number; mailbox_id: string; thread_id: string | null; user_id: string; thread_rounds: number }>(
+    `select m.rounds, m.mailbox_id, m.thread_id, m.user_id, coalesce(t.rounds, 0) as thread_rounds
+     from crm.agent_mail_messages m
+     left join crm.agent_mail_threads t on t.mailbox_id = m.mailbox_id and t.thread_id = m.thread_id and t.user_id = m.user_id
+     where m.id = $1 for update of m`,
+    [mailId],
+  );
+  const mail = found.rows[0];
+  if (!mail || mail.rounds >= EMAIL_ROUNDS_MAX || mail.thread_rounds >= THREAD_ROUNDS_MAX) return false;
+  await db.query("update crm.agent_mail_messages set rounds = rounds + 1 where id = $1", [mailId]);
+  if (mail.thread_id) {
+    await db.query("update crm.agent_mail_threads set rounds = rounds + 1 where mailbox_id = $1 and thread_id = $2 and user_id = $3", [mail.mailbox_id, mail.thread_id, mail.user_id]);
+  }
+  return true;
 }
 
 async function orbitPermission(
@@ -570,9 +624,10 @@ async function orbitPermission(
   const rows = await conversationRows(actor, conversationId);
   const card = await actionCard(actor, call, rows);
   const fence = turnFence(rows, conversationId);
+  const agent: AgentCard = { jobId, kind: "orbit", call: { name, arguments: call.function.arguments } };
   const unattended = await editsWithoutApproval(actor, name, permission.input).catch(() => false);
   const resolved = resolveToolCall(name, permission.input);
-  const automatic =
+  const allowed =
     !unattended &&
     job.agent_mail_id !== null &&
     resolved !== null &&
@@ -583,14 +638,15 @@ async function orbitPermission(
         ownedDocs: await ownedDocs(db, actor, docIdsIn([{ name: resolved.name, args: resolved.args }])),
       }),
     ));
+  const automatic = allowed && (await withActor(actor, (db) => takeEmailRound(db, job.agent_mail_id!)));
   if (unattended || automatic) {
-    const running: AssistantAction = { ...card, status: "running", startedAt: new Date().toISOString(), ...(unattended ? { unattended: true } : {}), agent: { jobId, kind: "orbit" } };
+    const running: AssistantAction = { ...card, status: "running", startedAt: new Date().toISOString(), ...(unattended ? { unattended: true } : {}), agent };
     const rowId = await withActor(actor, async (db) => {
       const row = await cardRow(db, actor, conversationId, jobId, call.id);
       await saveCard(db, row.id, jobId, running);
       return row.id;
     });
-    const outcome = await runOrbitWrite(actor, { conversationId, jobId, call, card: running, source: automatic ? "email" : undefined, unattended, fence });
+    const outcome = await runOrbitWrite(actor, { call, card: running, source: automatic ? "email" : undefined, unattended, fence });
     const decision: CompanionDecision = { behavior: "allow" };
     await withActor(actor, async (db) => {
       await storeResult(db, actor, conversationId, jobId, call.id, name, outcome.content);
@@ -600,7 +656,7 @@ async function orbitPermission(
   }
   await withActor(actor, async (db) => {
     const row = await cardRow(db, actor, conversationId, jobId, call.id);
-    await saveCard(db, row.id, jobId, { ...card, status: "pending", agent: { jobId, kind: "orbit" } });
+    await saveCard(db, row.id, jobId, { ...card, status: "pending", agent });
   });
   if (job.agent_mail_id) emailContinuesLater(actor, jobId);
   return { decision: null };
@@ -609,7 +665,7 @@ async function orbitPermission(
 export async function waitCompanionPermission(auth: AuthenticatedCompanion, jobId: string, toolUseId: string, waitMs: number): Promise<{ decision: CompanionDecision | null }> {
   const until = Date.now() + waitMs;
   for (;;) {
-    const job = await runningJob(auth, jobId);
+    const job = await jobOf(auth, jobId);
     const decision = await withActor(auth.actor, async (db) => {
       const found = await db.query<{ id: string; actions: AssistantAction[] }>(
         "select id, actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1 for update",
@@ -618,25 +674,36 @@ export async function waitCompanionPermission(auth: AuthenticatedCompanion, jobI
       const row = found.rows[0];
       const card = row?.actions.find((action) => action.id === toolUseId);
       if (!row || !card?.agent || card.agent.jobId !== jobId) throw new CrmError("not_found", "That card isn't in this chat.", 404);
-      if (card.status === "expired") return { behavior: "deny", message: EXPIRED } satisfies CompanionDecision;
-      if (card.status === "pending" || card.status === "running" || !card.agent.decision) return null;
-      if (!card.agent.delivered) await patchCard(db, row.id, toolUseId, { agent: { delivered: true } });
-      return card.agent.decision;
+      const answer = settled(card);
+      if (!answer) {
+        if (job.status !== "running" || job.finished) throw new CrmError("conflict", "That request was cancelled.", 409);
+        return null;
+      }
+      if (!card.agent.delivered) {
+        await patchCard(db, row.id, toolUseId, { agent: { delivered: true } });
+        await db.query("update crm.ai_companion_jobs set updated_at = now() where id = $1 and status = 'running'", [jobId]);
+      }
+      return answer;
     });
     if (decision || Date.now() + WAIT_POLL_MS > until) return { decision };
     await sleep(WAIT_POLL_MS);
   }
 }
 
+type Claimed =
+  | { state: "expired" }
+  | { state: "run"; rowId: string; card: AssistantAction; call: ToolCall; actions: AssistantAction[] }
+  | { state: "settled"; actions: AssistantAction[] };
+
 export async function answerAgentCard(
   actor: UserActor,
   input: { conversationId: string; id: string } & AgentAnswer,
   options: { source?: "email"; agentMailId?: string | null } = {},
 ) {
-  const claimed = await withActor(actor, async (db) => {
+  const claimed = await withActor(actor, async (db): Promise<Claimed> => {
     await readConversation(db, actor, input.conversationId);
-    const found = await db.query<{ id: string; actions: AssistantAction[]; tool_calls: ToolCall[] | null }>(
-      "select id, actions, tool_calls from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1 for update",
+    const found = await db.query<{ id: string; actions: AssistantAction[] }>(
+      "select id, actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1 for update",
       [input.conversationId, JSON.stringify([{ id: input.id }])],
     );
     const row = found.rows[0];
@@ -644,60 +711,59 @@ export async function answerAgentCard(
     if (!row || !card?.agent) throw new CrmError("not_found", "That card is no longer available.", 404);
     if (card.status === "expired") throw new CrmError("conflict", CARD_GONE, 409);
     if (card.status !== "pending") throw new CrmError("conflict", "That card has already been answered.", 409);
-    const job = await db.query<{ status: string; finished: boolean }>("select status, finished_at is not null as finished from crm.ai_companion_jobs where id = $1", [card.agent.jobId]);
+    const agent = card.agent;
+    const job = await db.query<{ status: string; finished: boolean }>("select status, finished_at is not null as finished from crm.ai_companion_jobs where id = $1", [agent.jobId]);
     if (!job.rows[0] || job.rows[0].status !== "running" || job.rows[0].finished) {
       await patchCard(db, row.id, input.id, { status: "expired", result: EXPIRED });
-      return { expired: true as const };
+      return { state: "expired" };
     }
-    if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [card.agent.jobId, options.agentMailId]);
-    const runs = input.approve && card.agent.kind === "orbit";
-    if (runs) await patchCard(db, row.id, input.id, { status: "running", startedAt: new Date().toISOString() });
-    return { expired: false as const, row, card, runs };
-  });
-  if (claimed.expired) throw new CrmError("conflict", CARD_GONE, 409);
-  const { row, card, runs } = claimed;
-  const agent = card.agent!;
-  if (runs) {
-    const call = (row.tool_calls ?? []).find((entry) => entry.id === card.id) ?? { id: card.id, type: "function" as const, function: { name: card.name, arguments: "{}" } };
-    const rows = await conversationRows(actor, input.conversationId);
-    const outcome = await runOrbitWrite(actor, {
-      conversationId: input.conversationId,
-      jobId: agent.jobId,
-      call,
-      card,
-      variant: input.variant,
-      source: options.source,
-      fence: turnFence(rows.slice(0, rows.findIndex((entry) => entry.id === row.id) + 1), input.conversationId),
-    });
-    return withActor(actor, async (db) => {
-      await storeResult(db, actor, input.conversationId, agent.jobId, card.id, call.function.name, outcome.content);
-      return patchCard(db, row.id, card.id, { ...outcome.patch, agent: { decision: { behavior: "allow" } } });
-    });
-  }
-  let decision: CompanionDecision;
-  let patch: CardPatch;
-  if (!input.approve) {
-    decision = { behavior: "deny", message: input.message?.trim() || DECLINED };
-    patch = { status: "declined", agent: { decision } };
-  } else if (agent.kind === "question") {
-    const answers = Object.fromEntries(
-      (agent.questions ?? []).map((question) => [question.question, typeof input.answers?.[question.question] === "string" ? input.answers[question.question].slice(0, 4_000) : ""]),
-    );
-    if (Object.values(answers).some((answer) => !answer.trim())) throw new CrmError("invalid_input", "Answer every question first.", 400);
-    const original = (row.tool_calls ?? []).find((entry) => entry.id === card.id);
-    const asked = original ? args(original.function.arguments) : { questions: agent.questions };
-    decision = { behavior: "allow", updatedInput: { ...asked, answers } };
-    patch = { status: "done", agent: { decision, answers } };
-  } else {
-    const granted = input.always && agent.kind === "tool" ? (agent.granted ?? []) : [];
-    decision = granted.length > 0 ? { behavior: "allow", granted } : { behavior: "allow" };
-    patch = { status: "done", startedAt: new Date().toISOString(), agent: { decision } };
-  }
-  return withActor(actor, async (db) => {
+    if (input.approve && agent.kind === "orbit") {
+      if (!agent.call) {
+        const decision: CompanionDecision = { behavior: "deny", message: CANT_RUN };
+        return { state: "settled", actions: await patchCard(db, row.id, input.id, { status: "failed", result: CANT_RUN, agent: { decision } }) };
+      }
+      if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [agent.jobId, options.agentMailId]);
+      const actions = await patchCard(db, row.id, input.id, { status: "running", startedAt: new Date().toISOString() });
+      const call: ToolCall = { id: card.id, type: "function", function: { name: agent.call.name, arguments: agent.call.arguments } };
+      return { state: "run", rowId: row.id, card, call, actions };
+    }
+    let decision: CompanionDecision;
+    let patch: CardPatch;
+    if (!input.approve) {
+      decision = { behavior: "deny", message: input.message?.trim() || DECLINED };
+      patch = { status: "declined", agent: { decision } };
+    } else if (agent.kind === "question") {
+      const answers = Object.fromEntries(
+        (agent.questions ?? []).map((question) => [question.question, typeof input.answers?.[question.question] === "string" ? input.answers[question.question].slice(0, 4_000) : ""]),
+      );
+      if (Object.values(answers).some((answer) => !answer.trim())) throw new CrmError("invalid_input", "Answer every question first.", 400);
+      decision = { behavior: "allow", updatedInput: { ...(agent.input ?? { questions: agent.questions }), answers } };
+      patch = { status: "done", agent: { decision, answers } };
+    } else {
+      const granted = input.always && agent.kind === "tool" ? (agent.granted ?? []) : [];
+      decision = granted.length > 0 ? { behavior: "allow", granted } : { behavior: "allow" };
+      patch = { status: "done", startedAt: new Date().toISOString(), agent: { decision } };
+    }
+    if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [agent.jobId, options.agentMailId]);
     if (decision.behavior === "allow" && decision.granted && decision.granted.length > 0) {
       await db.query("update crm.assistant_conversations set agent_rules = agent_rules || $2::jsonb where id = $1", [input.conversationId, JSON.stringify(decision.granted)]);
     }
-    return patchCard(db, row.id, card.id, patch);
+    return { state: "settled", actions: await patchCard(db, row.id, card.id, patch) };
+  });
+  if (claimed.state === "expired") throw new CrmError("conflict", CARD_GONE, 409);
+  if (claimed.state === "settled") return claimed.actions;
+  const { rowId, card, call } = claimed;
+  const rows = await conversationRows(actor, input.conversationId);
+  const outcome = await runOrbitWrite(actor, {
+    call,
+    card,
+    variant: input.variant,
+    source: options.source,
+    fence: turnFence(rows.slice(0, rows.findIndex((entry) => entry.id === rowId) + 1), input.conversationId),
+  });
+  return withActor(actor, async (db) => {
+    await storeResult(db, actor, input.conversationId, card.agent!.jobId, card.id, call.function.name, outcome.content);
+    return patchCard(db, rowId, card.id, { ...outcome.patch, agent: { decision: { behavior: "allow" } } });
   });
 }
 

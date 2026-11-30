@@ -598,11 +598,12 @@ describe("cut-off replies", () => {
       runSession(
         { id: "job-stop", conversationId: "00000000-0000-4000-8000-000000000003", sessionId: null, request: { model: "claude-sonnet-5-5", effort: "low", webSearch: false, system: "", tools: [], granted: [] } },
         {
-          sdk: { tool: () => ({}), createSdkMcpServer: () => ({}), getSessionInfo: async () => undefined, query: () => (async function* () { yield* messages; })() } as unknown as Sdk,
+          sdk: { tool: () => ({}), createSdkMcpServer: () => ({}), query: () => (async function* () { yield* messages; })() } as unknown as Sdk,
           folder,
+          sessionExists: async () => false,
           env: {},
           api: {
-            open: async () => ({ messages: [{ id: "u", text: "Hi", images: [], command: false }], through: 1, fresh: true }),
+            open: async () => ({ messages: [{ id: "u", text: "Hi", images: [], composed: true }], through: 1, fresh: true }),
             steps: async () => undefined,
             permission: async () => ({ decision: null }),
             wait: async () => ({ decision: null }),

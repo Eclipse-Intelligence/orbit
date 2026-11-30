@@ -31,7 +31,7 @@ export type CompanionJob = { id: string; conversationId: string; sessionId: stri
 
 export type CompanionImage = { fileId: string; name: string; mediaType: string; url: string };
 
-export type CompanionMessage = { id: string; text: string; images: CompanionImage[]; command: boolean };
+export type CompanionMessage = { id: string; text: string; images: CompanionImage[]; composed: boolean };
 
 export type CompanionInput = { messages: CompanionMessage[]; through: number; fresh: boolean };
 
@@ -48,7 +48,7 @@ export type StepCall = { id: string; name: string; input: Record<string, unknown
 export type CompanionPost =
   | { seq: number; kind: "session"; sessionId: string; through: number }
   | { seq: number; kind: "step"; key: string; text: string; calls: StepCall[] }
-  | { seq: number; kind: "result"; key: string; name: string; content: string; isError: boolean; part: number; parts: number }
+  | { seq: number; kind: "result"; key: string; name: string; content: string; isError: boolean; part: number; parts: number; length: number }
   | { seq: number; kind: "steered"; id: string };
 
 export type CompanionPermission = {
@@ -83,3 +83,5 @@ export type PairResponse = { token: string; companionId: string; email: string |
 export const DECLINED = "The user declined this.";
 export const DECLINED_FOR_MESSAGE = "The user declined this and sent a new message instead.";
 export const EXPIRED = "Expired. Ask again.";
+
+export const MAX_POSTS = 500;

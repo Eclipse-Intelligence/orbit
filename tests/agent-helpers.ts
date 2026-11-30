@@ -27,7 +27,7 @@ export async function pairMac(owner: UserActor, name = "Mark's Mac mini") {
   return { token: paired.token, auth: await authenticateCompanion(bearer(paired.token)) };
 }
 
-type NewPost = { kind: "session"; sessionId: string; through: number } | { kind: "step"; key: string; text: string; calls?: StepCall[] } | { kind: "result"; key: string; name: string; content: string; isError?: boolean; part?: number; parts?: number } | { kind: "steered"; id: string };
+type NewPost = { kind: "session"; sessionId: string; through: number } | { kind: "step"; key: string; text: string; calls?: StepCall[] } | { kind: "result"; key: string; name: string; content: string; isError?: boolean; part?: number; parts?: number; length?: number } | { kind: "steered"; id: string };
 
 export function agentJob(auth: AuthenticatedCompanion, job: CompanionJob) {
   let seq = 0;
@@ -41,7 +41,7 @@ export function agentJob(auth: AuthenticatedCompanion, job: CompanionJob) {
         posts.map((post) => {
           seq += 1;
           if (post.kind === "step") return { ...post, calls: post.calls ?? [], seq };
-          if (post.kind === "result") return { ...post, isError: post.isError ?? false, part: post.part ?? 0, parts: post.parts ?? 1, seq };
+          if (post.kind === "result") return { ...post, isError: post.isError ?? false, part: post.part ?? 0, parts: post.parts ?? 1, length: post.length ?? post.content.length, seq };
           return { ...post, seq };
         }) as CompanionPost[],
       ),

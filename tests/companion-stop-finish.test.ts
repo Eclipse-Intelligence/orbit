@@ -145,8 +145,9 @@ describe("Stop and finishing an Orbit Agent job", () => {
       [work.job.id],
     );
     assert.deepEqual(rows.rows.map((row) => row.content), ["First.", "Second.", CUT_OFF_REPLY]);
-    assert.deepEqual(rows.rows.at(-1)!.sources, [{ url: "https://news.test/a", title: "A" }]);
-    assert.equal(rows.rows.at(-1)!.model, "claude-haiku-5-5");
+    assert.deepEqual(rows.rows[1].sources, [{ url: "https://news.test/a", title: "A" }]);
+    assert.equal(rows.rows[1].model, "claude-haiku-5-5");
+    assert.equal(rows.rows[2].model, "orbit-notice");
     assert.equal((await getConversation(owner, id)).working, null);
     assert.equal((await complete(work.job.id, {})).status, 409);
   });

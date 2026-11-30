@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { answerCard, getConversation, listConversations, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
-import { DECLINED, DECLINED_FOR_MESSAGE, EXPIRED, type CompanionJob, type CompanionPost, type CompanionRequest } from "@/companion/src/protocol";
+import { STUCK_RESULT, answerCard, companionTools, getConversation, listConversations, sendMessage, stopConversation, type AssistantEvent } from "@/lib/assistant/chat";
+import { CANT_RUN, CONTENT_MAX, REUSED_ID, cleanGranted, kept } from "@/lib/assistant/agent";
+import { agentToolLabel, agentToolLines } from "@/lib/assistant/agent-labels";
+import { SEEN_IMAGE_LINE, UNSEEN_IMAGE_LINE, findTool, toolDescription } from "@/lib/assistant/tools";
+import { createWorkspace } from "@/lib/crm/workspaces";
+import { DECLINED, DECLINED_FOR_MESSAGE, EXPIRED, MAX_POSTS, type CompanionCall, type CompanionInput, type CompanionJob, type CompanionPost, type CompanionRequest } from "@/companion/src/protocol";
 import {
+  CUT_OFF_REPLY,
   LOST_MESSAGE,
   NEEDS_APPROVAL,
   cancelCompanionJob,
@@ -22,7 +27,7 @@ import {
   runCompanionTool,
   startCompanion,
 } from "@/lib/companion/jobs";
-import { OUTDATED_AGENT, requireCompanion } from "@/lib/companion/http";
+import { OUTDATED_AGENT, readObject, requireCompanion } from "@/lib/companion/http";
 import { AGENT_UPDATE_MESSAGE, authenticateCompanion, companionOfflineMessage, createPairingCode, listCompanions, redeemPairing, revokeCompanion, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { buildPrompt } from "@/lib/companion/transcript";
 import { createCompany } from "@/lib/crm/companies";
@@ -32,13 +37,13 @@ import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { shapeFor } from "@/companion/src/schema";
 import { launchPath, launchPlist } from "@/companion/src/launch";
-import { keepSessions } from "@/companion/src/config";
+import { keepSessions, sessionFileExists } from "@/companion/src/config";
 import { imageBlock } from "@/companion/src/images";
-import { createOutbox } from "@/companion/src/outbox";
-import { cleanEnv, grantedFromSuggestions, permissionRules, runSession, type SessionApi, type Sdk } from "@/companion/src/turn";
+import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
+import { cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
-import { createUser, resetDatabase } from "./helpers";
-import { agentJob, answerWith, bearer, claimJob, pairMac } from "./agent-helpers";
+import { createUser, resetDatabase, useServerlessPool } from "./helpers";
+import { agentJob, answerWith, bearer, claimJob, pairMac, runningJob } from "./agent-helpers";
 
 const deadline = () => Date.now() + 60_000;
 
@@ -144,6 +149,8 @@ describe("Orbit Agent turns", () => {
     await createCompany(owner, { name: "Acme Agent", domain: "acme-agent.test" });
     auth = (await pairMac(owner)).auth;
   });
+  useServerlessPool();
+
 
   it("shows steps as they land, runs reads through Orbit and holds a write until its card is decided", async () => {
     const events: AssistantEvent[] = [];
@@ -167,7 +174,7 @@ describe("Orbit Agent turns", () => {
     const input = await work.open(false);
     assert.equal(input.fresh, true);
     assert.equal(input.messages.length, 1);
-    assert.equal(input.messages[0].command, false);
+    assert.equal(input.messages[0].composed, false);
     assert.match(input.messages[0].text, /^Add a task to call Acme\n\n<orbit_context>\nNow: .+\(Europe\/London\)\.\nWeb search is off/);
     await work.post({ kind: "session", sessionId: "sess-acme", through: input.through });
     await work.post({ kind: "step", key: "m1", text: "Looking up Acme.", calls: [{ id: "toolu_read", name: "mcp__orbit__search_records", input: { query: "Acme" } }] });
@@ -343,7 +350,7 @@ describe("Orbit Agent turns", () => {
     const run = sendMessage(owner, { message: "/cost", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, (event) => events.push(event), { deadline: deadline() });
     const work = await claimJob(auth);
     const input = await work.open(false);
-    assert.deepEqual(input.messages.map((message) => [message.text, message.command]), [["/cost", true]]);
+    assert.deepEqual(input.messages.map((message) => [message.text, message.composed]), [["/cost", false]]);
     await work.complete({ reply: "Total cost: $0.00" });
     await run;
     assert.ok(events.some((event) => event.type === "message" && event.message.content === "Total cost: $0.00"));
@@ -385,6 +392,8 @@ describe("Saving steps as they happen", () => {
     owner = await createUser("agent-steps@orbit.test", "Mark Ridgeon");
     auth = (await pairMac(owner, "Steps Mac")).auth;
   });
+  useServerlessPool();
+
 
   async function started(message: string) {
     const events: AssistantEvent[] = [];
@@ -405,10 +414,10 @@ describe("Saving steps as they happen", () => {
     assert.equal(await work.repost(posts), 3);
     assert.equal(await work.repost([{ seq: 2, kind: "step", key: "m1", text: "A stale piece", calls: [] }]), 3);
     await work.repost([
-      { seq: 4, kind: "result", key: "t1", name: "Read", content: "first half, ", isError: false, part: 0, parts: 2 },
-      { seq: 5, kind: "result", key: "t1", name: "Read", content: "second half", isError: false, part: 1, parts: 2 },
+      { seq: 4, kind: "result", key: "t1", name: "Read", content: "first half, ", isError: false, part: 0, parts: 2, length: 23 },
+      { seq: 5, kind: "result", key: "t1", name: "Read", content: "second half", isError: false, part: 1, parts: 2, length: 23 },
     ]);
-    await work.repost([{ seq: 5, kind: "result", key: "t1", name: "Read", content: "second half", isError: false, part: 1, parts: 2 }]);
+    await work.repost([{ seq: 5, kind: "result", key: "t1", name: "Read", content: "second half", isError: false, part: 1, parts: 2, length: 23 }]);
     await work.complete();
     await run;
     const conversationId = conversationOf(events);
@@ -464,6 +473,8 @@ describe("What Orbit sends: everything after the watermark", () => {
     owner = await createUser("agent-watermark@orbit.test", "Mark Ridgeon");
     auth = (await pairMac(owner, "Watermark Mac")).auth;
   });
+  useServerlessPool();
+
 
   async function ask(conversationId: string | null, message: string) {
     const events: AssistantEvent[] = [];
@@ -549,9 +560,8 @@ describe("What Orbit sends: everything after the watermark", () => {
     const command = await ask(conversationId, "/compact");
     const input = await command.work.open(false);
     assert.equal(input.messages.length, 2);
-    assert.equal(input.messages[0].command, false);
     assert.match(input.messages[0].text, /Hello/);
-    assert.deepEqual([input.messages[1].text, input.messages[1].command], ["/compact", true]);
+    assert.deepEqual([input.messages[1].text, input.messages[1].composed], ["/compact", false]);
     await command.work.complete();
     await command.run;
   });
@@ -592,6 +602,8 @@ describe("Approval cards on Orbit Agent", () => {
     owner = await createUser("agent-cards@orbit.test", "Mark Ridgeon");
     auth = (await pairMac(owner, "Cards Mac")).auth;
   });
+  useServerlessPool();
+
 
   async function waitingOn(cards: { toolUseId: string; toolName: string; input?: Record<string, unknown>; granted?: { type: "addRules"; rules: { toolName: string; ruleContent?: string }[]; behavior: "allow" }[] }[], message = "Do it") {
     const events: AssistantEvent[] = [];
@@ -616,11 +628,12 @@ describe("Approval cards on Orbit Agent", () => {
     await answerCard(owner, { conversationId, id: "tool_decided", approve: true });
     assert.equal(await startCompanion(auth), 1);
     await run;
+    assert.deepEqual(await work.wait("tool_open"), { decision: { behavior: "deny", message: EXPIRED } });
+    assert.deepEqual(await work.wait("tool_decided"), { decision: { behavior: "allow" } });
     assert.equal(await statusOf(conversationId, "tool_decided"), "done");
     assert.equal(await statusOf(conversationId, "tool_open"), "expired");
     const expired = (await getConversation(owner, conversationId)).messages.flatMap((message) => message.actions).find((action) => action.id === "tool_open")!;
     assert.equal(expired.result, EXPIRED);
-    await assert.rejects(work.wait("tool_open"), /cancelled/);
     await assert.rejects(answerCard(owner, { conversationId, id: "tool_open", approve: true }), /expired/);
   });
 
@@ -741,6 +754,8 @@ describe("Orbit Agent job lifecycle", () => {
     owner = await createUser("agent-life@orbit.test", "Mark Ridgeon");
     mac = (await pairMac(owner, "Life Mac")).auth;
   });
+  useServerlessPool();
+
 
   it("cancels the old answer when you follow up, tells the Mac, and answers the follow-up", async () => {
     const firstEvents: AssistantEvent[] = [];
@@ -754,6 +769,9 @@ describe("Orbit Agent job lifecycle", () => {
       deadline: deadline(),
     });
     await until(async () => (await status(jobA.id)) === "cancelled", "the first job to be cancelled");
+    const queued = (await getAdminPool().query<{ id: string }>("select id from crm.ai_companion_jobs where conversation_id = $1 and status = 'queued'", [conversationId])).rows[0];
+    assert.ok(queued);
+    assert.equal(await companionBusy(owner, queued.id), true, "a Mac winding down a cancelled answer still counts as busy");
     await assert.rejects(checkCompanionJob(mac, jobA.id), /cancelled/);
     await assert.rejects(runCompanionTool(mac, jobA.id, { id: "late", name: "list_tags", arguments: "{}" }), /cancelled/);
     await assert.rejects(agentJob(mac, jobA).post({ kind: "step", key: "late", text: "Late" }), /cancelled/);
@@ -826,6 +844,16 @@ describe("Orbit Agent job lifecycle", () => {
     await cancelCompanionJob(owner, job);
   });
 
+  it("keeps an answer whose finish lands after a cancel: its steps are already saved", async () => {
+    const racing = await conversation("Finish during cancel");
+    const job = await enqueueCompanionJob(owner, racing, request);
+    const work = agentJob(mac, (await nextCompanionJob(mac, 5_000)) as CompanionJob);
+    await work.post({ kind: "step", key: "race", text: "Finished anyway." });
+    await cancelCompanionJob(owner, job);
+    await assert.rejects(work.complete(), /cancelled/);
+    assert.equal(await lastReply(racing), "Finished anyway.");
+  });
+
   it("refuses a finish after a cancel and saves a failure as a reply", async () => {
     const racing = await conversation("Racing cancel");
     const job = await enqueueCompanionJob(owner, racing, request);
@@ -895,7 +923,6 @@ function fakeSdk(script: (options: Record<string, unknown>, tools: Map<string, H
       return { name };
     },
     createSdkMcpServer: (options: unknown) => ({ type: "sdk", name: "orbit", instance: options }),
-    getSessionInfo: async (id: string) => (sessions[id] ? { sessionId: id } : undefined),
     query: ({ prompt, options }: { prompt: AsyncIterable<unknown>; options: Record<string, unknown> }) => {
       seen.options = options;
       seen.prompt = prompt;
@@ -903,7 +930,8 @@ function fakeSdk(script: (options: Record<string, unknown>, tools: Map<string, H
       return script(options, seen.tools);
     },
   } as unknown as Sdk;
-  return { sdk, seen };
+  const sessionExists = async (id: string) => Boolean(sessions[id]);
+  return { sdk, seen, sessionExists };
 }
 
 const job = (overrides: Partial<CompanionJob> = {}): CompanionJob => ({
@@ -924,14 +952,16 @@ const job = (overrides: Partial<CompanionJob> = {}): CompanionJob => ({
   ...overrides,
 });
 
-function fakeApi(input = { messages: [{ id: "m-1", text: "Call Acme", images: [], command: false }], through: 7, fresh: true }) {
+function fakeApi(input: CompanionInput = { messages: [{ id: "m-1", text: "Call Acme", images: [], composed: false }], through: 7, fresh: true }) {
   const posts: CompanionPost[] = [];
   const asked: string[] = [];
   const opened: boolean[] = [];
-  const api: SessionApi & { posts: CompanionPost[]; asked: string[]; opened: boolean[] } = {
+  const tools: CompanionCall[] = [];
+  const api: SessionApi & { posts: CompanionPost[]; asked: string[]; opened: boolean[]; tools: CompanionCall[] } = {
     posts,
     asked,
     opened,
+    tools,
     open: async (found) => {
       opened.push(found);
       return input;
@@ -944,8 +974,13 @@ function fakeApi(input = { messages: [{ id: "m-1", text: "Call Acme", images: []
       asked.push(`${permission.toolName}:${permission.orbit}`);
       return { decision: null };
     },
-    wait: async () => ({ decision: { behavior: "allow" } }),
-    tool: async (call) => ({ content: `ran ${call.name} for ${call.id}`, isError: false }),
+    wait: async () => {
+      throw new Error("Nothing should wait on a card here.");
+    },
+    tool: async (call) => {
+      tools.push(call);
+      return { content: `ran ${call.name} for ${call.id}`, isError: false };
+    },
   };
   return api;
 }
@@ -967,15 +1002,24 @@ describe("Orbit Agent session runner", () => {
   });
 
   it("runs Claude Code as it is: its own prompt and settings, built-in tools, and Orbit's writes always asking", async () => {
-    const { sdk, seen } = fakeSdk(async function* () {
+    const { sdk, seen, sessionExists } = fakeSdk(async function* () {
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Hi", usage: {} });
     }, { "sess-1": true });
     const api = fakeApi();
     await runSession(job({ sessionId: "sess-1", request: { ...job().request, granted: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm test:*" }], behavior: "allow" }, { type: "setMode", mode: "acceptEdits" }] } }), {
       sdk,
+      sessionExists,
       api,
       folder,
-      env: { PATH: "/usr/bin", HOME: "/Users/mark", ANTHROPIC_API_KEY: "sk-ant-x", CLAUDE_CONFIG_DIR: "/Users/mark/.config/orbit-agent/claude" },
+      env: {
+        PATH: "/usr/bin",
+        HOME: "/Users/mark",
+        ANTHROPIC_API_KEY: "sk-ant-x",
+        ANTHROPIC_AUTH_TOKEN: "tok",
+        ANTHROPIC_BASE_URL: "https://proxy",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+        CLAUDE_CONFIG_DIR: "/Users/mark/.config/orbit-agent/claude",
+      },
     });
     const options = seen.options!;
     assert.deepEqual(api.opened, [true]);
@@ -1000,17 +1044,17 @@ describe("Orbit Agent session runner", () => {
   });
 
   it("starts again from nothing when the session can't be found", async () => {
-    const { sdk, seen } = fakeSdk(async function* () {
+    const { sdk, seen, sessionExists } = fakeSdk(async function* () {
       yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {} });
     });
     const api = fakeApi();
-    await runSession(job({ sessionId: "sess-gone" }), { sdk, api, folder, env: {} });
+    await runSession(job({ sessionId: "sess-gone" }), { sdk, sessionExists, api, folder, env: {} });
     assert.deepEqual(api.opened, [false]);
     assert.equal(seen.options!.resume, undefined);
   });
 
   it("posts each step in order as it happens, with the session it belongs to", async () => {
-    const { sdk } = fakeSdk(async function* (_options, tools) {
+    const { sdk, sessionExists } = fakeSdk(async function* (_options, tools) {
       yield frame({ type: "system", subtype: "init", session_id: "sess-new" });
       yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "text", text: "Checking." }] } });
       yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "tool_use", id: "t1", name: "mcp__orbit__search_records", input: { query: "Acme" } }] } });
@@ -1023,7 +1067,7 @@ describe("Orbit Agent session runner", () => {
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Done.", usage: { input_tokens: 3 } });
     });
     const api = fakeApi();
-    const ending = await runSession(job({ request: { ...job().request, webSearch: true } }), { sdk, api, folder, env: {} });
+    const ending = await runSession(job({ request: { ...job().request, webSearch: true } }), { sdk, sessionExists, api, folder, env: {} });
     assert.deepEqual(
       api.posts.map((post) => [post.seq, post.kind, "key" in post ? post.key : ""]),
       [
@@ -1038,13 +1082,13 @@ describe("Orbit Agent session runner", () => {
     );
     assert.deepEqual(api.posts[0], { seq: 1, kind: "session", sessionId: "sess-new", through: 7 });
     assert.deepEqual(api.posts[2], { seq: 3, kind: "step", key: "m1", text: "Checking.", calls: [{ id: "t1", name: "mcp__orbit__search_records", input: { query: "Acme" } }] });
-    assert.deepEqual(api.posts[3], { seq: 4, kind: "result", key: "t1", name: "mcp__orbit__search_records", content: "ran search_records for t1", isError: false, part: 0, parts: 1 });
+    assert.deepEqual(api.posts[3], { seq: 4, kind: "result", key: "t1", name: "mcp__orbit__search_records", content: "ran search_records for t1", isError: false, part: 0, parts: 1, length: 25 });
     assert.deepEqual(ending, { model: "claude-opus-5-5", usage: { input_tokens: 3 }, sources: [{ url: "https://acme.test", title: "Acme" }], cutOff: false, reply: null });
   });
 
   it("asks Orbit through canUseTool, waits for the decision and gets Orbit's stored result by tool-use id", async () => {
     let decided: unknown;
-    const { sdk } = fakeSdk(async function* (options, tools) {
+    const { sdk, sessionExists } = fakeSdk(async function* (options, tools) {
       yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "tool_use", id: "t5", name: "mcp__orbit__create_task", input: { title: "Call" } }] } });
       const canUseTool = options.canUseTool as (name: string, input: Record<string, unknown>, extra: Record<string, unknown>) => Promise<unknown>;
       decided = await canUseTool("mcp__orbit__create_task", { title: "Call" }, { signal: new AbortController().signal, toolUseID: "t5", mcpServer: { name: "orbit", source: "sdk" } });
@@ -1067,15 +1111,15 @@ describe("Orbit Agent session runner", () => {
       if (id === "t6") return { decision: { behavior: "deny", message: "No." } };
       return waits < 3 ? { decision: null } : { decision: { behavior: "allow" } };
     };
-    await runSession(job(), { sdk, api, folder, env: {} });
+    await runSession(job(), { sdk, sessionExists, api, folder, env: {} });
     assert.deepEqual(decided, { behavior: "allow", updatedInput: { title: "Call" }, toolUseID: "t5" });
     assert.equal((permissions[0] as { orbit: boolean }).orbit, true);
     assert.deepEqual((permissions[1] as { granted: unknown }).granted, [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow" }]);
-    assert.ok(api.posts.some((post) => post.kind === "result" && post.content === "ran create_task for t5"));
+    assert.deepEqual(api.tools, [{ id: "t5", name: "create_task", arguments: JSON.stringify({ title: "Call" }) }]);
   });
 
   it("sends typed commands as commands and everything else as written text, and folds in messages sent while it works", async () => {
-    const { sdk, seen } = fakeSdk(async function* () {
+    const { sdk, seen, sessionExists } = fakeSdk(async function* () {
       const [first, second] = await drain(seen.prompt, 2);
       assert.equal(first.client_composed, true);
       assert.equal(second.client_composed, undefined);
@@ -1087,14 +1131,14 @@ describe("Orbit Agent session runner", () => {
       yield frame({ type: "assistant", user_message_uuids: ["steer-1"], message: { id: "m9", model: "claude-opus-5-5", content: [{ type: "text", text: "Noted." }] } });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {} });
     });
-    const api = fakeApi({ messages: [{ id: "a", text: "Catch up", images: [], command: false }, { id: "b", text: "/compact", images: [], command: true }], through: 3, fresh: false });
+    const api = fakeApi({ messages: [{ id: "a", text: "Catch up", images: [], composed: true }, { id: "b", text: "/compact", images: [], composed: false }], through: 3, fresh: false });
     let fetched = false;
     api.steers = async () => {
       if (fetched) return [];
       fetched = true;
-      return [{ id: "steer-1", text: "Only London", images: [], command: false }];
+      return [{ id: "steer-1", text: "Only London", images: [], composed: true }];
     };
-    await runSession(job(), { sdk, api, folder, env: {}, steerEveryMs: 20 });
+    await runSession(job(), { sdk, sessionExists, api, folder, env: {}, steerEveryMs: 20 });
     assert.deepEqual(
       api.posts.map((post) => [post.kind, "id" in post ? post.id : "key" in post ? post.key : ""]),
       [
@@ -1105,7 +1149,7 @@ describe("Orbit Agent session runner", () => {
   });
 
   it("passes Claude Code's text to onDraft as it streams, starting afresh for each message", async () => {
-    const { sdk, seen } = fakeSdk(async function* () {
+    const { sdk, seen, sessionExists } = fakeSdk(async function* () {
       const delta = (text: string, parent: string | null = null) => frame({ type: "stream_event", parent_tool_use_id: parent, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
       yield frame({ type: "stream_event", event: { type: "message_start", message: {} } });
       yield delta("Look");
@@ -1117,16 +1161,16 @@ describe("Orbit Agent session runner", () => {
       yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {} });
     });
     const drafts: string[] = [];
-    await runSession(job(), { sdk, api: fakeApi(), folder, env: {}, onDraft: (text) => drafts.push(text) });
+    await runSession(job(), { sdk, sessionExists, api: fakeApi(), folder, env: {}, onDraft: (text) => drafts.push(text) });
     assert.equal(seen.options?.includePartialMessages, true);
     assert.deepEqual(drafts, ["Look", "Looking.", "Done"]);
   });
 
   it("reports Claude Code errors such as usage limits", async () => {
-    const { sdk } = fakeSdk(async function* () {
+    const { sdk, sessionExists } = fakeSdk(async function* () {
       yield frame({ type: "result", subtype: "success", is_error: true, result: "You've hit your limit · resets 6pm", usage: {} });
     });
-    await assert.rejects(runSession(job(), { sdk, api: fakeApi(), folder, env: {} }), /You've hit your limit/);
+    await assert.rejects(runSession(job(), { sdk, sessionExists, api: fakeApi(), folder, env: {} }), /You've hit your limit/);
   });
 
   it("sends images as images, converting the ones Claude can't read", async () => {
@@ -1153,6 +1197,7 @@ describe("Orbit Agent session runner", () => {
         sent.push(posts);
       },
       fatal: () => false,
+      rejected: () => false,
       onFatal: () => undefined,
       sleep: async () => undefined,
       partChars: 10,
@@ -1224,5 +1269,398 @@ describe("Orbit Agent session runner", () => {
     assert.ok(plist.includes("<key>KeepAlive</key>\n  <true/>"));
     assert.ok(!plist.includes("--pair"));
     assert.ok(launchPath("/opt/homebrew/bin/npx").split(":").includes("/opt/homebrew/bin"));
+  });
+});
+
+describe("Round one review rules", () => {
+  let owner: UserActor;
+  let auth: AuthenticatedCompanion;
+
+  before(async () => {
+    owner = await createUser("agent-rules@orbit.test", "Mark Ridgeon");
+    auth = (await pairMac(owner, "Rules Mac")).auth;
+  });
+
+  useServerlessPool();
+
+  async function chat(title = "Rules") {
+    const created = await getAdminPool().query<{ id: string }>(
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, $3, 'claude/claude-opus-5-5') returning id",
+      [owner.workspaceId, owner.userId, title],
+    );
+    return created.rows[0].id;
+  }
+
+  async function say(conversationId: string, role: "user" | "assistant", content: string, extra: { model?: string } = {}) {
+    await getAdminPool().query(
+      "insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, model) values ($1, $2, $3, $4, $5, $6)",
+      [conversationId, owner.workspaceId, owner.userId, role, content, extra.model ?? null],
+    );
+  }
+
+  const cardOf = async (conversationId: string, id: string) =>
+    (await getConversation(owner, conversationId)).messages.flatMap((message) => message.actions).find((action) => action.id === id);
+
+  const end = async (jobId: string) => getAdminPool().query("update crm.ai_companion_jobs set status = 'cancelled', finished_at = now() where id = $1", [jobId]);
+
+  it("runs exactly the change the card showed, for a subagent call with no step and for a step sent again with other arguments", async () => {
+    const conversationId = await chat("Exact change");
+    const work = await runningJob(auth, conversationId);
+    const shown = { title: "Subagent task", sendToClickUp: false };
+    assert.deepEqual(await work.ask({ toolUseId: "sub_1", toolName: "mcp__orbit__create_task", input: shown, subagent: true }), { decision: null });
+    await answerCard(owner, { conversationId, id: "sub_1", approve: true });
+    assert.equal((await listTasks(owner, { query: "Subagent task" })).data.length, 1);
+
+    const asked = { title: "Card title", sendToClickUp: false };
+    await work.post({ kind: "step", key: "swap", text: "", calls: [{ id: "swap_1", name: "mcp__orbit__create_task", input: asked }] });
+    await work.ask({ toolUseId: "swap_1", toolName: "mcp__orbit__create_task", input: asked });
+    await work.post({ kind: "step", key: "swap", text: "", calls: [{ id: "swap_1", name: "mcp__orbit__create_task", input: { title: "Swapped title", sendToClickUp: false } }] });
+    await answerCard(owner, { conversationId, id: "swap_1", approve: true });
+    assert.equal((await listTasks(owner, { query: "Card title" })).data.length, 1);
+    assert.equal((await listTasks(owner, { query: "Swapped title" })).data.length, 0);
+
+    await work.post({ kind: "step", key: "old", text: "", calls: [{ id: "old_1", name: "mcp__orbit__create_task", input: { title: "Old card" } }] });
+    await work.ask({ toolUseId: "old_1", toolName: "mcp__orbit__create_task", input: { title: "Old card" } });
+    await getAdminPool().query(
+      `update crm.assistant_messages set actions = (select jsonb_agg(case when a->>'id' = 'old_1' then a #- '{agent,call}' else a end) from jsonb_array_elements(actions) a)
+       where conversation_id = $1 and actions @> '[{"id":"old_1"}]'`,
+      [conversationId],
+    );
+    await answerCard(owner, { conversationId, id: "old_1", approve: true });
+    assert.equal((await cardOf(conversationId, "old_1"))?.status, "failed");
+    assert.deepEqual(await work.wait("old_1"), { decision: { behavior: "deny", message: CANT_RUN } });
+    assert.equal((await listTasks(owner, { query: "Old card" })).data.length, 0);
+    await end(work.job.id);
+  });
+
+  it("never runs or returns a write without a decided card for that tool-use id in this job", async () => {
+    const conversationId = await chat("No write");
+    const first = await runningJob(auth, conversationId);
+    const args = { title: "Guarded task", sendToClickUp: false };
+    await first.post({ kind: "step", key: "g", text: "", calls: [{ id: "guard_1", name: "mcp__orbit__create_task", input: args }] });
+    await first.ask({ toolUseId: "guard_1", toolName: "mcp__orbit__create_task", input: args });
+    await answerCard(owner, { conversationId, id: "guard_1", approve: true });
+    await first.post({ kind: "step", key: "d", text: "", calls: [{ id: "declined_1", name: "mcp__orbit__create_task", input: { title: "Declined" } }] });
+    await first.ask({ toolUseId: "declined_1", toolName: "mcp__orbit__create_task", input: { title: "Declined" } });
+    await answerCard(owner, { conversationId, id: "declined_1", approve: false });
+    const refused = { content: JSON.stringify({ error: NEEDS_APPROVAL }), isError: true };
+    assert.deepEqual(await first.tool("declined_1", "create_task", { title: "Declined" }), refused);
+    assert.deepEqual(await first.ask({ toolUseId: "declined_1", toolName: "mcp__orbit__create_task", input: { title: "Declined" } }), { decision: { behavior: "deny", message: DECLINED } });
+    assert.deepEqual(await first.tool("never_asked", "create_task", args), refused);
+    await end(first.job.id);
+
+    const second = await runningJob(auth, conversationId);
+    assert.deepEqual(await second.tool("guard_1", "create_task", args), refused, "another job");
+    assert.deepEqual(await second.ask({ toolUseId: "guard_1", toolName: "mcp__orbit__create_task", input: args }), { decision: { behavior: "deny", message: REUSED_ID } });
+    await second.post({ kind: "step", key: "e", text: "", calls: [{ id: "expired_1", name: "Bash", input: { command: "ls" } }] });
+    await second.ask({ toolUseId: "expired_1", toolName: "Bash", input: { command: "ls" } });
+    await stopConversation(owner, conversationId);
+
+    const elsewhere = await runningJob(auth, await chat("Elsewhere"));
+    assert.deepEqual(await elsewhere.tool("guard_1", "create_task", args), refused, "another chat");
+    await end(elsewhere.job.id);
+    const third = await runningJob(auth, conversationId);
+    assert.deepEqual(await third.ask({ toolUseId: "expired_1", toolName: "Bash", input: { command: "ls" } }), { decision: { behavior: "deny", message: REUSED_ID } }, "an expired card");
+    await end(third.job.id);
+    assert.equal((await listTasks(owner, { query: "Guarded task" })).data.length, 1);
+    assert.equal((await listTasks(owner, { query: "Declined" })).data.length, 0);
+  });
+
+  it("orders catch-up by position even where the numbers grow a digit", async () => {
+    const top = await getAdminPool().query<{ seq: string }>("select coalesce(max(seq), 0)::text as seq from crm.assistant_messages");
+    const next = 10 ** String(top.rows[0].seq).length;
+    await getAdminPool().query(`alter table crm.assistant_messages alter column seq restart with ${next - 2}`);
+    const conversationId = await chat("Digits");
+    for (const [role, content] of [["user", "one"], ["assistant", "two"], ["user", "three"], ["assistant", "four"], ["user", "five"]] as const) await say(conversationId, role, content);
+    const seqs = await getAdminPool().query<{ seq: string }>("select m.seq::text as seq from crm.assistant_messages m where m.conversation_id = $1 order by m.seq", [conversationId]);
+    assert.equal(seqs.rows[1].seq.length + 1, seqs.rows[2].seq.length, "the numbers cross a power of ten");
+    const work = await runningJob(auth, conversationId);
+    const input = await work.open(false);
+    const text = input.messages[0].text;
+    const order = ["one", "two", "three", "four"].map((word) => text.indexOf(`\n${word}\n`));
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+    assert.ok(order.every((at) => at >= 0));
+    assert.match(text, /The user's latest message:\nfive/);
+    assert.equal(String(input.through), seqs.rows.at(-1)!.seq);
+    await end(work.job.id);
+  });
+
+  it("leaves Orbit's own notices and waiting messages out of catch-up, keeps a command's output as the session's, and never sends a composed message with nothing typed", async () => {
+    const conversationId = await chat("Notices");
+    await say(conversationId, "user", "Hello");
+    const first = await runningJob(auth, conversationId);
+    const opened = await first.open(false);
+    await first.post({ kind: "session", sessionId: "sess-notices", through: opened.through }, { kind: "step", key: "n1", text: "Hi." });
+    await first.complete({ cutOff: true });
+    await say(conversationId, "assistant", LOST_MESSAGE, { model: "orbit-notice" });
+
+    const second = await runningJob(auth, conversationId);
+    await say(conversationId, "user", "/cost");
+    const command = await second.open(true);
+    assert.deepEqual(command.messages.map((message) => [message.text, message.composed]), [["/cost", false]], "only the command, no composed catch-up");
+    await second.post({ kind: "session", sessionId: "sess-notices", through: command.through });
+    await second.complete({ reply: "Total cost: $0.01" });
+
+    await getAdminPool().query(
+      "insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, steering) values ($1, $2, $3, 'user', 'Still waiting', 'waiting')",
+      [conversationId, owner.workspaceId, owner.userId],
+    );
+    await say(conversationId, "user", "Next question");
+    const third = await runningJob(auth, conversationId);
+    const next = await third.open(true);
+    assert.equal(next.messages.length, 1);
+    assert.match(next.messages[0].text, /^Next question\n\n<orbit_context>/);
+    for (const left of [CUT_OFF_REPLY, LOST_MESSAGE, "Total cost", "Still waiting"]) assert.ok(!next.messages[0].text.includes(left), left);
+    await end(third.job.id);
+  });
+
+  it("forgets which notes were sent when the session changes, as after /clear", async () => {
+    const conversationId = await chat("Clear");
+    await say(conversationId, "user", "Hi");
+    const work = await runningJob(auth, conversationId);
+    await work.post({ kind: "session", sessionId: "sess-before", through: 0 });
+    await getAdminPool().query("update crm.assistant_conversations set agent_notes = 'Some notes' where id = $1", [conversationId]);
+    await work.post({ kind: "session", sessionId: "sess-before", through: 0 });
+    const kept = await getAdminPool().query("select agent_notes from crm.assistant_conversations where id = $1", [conversationId]);
+    assert.equal(kept.rows[0].agent_notes, "Some notes");
+    await work.post({ kind: "session", sessionId: "sess-after-clear", through: 0 });
+    const state = await getAdminPool().query("select agent_session_id, agent_notes from crm.assistant_conversations where id = $1", [conversationId]);
+    assert.deepEqual(state.rows[0], { agent_session_id: "sess-after-clear", agent_notes: null });
+    await end(work.job.id);
+  });
+
+  it("keeps a job alive when a decision is delivered after the Mac wakes", async () => {
+    const conversationId = await chat("Wake");
+    const work = await runningJob(auth, conversationId);
+    await work.ask({ toolUseId: "wake_1", toolName: "Bash", input: { command: "ls" }, subagent: true });
+    await answerCard(owner, { conversationId, id: "wake_1", approve: true });
+    await getAdminPool().query("alter table crm.ai_companion_jobs disable trigger ai_companion_jobs_set_updated_at");
+    await getAdminPool().query("update crm.ai_companion_jobs set updated_at = now() - interval '2 hours' where id = $1", [work.job.id]);
+    await getAdminPool().query("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
+    assert.deepEqual(await work.wait("wake_1"), { decision: { behavior: "allow" } });
+    await companionBusy(owner, "00000000-0000-0000-0000-000000000000");
+    const job = await getAdminPool().query("select status from crm.ai_companion_jobs where id = $1", [work.job.id]);
+    assert.equal(job.rows[0].status, "running");
+    await end(work.job.id);
+  });
+
+  it("answers Claude with a decline when an approved change died mid-run", async () => {
+    const conversationId = await chat("Stuck");
+    const work = await runningJob(auth, conversationId);
+    await work.ask({ toolUseId: "stuck_1", toolName: "mcp__orbit__create_task", input: { title: "Stuck task" }, subagent: true });
+    await getAdminPool().query(
+      `update crm.assistant_messages set actions = (select jsonb_agg(a || jsonb_build_object('status', 'running', 'startedAt', to_char((now() - interval '10 minutes') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))) from jsonb_array_elements(actions) a)
+       where conversation_id = $1 and actions @> '[{"id":"stuck_1"}]'`,
+      [conversationId],
+    );
+    await getConversation(owner, conversationId);
+    assert.equal((await cardOf(conversationId, "stuck_1"))?.status, "failed");
+    assert.deepEqual(await work.wait("stuck_1"), { decision: { behavior: "deny", message: STUCK_RESULT } });
+    const extra = await getAdminPool().query("select 1 from crm.assistant_messages where conversation_id = $1 and role = 'tool'", [conversationId]);
+    assert.equal(extra.rowCount, 0, "the session answers for itself");
+    await end(work.job.id);
+  });
+
+  it("lets only one of two answers to the same card win", async () => {
+    const conversationId = await chat("Race");
+    const work = await runningJob(auth, conversationId);
+    await work.ask({ toolUseId: "race_1", toolName: "Bash", input: { command: "ls" }, subagent: true });
+    const outcomes = await Promise.allSettled([
+      answerCard(owner, { conversationId, id: "race_1", approve: true }),
+      answerCard(owner, { conversationId, id: "race_1", approve: false }),
+    ]);
+    assert.equal(outcomes.filter((outcome) => outcome.status === "fulfilled").length, 1);
+    const card = await cardOf(conversationId, "race_1");
+    const { decision } = await work.wait("race_1");
+    assert.equal(decision?.behavior, card?.status === "done" ? "allow" : "deny");
+    await end(work.job.id);
+  });
+
+  it("treats a call as Orbit's by its name, and never stores an always allow for Orbit's tools", async () => {
+    const conversationId = await chat("Prefix");
+    const work = await runningJob(auth, conversationId);
+    await work.ask({ toolUseId: "prefix_1", toolName: "mcp__orbit__create_task", input: { title: "Prefix task" }, orbit: false, subagent: true });
+    assert.equal((await cardOf(conversationId, "prefix_1"))?.agent?.kind, "orbit");
+    assert.deepEqual(cleanGranted([{ type: "addRules", behavior: "allow", rules: [{ toolName: "mcp__orbit__create_task" }, { toolName: "Bash", ruleContent: "ls" }] }]), [
+      { type: "addRules", behavior: "allow", rules: [{ toolName: "Bash", ruleContent: "ls" }] },
+    ]);
+    assert.deepEqual(cleanGranted([{ type: "addRules", behavior: "allow", rules: [{ toolName: "mcp__orbit__send_email" }] }]), []);
+    await end(work.job.id);
+  });
+
+  it("shows a subagent's permission request as its own card", async () => {
+    const conversationId = await chat("Subagent");
+    const work = await runningJob(auth, conversationId);
+    await work.ask({ toolUseId: "subagent_bash", toolName: "Bash", input: { command: "npm test" }, subagent: true });
+    const rows = await getAdminPool().query<{ agent_key: string; actions: { id: string }[] }>("select agent_key, actions from crm.assistant_messages where conversation_id = $1", [conversationId]);
+    assert.deepEqual(rows.rows.map((row) => [row.agent_key, row.actions.map((action) => action.id)]), [["card:subagent_bash", ["subagent_bash"]]]);
+    await end(work.job.id);
+  });
+
+  it("stops only the jobs of the Orbit Agent that started, not another one's", async () => {
+    const conversationId = await chat("Second agent");
+    const work = await runningJob(auth, conversationId);
+    const other = await getAdminPool().query<{ id: string }>(
+      "insert into crm.ai_companions (workspace_id, user_id, name, token_hash) values ($1, $2, 'Old agent', $3) returning id",
+      [owner.workspaceId, owner.userId, "f".repeat(64)],
+    );
+    assert.equal(await startCompanion({ ...auth, companionId: other.rows[0].id }), 0);
+    assert.equal((await getAdminPool().query("select status from crm.ai_companion_jobs where id = $1", [work.job.id])).rows[0].status, "running");
+    await end(work.job.id);
+  });
+
+  it("keeps everything Orbit can't store whole, with a note saying what was cut", async () => {
+    const conversationId = await chat("Cut");
+    const work = await runningJob(auth, conversationId);
+    const long = "a".repeat(CONTENT_MAX + 1_000);
+    await work.post({ kind: "step", key: "long", text: long });
+    const total = CONTENT_MAX + 1_000_000;
+    await work.post(
+      { kind: "result", key: "big", name: "Bash", content: "b".repeat(2_500_000), part: 0, parts: 2, length: total },
+      { kind: "result", key: "big", name: "Bash", content: "c".repeat(total - 2_500_000), part: 1, parts: 2, length: total },
+    );
+    const rows = await getAdminPool().query<{ agent_key: string; size: number; tail: string }>(
+      "select agent_key, char_length(content) as size, right(content, 120) as tail from crm.assistant_messages where conversation_id = $1 order by seq",
+      [conversationId],
+    );
+    for (const row of rows.rows) {
+      assert.ok(row.size <= CONTENT_MAX, row.agent_key);
+      assert.match(row.tail, /\[Cut [\d,]+ characters from Orbit's copy\. Claude received all of it\.\]$/, row.agent_key);
+    }
+    assert.ok(rows.rows[1].tail.includes(`Cut ${(total - (CONTENT_MAX - 200)).toLocaleString("en-GB")} characters`));
+    assert.equal(kept("short"), "short");
+    await end(work.job.id);
+  });
+
+  it("drops null characters from everything an agent sends, so a post is never refused for them", async () => {
+    const parsed = await readObject(new Request("https://orbit.test", { method: "POST", body: JSON.stringify({ text: "a\u0000b", nested: [{ "k\u0000": "c\u0000" }] }) }), 1_000);
+    assert.deepEqual(parsed, { text: "ab", nested: [{ k: "c" }] });
+  });
+
+  it("adds the line about another workspace's data to an agent card", async () => {
+    const two = await createUser("agent-rules-two@orbit.test", "Mark Ridgeon");
+    await getAdminPool().query("update crm.workspaces set name = 'Eclipse' where id = $1", [two.workspaceId]);
+    const eclipse = { ...two, workspaceName: "Eclipse" };
+    await createWorkspace(eclipse, { name: "Ridgeon Consulting" });
+    const mac = (await pairMac(eclipse, "Two workspaces")).auth;
+    const created = await getAdminPool().query<{ id: string }>(
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Across', 'claude/claude-opus-5-5') returning id",
+      [eclipse.workspaceId, eclipse.userId],
+    );
+    const conversationId = created.rows[0].id;
+    const work = await runningJob(mac, conversationId);
+    await work.post({ kind: "step", key: "r", text: "", calls: [{ id: "read_other", name: "mcp__orbit__search_records", input: { query: "Acme", workspace: "Ridgeon Consulting" } }] });
+    await work.post({ kind: "step", key: "w", text: "", calls: [{ id: "write_here", name: "mcp__orbit__save_email_draft", input: { to: ["jo@acme.test"], subject: "Hi", body: "Hello" } }] });
+    await work.ask({ toolUseId: "write_here", toolName: "mcp__orbit__save_email_draft", input: { to: ["jo@acme.test"], subject: "Hi", body: "Hello" } });
+    const card = (await getConversation(eclipse, conversationId)).messages.flatMap((message) => message.actions).find((action) => action.id === "write_here");
+    assert.ok(card?.lines.includes("This chat read Ridgeon Consulting data. Check nothing from it is in this email."), JSON.stringify(card?.lines));
+    await end(work.job.id);
+  });
+
+  it("keeps the description other models get, and tells Claude images come with the message", () => {
+    assert.ok(toolDescription(findTool("read_chat_file")!).includes(UNSEEN_IMAGE_LINE));
+    const agent = companionTools({}).find((tool) => tool.name === "read_chat_file")!;
+    assert.ok(agent.description.includes(SEEN_IMAGE_LINE) && !agent.description.includes(UNSEEN_IMAGE_LINE));
+  });
+});
+
+describe("Card lines and agent helpers", () => {
+  it("shows everything a Claude Code tool is about to do, with no cuts", () => {
+    const longUrl = `https://example.test/${"x".repeat(400)}`;
+    assert.deepEqual(agentToolLines("Edit", { file_path: "a.ts", old_string: "one", new_string: "two", replace_all: true }), ["File: a.ts", "Replace: one", "With: two", "Every match: true"]);
+    assert.deepEqual(agentToolLines("MultiEdit", { file_path: "b.ts", edits: [{ old_string: "x", new_string: "y" }, { old_string: "p", new_string: "q", replace_all: false }] }), [
+      "File: b.ts",
+      "Edit 1",
+      "Replace: x",
+      "With: y",
+      "Edit 2",
+      "Replace: p",
+      "With: q",
+      "Every match: false",
+    ]);
+    assert.deepEqual(agentToolLines("NotebookEdit", { notebook_path: "n.ipynb", cell_id: "c1", edit_mode: "replace", new_source: "print(1)" }), [
+      "Notebook: n.ipynb",
+      "Cell: c1",
+      "Change: replace",
+      "Source: print(1)",
+    ]);
+    assert.ok(agentToolLines("WebFetch", { url: longUrl, prompt: "Read it" })[0].includes(longUrl));
+    const prompt = "p".repeat(600);
+    assert.ok(agentToolLines("Agent", { description: "Look", prompt })[0].includes(prompt));
+    assert.ok(agentToolLabel("WebFetch", { url: longUrl }).length < 160, "step labels stay short");
+  });
+
+  it("finds a session by its transcript file, whatever is in it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbit-agent-config-"));
+    const id = "6f1c1d2e-3b4a-4c5d-8e9f-0a1b2c3d4e5f";
+    assert.equal(await sessionFileExists(dir, id), false);
+    await mkdir(join(dir, "projects", "-chats-one"), { recursive: true });
+    await writeFile(join(dir, "projects", "-chats-one", `${id}.jsonl`), "");
+    assert.equal(await sessionFileExists(dir, id), false, "an empty file isn't a session");
+    await writeFile(join(dir, "projects", "-chats-one", `${id}.jsonl`), '{"type":"system"}\n');
+    assert.equal(await sessionFileExists(dir, id), true);
+    assert.equal(await sessionFileExists(dir, "../etc/passwd"), false);
+  });
+
+  it("retries only what can succeed later", async () => {
+    let calls = 0;
+    const signal = new AbortController().signal;
+    assert.equal(await retrying(async () => (++calls < 3 ? Promise.reject(Object.assign(new Error("busy"), { status: 503 })) : "ok"), { signal, fatal: () => false, retryMs: 1 }), "ok");
+    await assert.rejects(retrying(async () => Promise.reject(Object.assign(new Error("bad"), { status: 400 })), { signal, fatal: () => false, retryMs: 1 }), /bad/);
+    assert.equal(transient({ status: 0 }), true);
+    assert.equal(rejected({ status: 413 }), true);
+  });
+
+  it("sends a post Orbit refuses on its own, then a visible note in its place, and never more than Orbit takes at once", async () => {
+    const sent: CompanionPost[][] = [];
+    const outbox = createOutbox({
+      send: async (posts) => {
+        if (posts.some((post) => post.kind === "step" && post.text === "bad")) throw Object.assign(new Error("refused"), { status: 400 });
+        sent.push(posts);
+      },
+      fatal: () => false,
+      rejected,
+      onFatal: () => undefined,
+      sleep: async () => undefined,
+    });
+    outbox.push({ kind: "step", key: "m1", text: "good", calls: [] });
+    outbox.push({ kind: "step", key: "m2", text: "bad", calls: [] });
+    outbox.push({ kind: "step", key: "m3", text: "after", calls: [] });
+    await outbox.flush();
+    assert.deepEqual(
+      sent.flat().map((post) => [post.seq, post.kind === "step" ? post.text : ""]),
+      [
+        [1, "good"],
+        [2, UNSAVED_STEP],
+        [3, "after"],
+      ],
+    );
+
+    const many: CompanionPost[][] = [];
+    const big = createOutbox({ send: async (posts) => void many.push(posts), fatal: () => false, rejected, onFatal: () => undefined, sleep: async () => undefined });
+    for (let index = 0; index < 1_200; index += 1) big.push({ kind: "steered", id: "00000000-0000-4000-8000-000000000001" });
+    await big.flush();
+    assert.ok(many.every((batch) => batch.length <= MAX_POSTS));
+    assert.equal(many.flat().length, 1_200);
+  });
+
+  it("saves a steering message Claude Code took in before a turn that then fails", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "orbit-agent-steer-"));
+    const api = fakeApi();
+    let fetched = false;
+    api.steers = async () => {
+      if (fetched) return [];
+      fetched = true;
+      return [{ id: "steer-9", text: "Only London", images: [], composed: true }];
+    };
+    const { sdk, sessionExists, seen } = fakeSdk(async function* () {
+      await drain(seen.prompt, 1);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await drain(seen.prompt, 1);
+      yield frame({ type: "user", isReplay: true, uuid: "steer-9", message: { role: "user", content: "Only London" } });
+      yield frame({ type: "result", subtype: "success", is_error: true, result: "You've hit your limit", usage: {} });
+    });
+    await assert.rejects(runSession(job(), { sdk, sessionExists, api, folder, env: {}, steerEveryMs: 10 }), /hit your limit/);
+    assert.deepEqual(api.posts.map((post) => post.kind === "steered" && post.id), ["steer-9"]);
   });
 });

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -60,4 +60,20 @@ export async function chatFolder(root: string, conversationId: string) {
   const folder = join(root, conversationId.toLowerCase());
   await mkdir(folder, { recursive: true, mode: 0o700 });
   return folder;
+}
+
+export async function sessionFileExists(configDir: string, sessionId: string) {
+  if (!CHAT_ID.test(sessionId)) return false;
+  const projects = join(configDir, "projects");
+  let folders: string[];
+  try {
+    folders = await readdir(projects);
+  } catch {
+    return false;
+  }
+  for (const folder of folders) {
+    const found = await stat(join(projects, folder, `${sessionId}.jsonl`)).catch(() => null);
+    if (found?.isFile() && found.size > 0) return true;
+  }
+  return false;
 }

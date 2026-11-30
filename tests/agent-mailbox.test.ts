@@ -3,6 +3,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import {
   CONFIRM_PROMPT,
   EMAIL_ROUNDS_MAX,
+  ROUNDS_NOTE,
   MODEL_MOVED,
   OFFLINE_NOTICE,
   advanceAgentMail,
@@ -1009,7 +1010,7 @@ describe("email jobs on Orbit Agent", () => {
     assert.equal(job.request.model, "claude-fable-5-2");
     const first = await runOnMac(mac, services, answer("Q3 revenue was 1.2m, up on Q2."));
     assert.match(first.input.messages[0].text, /Orbit emails your final message back/);
-    assert.equal(first.input.messages[0].command, false);
+    assert.equal(first.input.messages[0].composed, true);
     const sent = services.repliesTo(email.messageId);
     assert.equal(sent.length, 1);
     assert.deepEqual(sent[0].body?.to, [MARK]);
@@ -1129,6 +1130,34 @@ describe("email jobs on Orbit Agent", () => {
     services.decisions.length = 0;
   });
 
+  it("keeps an emailed /clear as plain text, and asks by email before Claude Code runs a command or writes a file", async () => {
+    const email = await deliver(services, inbox, { subject: "Clear", text: "/clear" });
+    const work = await claimJob(mac, 5_000);
+    const input = await work.open(false);
+    assert.equal(input.messages.length, 1);
+    assert.equal(input.messages[0].composed, true);
+    assert.match(input.messages[0].text, /^\/clear\n\n\[Orbit note: this came by email/);
+    const replied = (messageId: string) => async () => (await mailRow(messageId)).status !== "working";
+    await work.post({ kind: "step", key: "e1", text: "Checking.", calls: [{ id: "t_mail_bash", name: "Bash", input: { command: "ls -la" } }] });
+    assert.deepEqual(await work.ask({ toolUseId: "t_mail_bash", toolName: "Bash", input: { command: "ls -la" } }), { decision: null });
+    await until(replied(email.messageId), "the reply about the command");
+    const first = String(services.repliesTo(email.messageId)[0].body?.text);
+    assert.match(first, /Needs your OK:\n- Running a command: ls -la\n  - Command: ls -la/);
+    assert.ok(first.includes(CONFIRM_PROMPT));
+
+    process.env.LLM_API_KEY = "test-llm-key";
+    services.decisions.push("approve");
+    const yes = await deliver(services, inbox, { subject: "Re: Clear", text: "Yes", threadId: email.threadId });
+    assert.deepEqual(await work.wait("t_mail_bash"), { decision: { behavior: "allow" } });
+    await work.post({ kind: "result", key: "t_mail_bash", name: "Bash", content: "notes.md" });
+    await work.post({ kind: "step", key: "e2", text: "", calls: [{ id: "t_mail_write", name: "Write", input: { file_path: "summary.md", content: "Done" } }] });
+    assert.deepEqual(await work.ask({ toolUseId: "t_mail_write", toolName: "Write", input: { file_path: "summary.md", content: "Done" } }), { decision: null });
+    await until(replied(yes.messageId), "the reply about the file");
+    assert.match(String(services.repliesTo(yes.messageId)[0].body?.text), /Needs your OK:\n- Writing a file: summary\.md\n  - File: summary\.md\n  - Content: Done/);
+    await work.complete();
+    services.decisions.length = 0;
+  });
+
   it("supersedes an unanswered email when a newer one arrives in the thread", async () => {
     const first = await deliver(services, inbox, { subject: "Plan", text: "Draft a plan." });
     const second = await deliver(services, inbox, { subject: "Re: Plan", text: "Actually, just list my tasks.", threadId: first.threadId });
@@ -1162,16 +1191,21 @@ describe("email jobs on Orbit Agent", () => {
     assert.equal(services.repliesTo(second.messageId).length, 1);
   });
 
-  it("runs every change it may make itself as Claude asks, in one job with one reply", async () => {
+  it(`stops running changes by itself after ${EMAIL_ROUNDS_MAX} rounds and says so`, async () => {
     const email = await deliver(services, inbox, { subject: "Loop", text: "Keep adding tasks." });
     const calls = Array.from({ length: EMAIL_ROUNDS_MAX + 1 }, (_, round) => ({ id: `toolu_loop_${round}`, name: "create_task", arguments: { title: `Loop task ${round}`, sendToClickUp: false } }));
-    const done = await runOnMac(mac, services, answer("Adding them.", calls, "Added them all."));
-    assert.equal(done.waiting, null);
-    assert.equal((await listTasks(owner, { query: "Loop task" })).data.length, EMAIL_ROUNDS_MAX + 1);
+    const run = await runOnMac(mac, services, answer("Adding them.", calls));
+    assert.equal(run.waiting, `toolu_loop_${EMAIL_ROUNDS_MAX}`);
+    assert.equal((await listTasks(owner, { query: "Loop task" })).data.length, EMAIL_ROUNDS_MAX);
     const sent = services.repliesTo(email.messageId);
     assert.equal(sent.length, 1);
-    assert.match(String(sent[0].body?.text), /^Added them all\./);
-    assert.doesNotMatch(String(sent[0].body?.text), /Needs your OK/);
+    assert.ok(String(sent[0].body?.text).includes(ROUNDS_NOTE));
+    assert.match(String(sent[0].body?.text), new RegExp(`Needs your OK:\\n- Create task: Loop task ${EMAIL_ROUNDS_MAX}`));
+
+    const question = await deliver(services, inbox, { subject: "Re: Loop", text: "What did you add?", threadId: email.threadId });
+    await runOnMac(mac, services, answer("Eight tasks."));
+    assert.equal((await listTasks(owner, { query: "Loop task" })).data.length, EMAIL_ROUNDS_MAX);
+    assert.doesNotMatch(String(services.repliesTo(question.messageId)[0].body?.text), /Needs your OK/);
   });
 
   it("won't run on a chat that was moved to an Orbit model, and refuses headless turns there", async () => {

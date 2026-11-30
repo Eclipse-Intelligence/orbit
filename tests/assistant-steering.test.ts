@@ -678,7 +678,6 @@ describe("Orbit Agent turn endings", () => {
     return {
       tool: () => ({}),
       createSdkMcpServer: () => ({}),
-      getSessionInfo: async () => undefined,
       query: ({ prompt }: { prompt: AsyncIterable<SDKUserMessage> }) => {
         async function* stream(): AsyncGenerator<SDKMessage> {
           const input = prompt[Symbol.asyncIterator]();
@@ -704,15 +703,16 @@ describe("Orbit Agent turn endings", () => {
     const ending = await runSession(job, {
       sdk,
       folder,
+      sessionExists: async () => false,
       env: {},
       steerEveryMs: 5,
       api: {
-        open: async () => ({ messages: [{ id: "first", text: "Hi", images: [], command: false }], through: 1, fresh: true }),
+        open: async () => ({ messages: [{ id: "first", text: "Hi", images: [], composed: true }], through: 1, fresh: true }),
         steps: async (batch) => posts.push(...batch),
         permission: async () => ({ decision: null }),
         wait: async () => ({ decision: { behavior: "allow" } }),
         tool: async () => ({ content: "", isError: false }),
-        steers: async () => [{ id: steerId, text: "Also this", images: [], command: false }],
+        steers: async () => [{ id: steerId, text: "Also this", images: [], composed: true }],
       },
     });
     return { ending, posts };

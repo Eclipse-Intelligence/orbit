@@ -285,23 +285,29 @@ function agentStatus(action: AssistantAction) {
   return statusLabel(action);
 }
 
-function QuestionFields({ questions, values, onChange, disabled }: { questions: AgentQuestion[]; values: Record<string, string>; onChange: (question: string, value: string) => void; disabled: boolean }) {
+type Picks = Record<string, { picked: string[]; other: string }>;
+
+function answersOf(questions: AgentQuestion[], picks: Picks) {
+  return Object.fromEntries(
+    questions.map((question) => {
+      const pick = picks[question.question] ?? { picked: [], other: "" };
+      return [question.question, [...pick.picked, pick.other.trim()].filter(Boolean).join(", ")];
+    }),
+  );
+}
+
+function QuestionFields({ questions, picks, onChange, disabled }: { questions: AgentQuestion[]; picks: Picks; onChange: (question: string, pick: Picks[string]) => void; disabled: boolean }) {
   const base = useId();
   return (
     <div className="flex flex-col gap-3.5">
       {questions.map((question, index) => {
-        const chosen = (values[question.question] ?? "").split(", ").filter(Boolean);
-        const labels = question.options.map((option) => option.label);
-        const other = chosen.filter((value) => !labels.includes(value)).join(", ");
-        const pick = (label: string, on: boolean) => {
-          if (!question.multiSelect) return onChange(question.question, label);
-          const next = on ? [...chosen.filter((value) => labels.includes(value)), label] : chosen.filter((value) => value !== label && labels.includes(value));
-          onChange(question.question, [...labels.filter((value) => next.includes(value)), other].filter(Boolean).join(", "));
+        const pick = picks[question.question] ?? { picked: [], other: "" };
+        const choose = (label: string, on: boolean) => {
+          if (!question.multiSelect) return onChange(question.question, { picked: [label], other: "" });
+          const picked = question.options.map((option) => option.label).filter((value) => (value === label ? on : pick.picked.includes(value)));
+          onChange(question.question, { ...pick, picked });
         };
-        const typeOther = (text: string) => {
-          const picked = question.multiSelect ? chosen.filter((value) => labels.includes(value)) : [];
-          onChange(question.question, [...picked, text].filter(Boolean).join(", "));
-        };
+        const typeOther = (other: string) => onChange(question.question, { picked: question.multiSelect || !other ? pick.picked : [], other });
         return (
           <fieldset key={question.question} className="flex flex-col gap-2" disabled={disabled}>
             <legend className="text-foreground mb-1.5 text-[13.5px] leading-5">
@@ -310,13 +316,13 @@ function QuestionFields({ questions, values, onChange, disabled }: { questions: 
             </legend>
             {question.options.map((option, position) => {
               const id = `${base}-${index}-${position}`;
-              const on = chosen.includes(option.label);
+              const on = pick.picked.includes(option.label);
               return (
                 <label key={option.label} htmlFor={id} className="hit flex cursor-pointer items-start gap-2.5 text-[13px] leading-5">
                   {question.multiSelect ? (
-                    <Checkbox id={id} checked={on} onCheckedChange={(value) => pick(option.label, value === true)} className="mt-0.5" />
+                    <Checkbox id={id} checked={on} onCheckedChange={(value) => choose(option.label, value === true)} className="mt-0.5" />
                   ) : (
-                    <Radio id={id} name={`${base}-${index}`} checked={on} onChange={() => pick(option.label, true)} className="mt-0.5" />
+                    <Radio id={id} name={`${base}-${index}`} checked={on} onChange={() => choose(option.label, true)} className="mt-0.5" />
                   )}
                   <span className="flex min-w-0 flex-col">
                     <span className="text-foreground">{option.label}</span>
@@ -325,7 +331,7 @@ function QuestionFields({ questions, values, onChange, disabled }: { questions: 
                 </label>
               );
             })}
-            <Input aria-label={`Other answer to: ${question.question}`} placeholder="Other" value={other} onChange={(event) => typeOther(event.target.value)} className="h-8 text-[13px]" />
+            <Input aria-label={`Other answer to: ${question.question}`} placeholder="Other" value={pick.other} onChange={(event) => typeOther(event.target.value)} className="h-8 text-[13px]" />
           </fieldset>
         );
       })}
@@ -335,11 +341,12 @@ function QuestionFields({ questions, values, onChange, disabled }: { questions: 
 
 function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: Answer }) {
   const agent = action.agent!;
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [picks, setPicks] = useState<Picks>({});
   const [sending, setSending] = useState(false);
   const pending = action.status === "pending";
   const questions = agent.questions ?? [];
-  const answered = questions.length > 0 && questions.every((question) => (values[question.question] ?? "").trim());
+  const answers = answersOf(questions, picks);
+  const answered = questions.length > 0 && questions.every((question) => answers[question.question].trim());
   const answer = (value: AgentAnswer) => {
     setSending(true);
     void onAnswer(action, value).finally(() => setSending(false));
@@ -359,7 +366,7 @@ function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: An
           <Markdown text={agent.plan} />
         </div>
       )}
-      {agent.kind === "question" && pending && <QuestionFields questions={questions} values={values} disabled={busy} onChange={(question, value) => setValues((current) => ({ ...current, [question]: value }))} />}
+      {agent.kind === "question" && pending && <QuestionFields questions={questions} picks={picks} disabled={busy} onChange={(question, pick) => setPicks((current) => ({ ...current, [question]: pick }))} />}
       {agent.kind === "question" && !pending && agent.answers && (
         <ul className="text-soft flex flex-col gap-1 text-[13px] leading-5">
           {Object.entries(agent.answers).map(([question, value]) => (
@@ -416,7 +423,7 @@ function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: An
           )}
           {agent.kind === "question" && (
             <>
-              <Button variant="primary" size="sm" disabled={busy || !answered} onClick={() => answer({ approve: true, answers: values })}>
+              <Button variant="primary" size="sm" disabled={busy || !answered} onClick={() => answer({ approve: true, answers })}>
                 Send
               </Button>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
@@ -835,6 +842,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const scroller = useRef<HTMLDivElement>(null);
   const changed = useRef(false);
   const conversationId = useRef<string | null>(null);
+  const agentChat = useRef(false);
   const modelChosen = useRef(false);
   const defaultsLoaded = useRef(false);
   const settingsRead = useRef(false);
@@ -896,6 +904,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
   useEffect(() => {
     conversationId.current = conversation?.id ?? null;
+    agentChat.current = assistantModel(conversation?.model)?.source === "claude";
     try {
       if (conversation) sessionStorage.setItem(CONVERSATION_KEY, conversation.id);
       else sessionStorage.removeItem(CONVERSATION_KEY);
@@ -978,6 +987,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const onEvent = useCallback((event: AssistantEvent) => {
     if (event.type === "conversation") {
       conversationId.current = event.conversation.id;
+      agentChat.current = assistantModel(event.conversation.model)?.source === "claude";
       setConversation(event.conversation);
     }
     if (event.type === "user") {
@@ -1006,7 +1016,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     if (event.type === "draft") setStreamed(event.text);
     if (event.type === "message" || event.type === "actions" || event.type === "error") setStreamed(null);
     if (event.type === "message") {
-      setLive([]);
+      if (!agentChat.current) setLive([]);
       setMessages((current) => {
         const index = current.findIndex((message) => message.id === event.message.id);
         if (index < 0) return [...current, event.message];
@@ -1016,7 +1026,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       });
     }
     if (event.type === "actions") {
-      setLive([]);
+      if (!agentChat.current) setLive([]);
       if (event.actions.some((action) => action.status === "done")) changed.current = true;
       if (event.actions.some((action) => action.status === "done" && action.name === "save_doc")) useDocsStore.getState().refreshAfterAgent();
       setMessages((current) => {
@@ -1319,7 +1329,11 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     if (result.error) {
       setError(result.error);
       const latest = await getConversationAction(id).catch(() => null);
-      if (latest && conversationId.current === id) setMessages(latest.messages);
+      if (latest && conversationId.current === id) {
+        setMessages(latest.messages);
+        setWorking(latest.working);
+      }
+      return;
     }
     if (streams.current.size === 0) {
       setWorking((current) => current ?? { where: "mac", steps: 0, current: null, since: new Date().toISOString() });
@@ -1341,7 +1355,17 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     setMessages((current) =>
       current.filter((message) => !(message.waiting && message.id.startsWith("local-"))).map((message) => (message.waiting ? { ...message, waiting: false } : message)),
     );
-    if (conversationId.current) void stopConversationAction(conversationId.current);
+    const stopped = conversationId.current;
+    if (stopped) {
+      void stopConversationAction(stopped)
+        .then(() => getConversationAction(stopped))
+        .then((latest) => {
+          if (!latest || conversationId.current !== stopped) return;
+          setMessages(latest.messages);
+          setWorking(latest.working);
+        })
+        .catch(() => undefined);
+    }
   }
 
   function submit(event: FormEvent) {

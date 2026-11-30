@@ -30,6 +30,8 @@ import {
   toolJson,
   toolLabel,
   WORKSPACE_READ_TOOLS,
+  SEEN_IMAGE_LINE,
+  UNSEEN_IMAGE_LINE,
   hiddenToolRefusal,
   toolRefusal,
   type ToolOptions,
@@ -45,6 +47,7 @@ import type { DocDiffLine } from "@/lib/docs/types";
 import { DECLINED_FOR_MESSAGE, type CompanionImage, type CompanionSteer, type Effort } from "@/companion/src/protocol";
 import {
   CUT_OFF_REPLY,
+  ORBIT_NOTICE_MODEL,
   cancelCompanionJob,
   cancelConversationJobs,
   companionBusy,
@@ -383,7 +386,7 @@ async function settleStuckActions(actor: UserActor, conversationId: string, rows
     });
     for (const action of claimed) {
       settled = true;
-      if (answered.has(action.id)) continue;
+      if (answered.has(action.id) || action.agent) continue;
       await insertMessage(actor, conversationId, { role: "tool", content: toolJson({ error: STUCK_RESULT }), toolCallId: action.id, toolName: action.name });
     }
   }
@@ -731,7 +734,7 @@ export function companionTools(options: ToolOptions) {
     .filter((tool) => tool.name !== "find_tools")
     .map((tool) => ({
       name: tool.name,
-      description: toolDescription(tool),
+      description: toolDescription(tool).replace(UNSEEN_IMAGE_LINE, SEEN_IMAGE_LINE),
       parameters: tool.parameters,
       write: Boolean(tool.write),
     }));
@@ -880,7 +883,7 @@ export async function companionSteers(auth: AuthenticatedCompanion, jobId: strin
   const steers: CompanionSteer[] = [];
   for (const row of rows) {
     const text = [expandMentions(row.content).trim() ? expandMentions(row.content) : "", chatFileNote(row.files ?? [], { seesImages: true }), row.page_context ?? ""].filter(Boolean).join("\n\n");
-    steers.push({ id: row.id, text, images: await steerImages(row.files ?? [], fetchImpl), command: false });
+    steers.push({ id: row.id, text, images: await steerImages(row.files ?? [], fetchImpl), composed: true });
   }
   return steers;
 }
@@ -966,8 +969,8 @@ function rowSignature(row: MessageRow) {
 
 async function rowsAfter(actor: UserActor, conversationId: string, seq: string) {
   return withActor(actor, async (db) => {
-    const result = await db.query<MessageRow & { seq: string }>(
-      `select ${MESSAGE_COLUMNS}, seq::text as seq from crm.assistant_messages where conversation_id = $1 and seq > $2::bigint order by seq`,
+    const result = await db.query<MessageRow>(
+      `select ${MESSAGE_COLUMNS} from crm.assistant_messages where conversation_id = $1 and seq > $2::bigint order by seq`,
       [conversationId, seq],
     );
     return result.rows;
@@ -1166,6 +1169,7 @@ async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Em
     const failed = await insertMessage(actor, conversation.id, {
       role: "assistant",
       content: failureReply(error.message),
+      ...(assistantModel(conversation.model)?.source === "claude" ? { model: ORBIT_NOTICE_MODEL } : {}),
     });
     emit({ type: "message", message: display(failed) });
     return true;

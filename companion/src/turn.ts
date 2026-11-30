@@ -20,7 +20,7 @@ import type {
 } from "./protocol";
 import { shapeFor } from "./schema";
 
-export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool" | "getSessionInfo">;
+export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool">;
 
 export type SessionApi = {
   open: (sessionFound: boolean) => Promise<CompanionInput>;
@@ -35,6 +35,8 @@ export type SessionDeps = {
   sdk: Sdk;
   api: SessionApi;
   folder: string;
+  sessionExists: (sessionId: string) => Promise<boolean>;
+  onRejected?: (what: string) => void;
   env: Record<string, string | undefined>;
   signal?: AbortSignal;
   fatal?: (error: unknown) => boolean;
@@ -163,9 +165,6 @@ function inbox() {
 }
 
 async function userMessage(message: CompanionMessage, folder: string, deps: Pick<SessionDeps, "fetchImpl" | "convert">): Promise<SDKUserMessage> {
-  if (message.command) {
-    return { type: "user", message: { role: "user", content: message.text }, parent_tool_use_id: null, uuid: message.id as SDKUserMessage["uuid"] };
-  }
   const blocks: (TextBlock | ImageBlock)[] = [];
   for (const image of message.images) blocks.push(await imageBlock(image, folder, deps));
   const content = blocks.length > 0 ? [{ type: "text" as const, text: message.text }, ...blocks] : message.text;
@@ -174,8 +173,23 @@ async function userMessage(message: CompanionMessage, folder: string, deps: Pick
     message: { role: "user", content },
     parent_tool_use_id: null,
     uuid: message.id as SDKUserMessage["uuid"],
-    client_composed: true,
+    ...(message.composed ? { client_composed: true as const } : {}),
   };
+}
+
+function statusOf(error: unknown) {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : undefined;
+}
+
+export function transient(error: unknown) {
+  const status = statusOf(error);
+  return status === undefined || status === 0 || status === 429 || status >= 500;
+}
+
+export function rejected(error: unknown) {
+  const status = statusOf(error);
+  return status === 400 || status === 413 || status === 422;
 }
 
 function wait(ms: number, signal?: AbortSignal) {
@@ -192,12 +206,12 @@ function wait(ms: number, signal?: AbortSignal) {
   });
 }
 
-async function retrying<T>(work: () => Promise<T>, deps: { signal: AbortSignal; fatal: (error: unknown) => boolean; retryMs: number }): Promise<T> {
+export async function retrying<T>(work: () => Promise<T>, deps: { signal: AbortSignal; fatal: (error: unknown) => boolean; retryMs: number }): Promise<T> {
   for (;;) {
     try {
       return await work();
     } catch (error) {
-      if (deps.fatal(error) || deps.signal.aborted) throw error;
+      if (deps.fatal(error) || deps.signal.aborted || !transient(error)) throw error;
       await wait(deps.retryMs, deps.signal);
       if (deps.signal.aborted) throw error;
     }
@@ -223,14 +237,15 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const retryMs = deps.retryMs ?? RETRY_MS;
   const guard = { signal: abort.signal, fatal, retryMs };
 
-  const found = job.sessionId ? await deps.sdk.getSessionInfo(job.sessionId, { dir: deps.folder }).catch(() => undefined) : undefined;
-  const sessionFound = Boolean(found);
+  const sessionFound = job.sessionId ? await deps.sessionExists(job.sessionId).catch(() => false) : false;
   const input = await retrying(() => deps.api.open(sessionFound), guard);
   if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
 
   const outbox: Outbox = createOutbox({
     send: (posts) => deps.api.steps(posts),
     fatal,
+    rejected,
+    onRejected: (post) => deps.onRejected?.(`Orbit refused a ${post.kind} it was sent, so it saved a note instead.`),
     onFatal: () => abort.abort(),
     signal: abort.signal,
     ...deps.outbox,
@@ -272,8 +287,12 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
       while (!decision) ({ decision } = await retrying(() => deps.api.wait(options.toolUseID), guard));
       return toPermissionResult(decision, toolInput, options.toolUseID);
     } catch (error) {
-      if (fatal(error)) abort.abort();
-      return { behavior: "deny", message: "Orbit stopped this.", interrupt: true, toolUseID: options.toolUseID };
+      if (fatal(error) || abort.signal.aborted) {
+        abort.abort();
+        return { behavior: "deny", message: "Orbit stopped this.", interrupt: true, toolUseID: options.toolUseID };
+      }
+      deps.onRejected?.("Orbit couldn't show a permission request, so it was declined.");
+      return { behavior: "deny", message: "Orbit couldn't show this request to the user, so nothing ran. Try again or ask the user.", toolUseID: options.toolUseID };
     }
   };
 
@@ -330,7 +349,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
       for (const steer of await deps.api.steers()) {
         if (pushed.has(steer.id) || queue.closed) continue;
         pushed.add(steer.id);
-        queue.push(await userMessage({ ...steer, command: false }, deps.folder, deps));
+        queue.push(await userMessage({ ...steer, composed: true }, deps.folder, deps));
       }
     } catch {
       return;
@@ -342,6 +361,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   abort.signal.addEventListener("abort", () => queue.close(), { once: true });
 
   const stream = deps.sdk.query({ prompt: queue.messages(), options });
+  let crashed: unknown = null;
   try {
     for await (const message of stream as AsyncIterable<SDKMessage>) {
       if (message.type === "system" && message.subtype === "init") {
@@ -380,6 +400,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         if (changed) outbox.push({ kind: "step", key: id, text: step.text, calls: step.calls });
       } else if (message.type === "user") {
         if (message.parent_tool_use_id) continue;
+        if ((message as { isReplay?: boolean }).isReplay && typeof message.uuid === "string") fold([message.uuid]);
         const content = message.message.content;
         if (!Array.isArray(content)) continue;
         for (const block of content) {
@@ -401,11 +422,14 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         if (!(typeof queued === "number" && queued > 0)) queue.close();
       }
     }
+  } catch (error) {
+    crashed = error;
   } finally {
     if (timer) clearInterval(timer);
     queue.close();
   }
-  await outbox.flush();
+  if (!abort.signal.aborted) await outbox.flush().catch((error: unknown) => (crashed ??= error));
+  if (crashed && !abort.signal.aborted) throw crashed;
   if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.");
   if (failure) throw new Error(failure);
   return { model, usage, sources: [...sources.values()], cutOff, reply: wrote ? null : lastResult };

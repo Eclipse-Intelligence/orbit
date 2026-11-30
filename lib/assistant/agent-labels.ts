@@ -51,22 +51,47 @@ export function agentToolDetail(name: string, input: Record<string, unknown>) {
 }
 
 export function agentToolLabel(name: string, input: Record<string, unknown> = {}) {
-  const server = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(name);
+  const server = /^mcp__(.+?)__(.+)$/.exec(name);
   const base = LABELS[name] ?? (server ? `${server[1]}: ${server[2]}` : name);
   const detail = agentToolDetail(name, input);
   return detail ? `${base}: ${detail}` : base;
 }
 
+function shown(value: unknown) {
+  if (typeof value === "string") return value;
+  return JSON.stringify(value, null, 2) ?? String(value);
+}
+
+function fields(input: Record<string, unknown>, keys: [string, string][]) {
+  return keys.flatMap(([key, label]) => (input[key] === undefined ? [] : [`${label}: ${shown(input[key])}`]));
+}
+
 export function agentToolLines(name: string, input: Record<string, unknown>) {
-  if (name === "Bash" && typeof input.command === "string") {
-    return [input.command, typeof input.description === "string" ? input.description : ""].filter(Boolean);
+  const rest = (known: string[]) => {
+    const others = Object.fromEntries(Object.entries(input).filter(([key]) => !known.includes(key)));
+    return Object.keys(others).length > 0 ? [JSON.stringify(others, null, 2)] : [];
+  };
+  if (name === "Bash") return [...fields(input, [["command", "Command"], ["description", "Why"]]), ...rest(["command", "description"])];
+  if (name === "Write") return [...fields(input, [["file_path", "File"], ["content", "Content"]]), ...rest(["file_path", "content"])];
+  if (name === "Edit") {
+    return [...fields(input, [["file_path", "File"], ["old_string", "Replace"], ["new_string", "With"], ["replace_all", "Every match"]]), ...rest(["file_path", "old_string", "new_string", "replace_all"])];
   }
-  if ((name === "Write" || name === "Edit" || name === "MultiEdit") && typeof input.file_path === "string") {
-    const body = typeof input.content === "string" ? input.content : typeof input.new_string === "string" ? input.new_string : "";
-    return [input.file_path, body].filter(Boolean);
+  if (name === "MultiEdit") {
+    const edits = Array.isArray(input.edits) ? input.edits : [];
+    return [
+      ...fields(input, [["file_path", "File"]]),
+      ...edits.flatMap((edit, index) => {
+        const entry = edit && typeof edit === "object" ? (edit as Record<string, unknown>) : {};
+        return [`Edit ${index + 1}`, ...fields(entry, [["old_string", "Replace"], ["new_string", "With"], ["replace_all", "Every match"]])];
+      }),
+      ...rest(["file_path", "edits"]),
+    ];
   }
-  const detail = agentToolDetail(name, input);
-  if (detail) return [detail];
-  const json = JSON.stringify(input, null, 2);
-  return json && json !== "{}" ? [json] : [];
+  if (name === "NotebookEdit") {
+    return [
+      ...fields(input, [["notebook_path", "Notebook"], ["cell_id", "Cell"], ["cell_type", "Cell type"], ["edit_mode", "Change"], ["new_source", "Source"]]),
+      ...rest(["notebook_path", "cell_id", "cell_type", "edit_mode", "new_source"]),
+    ];
+  }
+  return Object.keys(input).length > 0 ? [JSON.stringify(input, null, 2)] : [];
 }
