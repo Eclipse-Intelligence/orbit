@@ -127,6 +127,7 @@ export type ConversationSummary = {
   webSearch: boolean;
   updatedAt: string;
   email?: boolean;
+  agentProvider?: AgentProvider;
 };
 
 export type DisplayMessage = {
@@ -188,6 +189,7 @@ type ConversationRow = {
   stopped_at: Date | string | null;
   turn_until?: Date | string | null;
   email?: boolean;
+  agent_provider?: AgentProvider | null;
 };
 
 function summary(row: ConversationRow): ConversationSummary {
@@ -199,7 +201,12 @@ function summary(row: ConversationRow): ConversationSummary {
     webSearch: row.web_search,
     updatedAt: iso(row.updated_at) ?? new Date().toISOString(),
     ...(row.email ? { email: true } : {}),
+    ...(chatProvider(row) ? { agentProvider: chatProvider(row)! } : {}),
   };
+}
+
+export function chatProvider(row: { model: string; agent_provider?: AgentProvider | null }) {
+  return row.agent_provider ?? agentProvider(row.model);
 }
 
 function display(row: MessageRow): DisplayMessage {
@@ -234,7 +241,7 @@ function parseArgs(raw: string) {
 }
 
 export const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, provider_state, files, page_context, turn_context, steering, model, created_at";
-const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until";
+const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until, agent_provider";
 const EMAIL_MARK = "exists (select 1 from crm.agent_mail_threads t where t.conversation_id = crm.assistant_conversations.id) as email";
 
 export async function readConversation(db: Db, actor: UserActor, id: string) {
@@ -474,7 +481,7 @@ async function openConversation(
   return withActor(actor, async (db) => {
     if (input.conversationId) {
       const current = await readConversation(db, actor, input.conversationId);
-      const was = agentProvider(current.model);
+      const was = chatProvider(current);
       const now = agentProvider(input.model);
       if (was && now && was !== now) throw new AssistantError(was === "claude" ? KEEPS_CLAUDE : KEEPS_CHATGPT);
       const result = await db.query<ConversationRow>(
@@ -1118,7 +1125,10 @@ async function turnMarker(actor: UserActor, conversationId: string) {
 
 export async function connectedSources(actor: UserActor): Promise<ModelSource[]> {
   const companions = await listCompanions(actor);
-  return [...(companions.length > 0 ? (["claude"] as const) : []), ...(companions.some((companion) => companion.accounts.codex) ? (["chatgpt"] as const) : [])];
+  return [
+    ...(companions.some((companion) => companion.accounts.claude) ? (["claude"] as const) : []),
+    ...(companions.some((companion) => companion.accounts.codex) ? (["chatgpt"] as const) : []),
+  ];
 }
 
 export async function lastChatSettings(actor: UserActor): Promise<{ model: string; reasoning: string } | null> {
@@ -1408,10 +1418,13 @@ export async function sendMessage(
   if (picked && picked.source !== "orbit") {
     const connected = await connectedSources(actor).catch(() => null);
     if (connected && !connected.includes(picked.source)) {
+      const paired = (await listCompanions(actor).catch(() => [])).length > 0;
       throw new AssistantError(
-        picked.source === "claude"
-          ? "To use your Claude account, pair your Mac in Settings › Connections, or pick one of Orbit's models."
-          : "To use your ChatGPT account, sign in to ChatGPT on Orbit Agent. See Settings › Connections.",
+        !paired
+          ? `To use your ${picked.source === "claude" ? "Claude" : "ChatGPT"} account, pair your Mac in Settings › Connections, or pick one of Orbit's models.`
+          : picked.source === "claude"
+            ? "To use your Claude account, sign in to Claude on Orbit Agent. See Settings › Connections."
+            : "To use your ChatGPT account, sign in to ChatGPT on Orbit Agent. See Settings › Connections.",
       );
     }
   }

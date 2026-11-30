@@ -28,6 +28,8 @@ export class RpcError extends Error {
 
 export const NO_SUCH_METHOD = -32601;
 
+export const CLIENT_NAME = "codex_cli_rs";
+
 type Wire = { id?: RequestId; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { code?: number; message?: string } };
 
 export type Transport = { write: (line: string) => void; lines: AsyncIterable<string>; exited: Promise<string>; kill: () => void };
@@ -100,6 +102,13 @@ export function connect(transport: Transport): AppServer {
 
 export const CODEX_MISSING = "Couldn't start Codex. Install it with npm install -g @openai/codex, then sign in with orbit-agent --login codex.";
 
+const TAIL_CHARS = 2_000;
+
+export function withTail(reason: string, stderr: string) {
+  const tail = stderr.replace(/\x1b\[[0-9;]*m/g, "").trim().slice(-TAIL_CHARS).trim();
+  return tail ? `${reason} ${tail}` : reason;
+}
+
 export function spawnTransport(options: { command?: string; args?: string[]; cwd: string; env: Record<string, string | undefined> }): Transport {
   const child = spawn(options.command ?? "codex", options.args ?? ["app-server"], {
     cwd: options.cwd,
@@ -115,7 +124,7 @@ export function spawnTransport(options: { command?: string; args?: string[]; cwd
   child.stdin.on("error", () => undefined);
   const exited = new Promise<string>((resolve) => {
     child.on("error", (error: NodeJS.ErrnoException) => resolve(error.code === "ENOENT" ? CODEX_MISSING : `Couldn't start Codex: ${error.message}`));
-    child.on("exit", (code, signal) => resolve(signal ? "Codex stopped." : `Codex stopped (exit ${code}).`));
+    child.on("exit", (code, signal) => resolve(withTail(signal ? "Codex stopped." : `Codex stopped (exit ${code}).`, errors.join(""))));
   });
   return {
     write: (line) => {
@@ -134,7 +143,7 @@ export async function startAppServer(transport: Transport): Promise<AppServer> {
   try {
     await Promise.race([
       server.request("initialize", {
-        clientInfo: { name: "orbit_agent", title: "Orbit Agent", version: AGENT_VERSION },
+        clientInfo: { name: CLIENT_NAME, title: "Orbit Agent", version: AGENT_VERSION },
         capabilities: { experimentalApi: false, requestAttestation: false },
       }),
       server.exited.then((reason) => Promise.reject(new Error(reason))),

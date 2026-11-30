@@ -11,7 +11,7 @@ import {
 import { AGENT_VERSION } from "@/companion/src/release";
 import { applyCompanionPosts, companionInput, requestCompanionPermission, waitCompanionPermission } from "@/lib/assistant/agent";
 import { finishCompanionJob, nextCompanionJob, runCompanionTool } from "@/lib/companion/jobs";
-import { authenticateCompanion, createPairingCode, redeemPairing, type AuthenticatedCompanion } from "@/lib/companion/pairing";
+import { authenticateCompanion, createPairingCode, redeemPairing, saveAgentAccounts, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool } from "@/lib/db/pool";
 
@@ -24,7 +24,9 @@ export function bearer(token: string, version: string | null = AGENT_VERSION) {
 export async function pairMac(owner: UserActor, name = "Mark's Mac mini") {
   const { code } = await createPairingCode(owner);
   const paired = await redeemPairing(code.toLowerCase(), name);
-  return { token: paired.token, auth: await authenticateCompanion(bearer(paired.token)) };
+  const auth = await authenticateCompanion(bearer(paired.token));
+  await saveAgentAccounts(auth, { claude: true });
+  return { token: paired.token, auth };
 }
 
 type NewPost = { kind: "session"; sessionId: string; through: number } | { kind: "step"; key: string; text: string; calls?: StepCall[] } | { kind: "result"; key: string; name: string; content: string; isError?: boolean; part?: number; parts?: number; length?: number } | { kind: "steered"; id: string };

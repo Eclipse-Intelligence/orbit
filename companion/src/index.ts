@@ -8,7 +8,8 @@ import { CODEX_MISSING, spawnTransport, startAppServer, type AppServer } from ".
 import { codexEnv, readCodexAccount, runCodexSession, type CodexAccount } from "./codex";
 import { CLAUDE_DIR, CODEX_DIR, chatFolder, clearConfig, loadConfig, prepareChats, prepareClaude, prepareCodex, saveConfig, sessionFileExists } from "./config";
 import { installLaunchAgent, LOG_FILE, uninstallLaunchAgent } from "./launch";
-import type { AgentAccounts, CompanionJob } from "./protocol";
+import type { AccountsReport, CompanionJob } from "./protocol";
+import { readRules, removeRules } from "./rules";
 import { AGENT_VERSION } from "./release";
 import { STRIPPED_ENV, cleanEnv, retrying, runSession, type Sdk, type SessionApi } from "./turn";
 
@@ -114,57 +115,78 @@ function signedIn(account: AccountInfo) {
   return Boolean(account.email || account.subscriptionType);
 }
 
-async function claudeStatus(cwd: string) {
-  const account = await claudeAccount(cwd).catch(() => null);
-  return account && signedIn(account) ? account : null;
+async function claudeStatus(cwd: string): Promise<AccountInfo | null | undefined> {
+  const account = await claudeAccount(cwd).catch(() => undefined);
+  if (account === undefined) return undefined;
+  return signedIn(account) ? account : null;
 }
 
 function startCodex(cwd: string): Promise<AppServer> {
   return startAppServer(spawnTransport({ cwd, env: codexEnv(process.env, CODEX_DIR) }));
 }
 
-async function codexStatus(cwd: string): Promise<CodexAccount | null> {
+async function codexStatus(cwd: string): Promise<CodexAccount | undefined> {
   let server: AppServer | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     server = await startCodex(cwd);
-    const timer = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Codex didn't respond.")), ACCOUNT_TIMEOUT_MS));
-    const account = await Promise.race([readCodexAccount(server), timer]);
-    return account.signedIn ? account : null;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Codex didn't respond.")), ACCOUNT_TIMEOUT_MS);
+    });
+    return await Promise.race([readCodexAccount(server), late]);
   } catch {
-    return null;
+    return undefined;
   } finally {
+    if (timer) clearTimeout(timer);
     server?.close();
   }
 }
 
-type Accounts = { claude: AccountInfo | null; codex: CodexAccount | null };
+type Accounts = { claude: AccountInfo | null | undefined; codex: CodexAccount | undefined; rules: string[][] | undefined };
 
 async function readAccounts(cwd: string): Promise<Accounts> {
-  const [claude, codex] = await Promise.all([claudeStatus(cwd), codexStatus(cwd)]);
-  return { claude, codex };
+  const [claude, codex, rules] = await Promise.all([claudeStatus(cwd), codexStatus(cwd), readRules(CODEX_DIR).catch(() => undefined)]);
+  return { claude, codex, rules };
 }
 
-function reported(accounts: Accounts): AgentAccounts {
-  return { claude: Boolean(accounts.claude), codex: Boolean(accounts.codex) };
+function reported(accounts: Accounts): AccountsReport {
+  return {
+    ...(accounts.claude !== undefined ? { claude: accounts.claude !== null } : {}),
+    ...(accounts.codex !== undefined ? { codex: accounts.codex.signedIn, codexApiKey: accounts.codex.apiKey } : {}),
+    ...(accounts.rules !== undefined ? { rules: accounts.rules } : {}),
+  };
 }
 
 function describe(accounts: Accounts) {
-  const claude = accounts.claude ? `${accounts.claude.email ?? "signed in"}${accounts.claude.subscriptionType ? ` (${accounts.claude.subscriptionType})` : ""}` : "not signed in";
-  const codex = accounts.codex ? `${accounts.codex.email ?? "signed in"}${accounts.codex.plan ? ` (${accounts.codex.plan})` : ""}` : "not signed in";
+  const claude =
+    accounts.claude === undefined
+      ? "couldn't check"
+      : accounts.claude
+        ? `${accounts.claude.email ?? "signed in"}${accounts.claude.subscriptionType ? ` (${accounts.claude.subscriptionType})` : ""}`
+        : "not signed in";
+  const codex =
+    accounts.codex === undefined
+      ? "couldn't check"
+      : accounts.codex.signedIn
+        ? `${accounts.codex.email ?? "signed in"}${accounts.codex.plan ? ` (${accounts.codex.plan})` : ""}`
+        : accounts.codex.apiKey
+          ? "Codex uses an API key, not your ChatGPT plan"
+          : "not signed in";
   return `Claude: ${claude}. ChatGPT: ${codex}.`;
 }
 
 async function checkAccounts(cwd: string, interactive: boolean) {
   let accounts = await readAccounts(cwd);
-  if (!accounts.claude && !accounts.codex && interactive) {
+  const none = () => accounts.claude === null && accounts.codex !== undefined && !accounts.codex.signedIn;
+  if (none() && interactive) {
     await signIn();
     accounts = { ...accounts, claude: await claudeStatus(cwd) };
   }
-  if (!accounts.claude && !accounts.codex) stop(`Neither Claude nor ChatGPT is signed in for Orbit Agent. ${LOGIN_HELP}`);
+  if (none()) stop(`Neither Claude nor ChatGPT is signed in for Orbit Agent. ${LOGIN_HELP}`);
   if (accounts.claude?.apiKeySource && accounts.claude.apiKeySource !== "none") {
     log(`Note: Claude Code is using an API key (${accounts.claude.apiKeySource}), not your Claude plan.`);
   }
-  if (accounts.codex?.apiKey) log("Note: Codex is using an API key, not your ChatGPT plan.");
+  if (accounts.codex?.apiKey) log("Note: Codex is signed in with an API key, so ChatGPT isn't available. Run orbit-agent --login codex to use your ChatGPT plan.");
   return accounts;
 }
 
@@ -308,13 +330,30 @@ async function hold(): Promise<never> {
   return new Promise<never>(() => undefined);
 }
 
+let removing = false;
+
+async function applyRemovals(api: Api, removals: string[][]) {
+  if (removing) return;
+  removing = true;
+  try {
+    const removed = await removeRules(CODEX_DIR, removals);
+    if (removed > 0) log(`Removed ${removed} Codex rule${removed === 1 ? "" : "s"} as asked in Orbit.`);
+    await api.accounts({ rules: await readRules(CODEX_DIR) });
+  } catch (error) {
+    log(`Couldn't update Codex's rules: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    removing = false;
+  }
+}
+
 async function serve(api: Api, chats: string) {
   let backoff = 1_000;
   for (;;) {
     if (stopping) await hold();
     try {
-      const { job, retryAfterMs } = await api.next();
+      const { job, retryAfterMs, removeRules: removals } = await api.next();
       backoff = 1_000;
+      if (removals && removals.length > 0) void applyRemovals(api, removals);
       if (stopping) {
         if (job) await api.fail(job.id, STOPPED_ON_MAC, 5_000).catch(() => undefined);
         await hold();
@@ -377,8 +416,7 @@ async function main() {
   if (args.login === "codex") {
     await signInCodex();
     const accounts = await readAccounts(chats);
-    if (!accounts.codex) stop("ChatGPT isn't signed in for Orbit Agent. Run orbit-agent --login codex again.");
-    if (accounts.codex.apiKey) log("Note: Codex is using an API key, not your ChatGPT plan.");
+    if (!accounts.codex?.signedIn) stop("ChatGPT isn't signed in for Orbit Agent. Run orbit-agent --login codex again and sign in with ChatGPT.");
     await reportAccounts(accounts);
     log("Signed in to ChatGPT for Orbit Agent.");
     return;

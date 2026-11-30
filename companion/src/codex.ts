@@ -3,6 +3,7 @@ import { NO_SUCH_METHOD, RpcError } from "./app-server";
 import { imageFile, type ConvertImage } from "./images";
 import { startOrbitMcp, type McpCallMeta, type OrbitMcp } from "./orbit-mcp";
 import { createOutbox, type Outbox } from "./outbox";
+import { promptHash } from "./prompt-hash";
 import { QUESTION_TOOLS } from "./protocol";
 import type {
   CompanionDecision,
@@ -36,7 +37,7 @@ export type CodexDeps = {
   mcp?: (tools: CompanionTool[], call: (meta: McpCallMeta, name: string, args: Record<string, unknown>) => Promise<CompanionToolResult>) => Promise<OrbitMcp>;
 };
 
-export const STRIPPED_CODEX_ENV = ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"];
+export const STRIPPED_CODEX_ENV = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL", "OPENAI_ORGANIZATION", "OPENAI_PROJECT"];
 
 export function codexEnv(env: Record<string, string | undefined>, home: string) {
   const copy: Record<string, string> = {};
@@ -53,8 +54,12 @@ export async function readCodexAccount(server: AppServer): Promise<CodexAccount>
   const result = await server.request<{ account: Record<string, unknown> | null }>("account/read", { refreshToken: false });
   const account = record(result.account);
   if (account.type === "chatgpt") return { signedIn: true, email: str(account.email) || null, plan: str(account.planType) || null, apiKey: false };
-  if (account.type === "apiKey") return { signedIn: true, email: null, plan: null, apiKey: true };
-  return { signedIn: Boolean(account.type), email: null, plan: null, apiKey: false };
+  return { signedIn: false, email: null, plan: null, apiKey: account.type === "apiKey" };
+}
+
+export function lostThread(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /^no rollout found\b/i.test(message) || /^invalid (session|thread) id\b/i.test(message);
 }
 
 export const SERVER = "orbit";
@@ -302,19 +307,24 @@ async function converse(
 
   let threadId: string | null = null;
   let model: string | null = null;
+  let keepWatermark = false;
   if (job.sessionId) {
     try {
       const resumed = await server.request<{ thread: { id: string }; model?: string }>("thread/resume", { threadId: job.sessionId, excludeTurns: true, ...threadParams });
       threadId = resumed.thread.id;
       model = resumed.model ?? null;
     } catch (error) {
-      if (abort.signal.aborted) throw error;
+      if (abort.signal.aborted || !lostThread(error)) throw error;
       threadId = null;
+      keepWatermark = job.sessionPending === true;
     }
   }
   if (threadId) threads.add(threadId);
+  const hash = promptHash(request.system);
+  let cards = 0;
+  const cardId = (base: string) => `${base.slice(0, 100)}@${job.id}#${++cards}`;
 
-  const input = await retrying(() => deps.api.open(Boolean(threadId)), guard);
+  const input = await retrying(() => deps.api.open(Boolean(threadId) || keepWatermark), guard);
   if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
 
   const outbox: Outbox = createOutbox({
@@ -322,7 +332,7 @@ async function converse(
     fatal,
     rejected,
     onRejected: (post) => deps.onRejected?.(`Orbit refused a ${post.kind} it was sent, so it saved a note instead.`),
-    onFatal: () => abort.abort(),
+    onFatal: (error) => abort.abort(error),
     signal: abort.signal,
     ...deps.outbox,
   });
@@ -381,10 +391,17 @@ async function converse(
     turnWaiters.delete(turn.id);
   };
 
+  const adopt = (item: Item) => {
+    if (item.type !== "collabAgentToolCall" || !Array.isArray(item.receiverThreadIds)) return;
+    for (const id of item.receiverThreadIds) if (typeof id === "string" && id) threads.add(id);
+  };
+
   server.onNotification((method, params) => {
     if (finished) return;
-    if (params.threadId !== undefined && threadId !== null && params.threadId !== threadId) return;
+    if (params.threadId !== undefined && threadId !== null && !threads.has(str(params.threadId))) return;
+    const main = params.threadId === undefined || params.threadId === threadId;
     const item = record(params.item) as Item;
+    if (item.id) adopt(item);
     if (method === "item/started" && item.id) {
       items.set(item.id, item);
       if (item.type === "userMessage") {
@@ -395,6 +412,7 @@ async function converse(
         postStep(item);
       }
     } else if (method === "item/agentMessage/delta") {
+      if (!main) return;
       const id = str(params.itemId);
       const draft = `${drafts.get(id) ?? ""}${str(params.delta)}`;
       drafts.set(id, draft);
@@ -414,10 +432,11 @@ async function converse(
       const result = resultOf(item);
       outbox.push({ kind: "result", key: item.id, name: call.name, content: result.content, isError: result.isError });
     } else if (method === "thread/tokenUsage/updated") {
-      usage = record(params.tokenUsage);
+      if (main) usage = record(params.tokenUsage);
     } else if (method === "error") {
-      if (params.willRetry !== true) failure = str(record(params.error).message) || NO_TURN_ANSWER;
+      if (main && params.willRetry !== true) failure = str(record(params.error).message) || NO_TURN_ANSWER;
     } else if (method === "turn/started") {
+      if (!main) return;
       const turn = record(params.turn);
       if (typeof turn.id === "string") startedTurns.push(turn.id);
       onTurnStarted?.();
@@ -452,20 +471,21 @@ async function converse(
     }
   };
 
-  const permissionFor = (toolUseId: string, toolName: string, input: Record<string, unknown>, extra: Partial<CompanionPermission> = {}): CompanionPermission => ({
-    toolUseId,
-    toolName,
-    input,
-    granted: [],
-    orbit: toolName.startsWith(`mcp__${SERVER}__`),
-    subagent: false,
-    ...extra,
-  });
-
   server.onRequest(async (requestId, method, params) => {
     if (params.threadId !== undefined && !threads.has(str(params.threadId))) throw new RpcError("That thread isn't part of this Orbit chat.", -32602);
+    const subagent = params.threadId !== undefined && params.threadId !== threadId;
     const itemId = str(params.itemId);
     const item = items.get(itemId);
+    const permissionFor = (toolUseId: string, toolName: string, input: Record<string, unknown>, extra: Partial<CompanionPermission> = {}): CompanionPermission => ({
+      toolUseId,
+      toolName,
+      input,
+      granted: [],
+      orbit: toolName.startsWith(`mcp__${SERVER}__`),
+      subagent,
+      ...(itemId && toolUseId !== itemId ? { callId: itemId } : {}),
+      ...extra,
+    });
     if (method === "item/tool/requestUserInput") {
       const questions = questionsFrom(params.questions);
       const approval = questions.length === 1 && questions[0].id === `${APPROVAL_PREFIX}${itemId}`;
@@ -480,7 +500,7 @@ async function converse(
         const decision = await ask(requestId, permission);
         return { answers: { [questions[0].id]: { answers: [decision ? choiceFor(decision, offered) : CANCEL] } } };
       }
-      const decision = await ask(requestId, permissionFor(`${itemId}:${requestId}`, QUESTION_TOOL, { questions }));
+      const decision = await ask(requestId, permissionFor(cardId(itemId || "question"), QUESTION_TOOL, { questions }));
       const answers = record(decision?.behavior === "allow" ? record(decision.updatedInput).answers : {});
       return {
         answers: Object.fromEntries(
@@ -492,7 +512,7 @@ async function converse(
       };
     }
     if (method === "item/commandExecution/requestApproval") {
-      const toolUseId = str(params.approvalId) || itemId;
+      const toolUseId = cardId(str(params.approvalId) || itemId);
       const network = record(params.networkApprovalContext);
       const input = network.host
         ? { network: `${str(network.protocol) || "network"} ${str(network.host)}` }
@@ -507,7 +527,7 @@ async function converse(
       const call = item ? callOf(item) : null;
       const decision = await ask(
         requestId,
-        permissionFor(itemId, "apply_patch", call?.input ?? {}, {
+        permissionFor(cardId(itemId), "apply_patch", call?.input ?? {}, {
           description: str(params.reason) || undefined,
           blockedPath: str(params.grantRoot) || undefined,
           granted: [{ type: "codexSession" }],
@@ -520,14 +540,14 @@ async function converse(
     if (method === "item/permissions/requestApproval") {
       const decision = await ask(
         requestId,
-        permissionFor(itemId, "request_permissions", { permissions: record(params.permissions), cwd: str(params.cwd) }, { description: str(params.reason) || undefined, granted: [{ type: "codexSession" }] }),
+        permissionFor(cardId(itemId), "request_permissions", { permissions: record(params.permissions), cwd: str(params.cwd) }, { description: str(params.reason) || undefined, granted: [{ type: "codexSession" }] }),
       );
       if (!decision || decision.behavior === "deny") return { permissions: {}, scope: "turn" };
       return { permissions: record(params.permissions), scope: decision.granted?.some((entry) => entry.type === "codexSession") ? "session" : "turn" };
     }
     if (method === "mcpServer/elicitation/request") {
       const serverName = str(params.serverName);
-      const id = `elicitation:${serverName}:${requestId}`;
+      const id = cardId(`elicitation:${serverName}`);
       if (params.mode === "url") {
         const decision = await ask(requestId, permissionFor(id, "open_url", { url: str(params.url) }, { title: str(params.message) || undefined }));
         return { action: decision?.behavior === "allow" ? "accept" : decision ? "decline" : "cancel", content: null, _meta: null };
@@ -594,7 +614,7 @@ async function converse(
     });
     activeTurn = started.turn.id;
     if (!turns.has(started.turn.id)) liveTurn = started.turn.id;
-    if (through !== null) outbox.push({ kind: "session", sessionId: threadId!, through });
+    if (through !== null) outbox.push({ kind: "session", sessionId: threadId!, through, promptHash: hash });
     model = request.model;
     try {
       const turn = await waitTurn(started.turn.id);
@@ -642,6 +662,10 @@ async function converse(
     abort.signal.addEventListener("abort", () => reject(abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.")), { once: true });
   });
   stopped.catch(() => undefined);
+  const untilStopped = <T,>(work: Promise<T>) => {
+    work.catch(() => undefined);
+    return Promise.race([work, stopped]);
+  };
 
   let crashed: unknown = null;
   try {
@@ -650,11 +674,11 @@ async function converse(
     const body = command ? input.messages.slice(0, -1) : input.messages;
     const name = command ? command.split(/\s/)[0].toLowerCase() : null;
     if (!threadId && !(name && NEW_THREAD.has(name) && body.length === 0)) await startThread();
-    if (body.length > 0) await Promise.race([runTurn(await inputOf(body), body.at(-1)!.id, input.through), stopped]);
+    if (body.length > 0) await untilStopped(runTurn(await inputOf(body), body.at(-1)!.id, input.through));
     if (command && name) {
       if (NEW_THREAD.has(name)) {
         await startThread();
-        outbox.push({ kind: "session", sessionId: threadId!, through: input.through });
+        outbox.push({ kind: "session", sessionId: threadId!, through: input.through, pending: true, promptHash: hash });
       } else if (name === "/compact") {
         const mark = startedTurns.length;
         const compacting = new Promise<string>((resolve) => {
@@ -667,11 +691,11 @@ async function converse(
           check();
         });
         await server.request("thread/compact/start", { threadId });
-        outbox.push({ kind: "session", sessionId: threadId!, through: input.through });
-        const turn = await Promise.race([compacting.then(waitTurn), stopped]);
+        outbox.push({ kind: "session", sessionId: threadId!, through: input.through, promptHash: hash });
+        const turn = await untilStopped(compacting.then(waitTurn));
         if (turn.status === "failed") throw new Error(turn.error?.message || failure || NO_TURN_ANSWER);
       } else {
-        await Promise.race([runTurn([text(command)], last.id, input.through), stopped]);
+        await untilStopped(runTurn([text(command)], last.id, input.through));
       }
     }
     for (;;) {
@@ -679,7 +703,7 @@ async function converse(
       const next = queued.splice(0);
       if (next.length === 0) break;
       for (const entry of next) fold(entry.steer.id);
-      await Promise.race([runTurn(next.flatMap((entry) => entry.parts), next.at(-1)!.steer.id, null), stopped]);
+      await untilStopped(runTurn(next.flatMap((entry) => entry.parts), next.at(-1)!.steer.id, null));
     }
   } catch (error) {
     crashed = error;

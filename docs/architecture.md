@@ -581,11 +581,7 @@ The assistant's system prompt, its tool list and the Orbit Agent's tools, the co
 
 ### AI accounts
 
-`crm.ai_accounts` has one row per user and provider (`unique (user_id, provider)`, provider `chatgpt` only): `status` (`pending` or `connected`), the account email as `label`, the ChatGPT `account_id`, encrypted `access_token` and `refresh_token`, `expires_at`, the encrypted device sign-in state in `pending`, and `last_error`. It uses the same owner-only policy as the assistant tables.
-
-ChatGPT sign-in (`lib/ai-accounts/oauth.ts`) uses OpenAI's device flow on `auth.openai.com` with the Codex client id and `originator: orbit`. `startChatGptLogin` requests a user code and stores `{deviceAuthId, userCode, intervalMs, deadlineAt}` (15 minutes) encrypted in `pending`. The Settings card calls `pollChatGptLogin` at the given interval (at least two seconds): 403 or 404 means still waiting; on success it swaps the authorisation code and verifier for tokens at `/oauth/token` with redirect `https://auth.openai.com/deviceauth/callback`. The `chatgpt_account_id` claim is required and `email` becomes the label. `aiAccess` locks the row, returns the decrypted token when more than two minutes are left, otherwise refreshes and saves, or writes `last_error` and throws. `complete` retries once with a forced refresh after a 401.
-
-The ChatGPT provider builds a Responses API request: the system prompt as `instructions`, the chat as input items, tools with `strict: false` (plus `{type: "web_search"}` when on), `parallel_tool_calls`, `reasoning {effort, summary: "auto"}`, `include: ["reasoning.encrypted_content"]`, `store: false` and `stream: true`. Output items are saved as `provider_state` and replayed on later rounds of the same model so encrypted reasoning carries over.
+Claude and ChatGPT account models run on Orbit Agent (see `docs/assistant.md`). `crm.ai_companions.accounts` holds what the agent last reported (`claude`, `codex`, `codexApiKey`), `codex_rules` the commands Codex always runs (from its `rules/default.rules`) and `rule_removals` the ones removed in Settings that the agent hasn't deleted yet. `crm.ai_accounts` is kept, because older migrations' functions refer to it, but no longer used for ChatGPT: the migration that moved ChatGPT to Codex deleted its `chatgpt` rows. `lib/ai-accounts` and `lib/assistant/providers/chatgpt.ts` stay until the API models are removed.
 
 ### MCP servers
 

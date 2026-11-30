@@ -6,7 +6,9 @@ export const MINIMUM_AGENT_VERSION = "2.1.0";
 
 export type AgentProvider = "claude" | "codex";
 
-export type AgentAccounts = { claude: boolean; codex: boolean };
+export type AgentAccounts = { claude: boolean; codex: boolean; codexApiKey?: boolean };
+
+export type AccountsReport = Partial<AgentAccounts> & { rules?: string[][] };
 
 export type CompanionTool = {
   name: string;
@@ -40,7 +42,7 @@ export type CompanionRequest = {
   granted: GrantedPermission[];
 };
 
-export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; request: CompanionRequest };
+export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; sessionPending?: boolean; request: CompanionRequest };
 
 export type CompanionImage = { fileId: string; name: string; mediaType: string; url: string };
 
@@ -59,7 +61,7 @@ export type CompanionSteer = CompanionMessage;
 export type StepCall = { id: string; name: string; input: Record<string, unknown> };
 
 export type CompanionPost =
-  | { seq: number; kind: "session"; sessionId: string; through: number }
+  | { seq: number; kind: "session"; sessionId: string; through: number; pending?: boolean; promptHash?: string }
   | { seq: number; kind: "step"; key: string; text: string; calls: StepCall[] }
   | { seq: number; kind: "result"; key: string; name: string; content: string; isError: boolean; part: number; parts: number; length: number }
   | { seq: number; kind: "steered"; id: string };
@@ -76,6 +78,7 @@ export type CompanionPermission = {
   granted: GrantedPermission[];
   orbit: boolean;
   subagent: boolean;
+  callId?: string;
 };
 
 export type CompanionDecision =

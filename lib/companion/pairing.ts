@@ -22,11 +22,33 @@ export type CompanionSummary = {
   online: boolean;
   outdated: boolean;
   accounts: AgentAccounts;
+  rules: string[][];
 };
 
 export type AuthenticatedCompanion = { companionId: string; name: string; actor: UserActor; version: string | null };
 
-type CompanionRow = { id: string; name: string; created_at: Date | string; last_seen_at: Date | string | null; version: string | null; accounts: Record<string, unknown> | null };
+type CompanionRow = {
+  id: string;
+  name: string;
+  created_at: Date | string;
+  last_seen_at: Date | string | null;
+  version: string | null;
+  accounts: Record<string, unknown> | null;
+  codex_rules: unknown;
+  rule_removals: unknown;
+};
+
+const RULES_MAX = 1_000;
+const RULE_PARTS_MAX = 100;
+const RULE_PART_CHARS = 2_000;
+
+export function cleanRules(value: unknown): string[][] {
+  return (Array.isArray(value) ? value : []).slice(0, RULES_MAX).flatMap((rule) =>
+    Array.isArray(rule) && rule.length > 0 && rule.length <= RULE_PARTS_MAX && rule.every((part) => typeof part === "string" && part.length <= RULE_PART_CHARS) ? [rule as string[]] : [],
+  );
+}
+
+const ruleKey = (rule: string[]) => JSON.stringify(rule);
 
 function normaliseCode(code: string) {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -46,7 +68,11 @@ function summary(row: CompanionRow, now = Date.now()): CompanionSummary {
     lastSeenAt: lastSeen,
     online: Boolean(lastSeen && now - new Date(lastSeen).getTime() < ONLINE_WINDOW_MS),
     outdated: versionBefore(row.version, MINIMUM_AGENT_VERSION),
-    accounts: { claude: row.accounts?.claude === true, codex: row.accounts?.codex === true },
+    accounts: { claude: row.accounts?.claude === true, codex: row.accounts?.codex === true, codexApiKey: row.accounts?.codexApiKey === true },
+    rules: (() => {
+      const removed = new Set(cleanRules(row.rule_removals).map(ruleKey));
+      return cleanRules(row.codex_rules).filter((rule) => !removed.has(ruleKey(rule)));
+    })(),
   };
 }
 
@@ -66,7 +92,7 @@ export async function createPairingCode(actor: UserActor) {
 export async function listCompanions(actor: UserActor): Promise<CompanionSummary[]> {
   return withActor(actor, async (db) => {
     const result = await db.query<CompanionRow>(
-      `select id, name, created_at, last_seen_at, version, accounts from crm.ai_companions
+      `select id, name, created_at, last_seen_at, version, accounts, codex_rules, rule_removals from crm.ai_companions
        where user_id = $1 and revoked_at is null order by created_at`,
       [actor.userId],
     );
@@ -85,11 +111,49 @@ export async function companionOutdated(actor: UserActor) {
 }
 
 export async function saveAgentAccounts(auth: AuthenticatedCompanion, body: Record<string, unknown>) {
-  const accounts: AgentAccounts = { claude: body.claude === true, codex: body.codex === true };
-  await withActor(auth.actor, (db) =>
-    db.query("update crm.ai_companions set accounts = $2::jsonb where id = $1 and user_id = $3 and revoked_at is null", [auth.companionId, JSON.stringify(accounts), auth.actor.userId]),
-  );
-  return accounts;
+  const patch = Object.fromEntries((["claude", "codex", "codexApiKey"] as const).flatMap((key) => (typeof body[key] === "boolean" ? [[key, body[key]]] : [])));
+  const rules = Array.isArray(body.rules) ? cleanRules(body.rules) : null;
+  return withActor(auth.actor, async (db) => {
+    const result = await db.query<{ accounts: Record<string, unknown>; rule_removals: unknown }>(
+      `update crm.ai_companions set accounts = accounts || $2::jsonb, codex_rules = coalesce($3::jsonb, codex_rules)
+       where id = $1 and user_id = $4 and revoked_at is null
+       returning accounts, rule_removals`,
+      [auth.companionId, JSON.stringify(patch), rules ? JSON.stringify(rules) : null, auth.actor.userId],
+    );
+    if (rules && result.rows[0]) {
+      const present = new Set(rules.map(ruleKey));
+      const left = cleanRules(result.rows[0].rule_removals).filter((rule) => present.has(ruleKey(rule)));
+      await db.query("update crm.ai_companions set rule_removals = $2::jsonb where id = $1", [auth.companionId, JSON.stringify(left)]);
+    }
+    const accounts = result.rows[0]?.accounts ?? {};
+    return { claude: accounts.claude === true, codex: accounts.codex === true, codexApiKey: accounts.codexApiKey === true } satisfies AgentAccounts;
+  });
+}
+
+export async function ruleRemovals(auth: AuthenticatedCompanion) {
+  return withActor(auth.actor, async (db) => {
+    const result = await db.query<{ rule_removals: unknown }>("select rule_removals from crm.ai_companions where id = $1 and user_id = $2 and revoked_at is null", [
+      auth.companionId,
+      auth.actor.userId,
+    ]);
+    return cleanRules(result.rows[0]?.rule_removals);
+  });
+}
+
+export async function removeAgentRule(actor: UserActor, companionId: unknown, rule: unknown) {
+  const [wanted] = cleanRules([rule]);
+  if (typeof companionId !== "string" || !isUuid(companionId) || !wanted) throw notFound("rule");
+  await withActor(actor, async (db) => {
+    const result = await db.query<{ codex_rules: unknown; rule_removals: unknown }>(
+      "select codex_rules, rule_removals from crm.ai_companions where id = $1 and user_id = $2 and revoked_at is null for update",
+      [companionId, actor.userId],
+    );
+    const row = result.rows[0];
+    if (!row || !cleanRules(row.codex_rules).some((rule) => ruleKey(rule) === ruleKey(wanted))) throw notFound("rule");
+    const removals = cleanRules(row.rule_removals);
+    if (removals.some((rule) => ruleKey(rule) === ruleKey(wanted))) return;
+    await db.query("update crm.ai_companions set rule_removals = $2::jsonb where id = $1", [companionId, JSON.stringify([...removals, wanted])]);
+  });
 }
 
 export async function revokeCompanion(actor: UserActor, id: unknown) {

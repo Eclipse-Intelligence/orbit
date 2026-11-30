@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   return withApi(async () => {
     const auth = await requireCompanion(request);
-    const accounts = await saveAgentAccounts(auth, await readObject(request, 10_000));
+    const accounts = await saveAgentAccounts(auth, await readObject(request, 1_000_000));
     return Response.json({ ok: true, accounts }, { headers: NO_STORE });
   });
 }

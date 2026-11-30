@@ -872,7 +872,7 @@ A brand's published articles are its Eclipse client's content, read through `ecl
 
 ### Web search
 
-The globe button (Web) turns web search on for the chat, and the setting is saved with the chat. Gateway models get `web_search_options`, ChatGPT models the `web_search` tool, and Claude account models Claude Code's `WebSearch` tool. Up to 30 cited pages show as links under the reply. With web search off, the assistant says you can turn it on when a question needs the web.
+The globe button (Web) turns web search on for the chat, and the setting is saved with the chat. Gateway models get `web_search_options`, ChatGPT account models Codex's own web search, and Claude account models Claude Code's `WebSearch` tool. Up to 30 cited pages show as links under the reply. With web search off, the assistant says you can turn it on when a question needs the web.
 
 ### Tagging records with @
 
@@ -941,7 +941,7 @@ Claude in Orbit is Claude Code as it runs in a terminal. Each chat has its own C
 
 ChatGPT account models also run through Orbit Agent, using Codex with your ChatGPT plan. Install Codex on the Mac (`npm install -g @openai/codex`), then run `orbit-agent --login codex` (Settings › Connections shows the full command). It signs Codex in to ChatGPT in Orbit Agent's own Codex folder, `~/.config/orbit-agent/codex` (`CODEX_HOME`), separate from any Codex you use in Terminal. ChatGPT models appear in the picker once Orbit Agent reports Codex signed in.
 
-ChatGPT in Orbit is Codex as it runs in a terminal: each chat is one Codex thread, resumed every message, with Codex's own prompt, tools, compaction and approval rules, Orbit's instructions added, and Orbit's tools through a local MCP server on the Mac. Whenever Codex would ask in a terminal, Orbit shows a card. Orbit Agent removes `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL` from Codex's environment, so it uses your ChatGPT login. A chat keeps its provider: start a new chat to move between Claude and ChatGPT.
+ChatGPT in Orbit is Codex as it runs in a terminal: each chat is one Codex thread, resumed every message, with Codex's own prompt, tools, compaction and approval rules, Orbit's instructions added, and Orbit's tools through a local MCP server on the Mac. Whenever Codex would ask in a terminal, Orbit shows a card. Orbit Agent removes `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL` from Codex's environment, so it uses your ChatGPT login. A chat keeps its provider: start a new chat to move between Claude and ChatGPT. "Always allow" on a command saves a Codex rule that applies in every chat on that Mac (offered in Orbit only, never by email); Settings › Connections lists them under ChatGPT, with Remove. If Codex is signed in with an API key rather than ChatGPT, Settings says so and ChatGPT models stay off.
 
 ### Assistant and Orbit Agent routes
 

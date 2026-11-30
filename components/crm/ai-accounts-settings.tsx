@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { SettingsCard } from "@/components/crm/settings-ui";
-import { createPairingCodeAction, listCompanionsAction, revokeCompanionAction } from "@/app/(crm)/settings/ai-accounts";
+import { createPairingCodeAction, listCompanionsAction, removeAgentRuleAction, revokeCompanionAction } from "@/app/(crm)/settings/ai-accounts";
 import type { CompanionSummary } from "@/lib/companion/pairing";
 import { formatWhen } from "@/lib/companies";
 import { cn, GENERIC_ERROR } from "@/lib/utils";
@@ -87,6 +87,43 @@ function codexLogin(origin: string) {
   return `npx -y --package=${agentPackageUrl(origin)} orbit-agent --login codex`;
 }
 
+function RuleList({ companion }: { companion: CompanionSummary }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function remove(rule: string[]) {
+    const key = JSON.stringify(rule);
+    setBusy(key);
+    setError(null);
+    const result = await removeAgentRuleAction(companion.id, rule).catch(() => ({ error: GENERIC_ERROR }));
+    setBusy(null);
+    if (result.error) setError(result.error);
+    else router.refresh();
+  }
+
+  if (companion.rules.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="caption-style text-subtle leading-[1.4]">Commands Codex always runs on {companion.name}:</span>
+      <ul className="flex flex-col gap-2">
+        {companion.rules.map((rule) => {
+          const key = JSON.stringify(rule);
+          return (
+            <li key={key} className="flex items-center justify-between gap-3 rounded-lg bg-white/[0.03] px-3 py-2">
+              <code className="text-soft min-w-0 font-mono text-[12.5px] leading-5 break-all">{rule.join(" ")}</code>
+              <Button variant="ghost" size="sm" className="hit" disabled={busy !== null} onClick={() => remove(rule)} aria-label={`Remove the rule for ${rule.join(" ")}`}>
+                Remove
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      {error && <p role="alert" className="caption-style text-danger leading-[1.4]">{error}</p>}
+    </div>
+  );
+}
+
 function ChatGptRow({ companions }: { companions: CompanionSummary[] }) {
   const origin = useSyncExternalStore(
     noSubscription,
@@ -94,6 +131,8 @@ function ChatGptRow({ companions }: { companions: CompanionSummary[] }) {
     () => PRODUCTION_URL,
   );
   const signedIn = companions.find((companion) => companion.accounts.codex && companion.online) ?? companions.find((companion) => companion.accounts.codex);
+  const apiKey = !signedIn ? companions.find((companion) => companion.accounts.codexApiKey) : undefined;
+  const withRules = companions.filter((companion) => companion.rules.length > 0);
 
   return (
     <Row
@@ -105,9 +144,11 @@ function ChatGptRow({ companions }: { companions: CompanionSummary[] }) {
           ? signedIn.online
             ? `Signed in on ${signedIn.name}`
             : `Signed in on ${signedIn.name}, not running`
-          : companions.length > 0
-            ? "Not signed in on Orbit Agent"
-            : "Not connected"
+          : apiKey
+            ? `Codex on ${apiKey.name} uses an API key, not ChatGPT`
+            : companions.length > 0
+              ? "Not signed in on Orbit Agent"
+              : "Not connected"
       }
       detail="Through Codex on your Mac"
       action={null}
@@ -119,6 +160,9 @@ function ChatGptRow({ companions }: { companions: CompanionSummary[] }) {
           <CopyLine text={codexLogin(origin)} />
         </div>
       )}
+      {withRules.map((companion) => (
+        <RuleList key={companion.id} companion={companion} />
+      ))}
     </Row>
   );
 }
@@ -183,7 +227,9 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
       on={Boolean(online)}
       status={
         online
-          ? `Orbit Agent running on ${online.name}`
+          ? online.accounts.claude || online.outdated
+            ? `Orbit Agent running on ${online.name}`
+            : `Orbit Agent running on ${online.name}, Claude not signed in`
           : companions.length > 0
             ? "Orbit Agent paired, not running"
             : "Not connected"

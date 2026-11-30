@@ -1284,9 +1284,9 @@ describe("email jobs on Orbit Agent", () => {
     await runOnMac(mac, services, answer("Hi."));
     const row = await mailRow(email.messageId);
     await saveAgentAccounts(mac, { claude: true, codex: true });
-    await getAdminPool().query("update crm.assistant_conversations set model = 'chatgpt/gpt-6.1-sol', reasoning = 'high' where id = $1", [row.conversation_id]);
+    await getAdminPool().query("update crm.assistant_conversations set model = 'chatgpt/gpt-6.1-sol', reasoning = 'high', agent_provider = 'codex', agent_session_id = null, agent_watermark = 0 where id = $1", [row.conversation_id]);
     const next = await deliver(services, inbox, { subject: "Re: Codex", text: "Which one?", threadId: email.threadId });
-    assert.equal((await mailRow(next.messageId)).status, "working");
+    assert.equal((await mailRow(next.messageId)).status, "working", JSON.stringify(services.repliesTo(next.messageId).map((reply) => reply.body?.text)));
     const work = await claimJob(mac, 5_000);
     assert.equal(work.job.request.provider, "codex");
     assert.equal(work.job.request.model, "gpt-6.1-sol");
@@ -1296,6 +1296,41 @@ describe("email jobs on Orbit Agent", () => {
     await work.post({ kind: "step", key: "codex-answer", text: "Which one do you mean?" });
     await continueSession(work, services, mac, []);
     assert.match(String(services.repliesTo(next.messageId)[0].body?.text), /Which one do you mean\?/);
+    await saveAgentAccounts(mac, { claude: true, codex: false });
+  });
+
+  it("keeps the email caps of 8 per email and 24 per thread on a ChatGPT chat, and offers Codex's permanent rules only in Orbit", async () => {
+    const email = await deliver(services, inbox, { subject: "Codex caps", text: "Hello." });
+    await runOnMac(mac, services, answer("Hi."));
+    const row = await mailRow(email.messageId);
+    await saveAgentAccounts(mac, { claude: true, codex: true });
+    await getAdminPool().query("update crm.assistant_conversations set model = 'chatgpt/gpt-6.1-sol', reasoning = 'high', agent_provider = 'codex', agent_session_id = null, agent_watermark = 0 where id = $1", [row.conversation_id]);
+    const next = await deliver(services, inbox, { subject: "Re: Codex caps", text: "Add the tasks.", threadId: email.threadId });
+    const mail = await mailRow(next.messageId);
+    const work = await claimJob(mac, 5_000);
+    assert.equal(work.job.request.provider, "codex");
+    await work.open(Boolean(work.job.sessionId));
+    const ask = async (id: string, title: string) => {
+      const input = { title, sendToClickUp: false };
+      await work.post({ kind: "step", key: id, text: "", calls: [{ id, name: "mcp__orbit__create_task", input }] });
+      return work.ask({ toolUseId: id, toolName: "mcp__orbit__create_task", input });
+    };
+    await getAdminPool().query("update crm.agent_mail_messages set rounds = 7 where id = $1", [mail.id]);
+    assert.deepEqual(await ask("codex_cap_1", "Codex cap one"), { decision: { behavior: "allow" } });
+    assert.deepEqual(await ask("codex_cap_2", "Codex cap two"), { decision: null });
+    assert.equal((await listTasks(owner, { query: "Codex cap one" })).data.length, 1);
+    assert.equal((await listTasks(owner, { query: "Codex cap two" })).data.length, 0);
+    await getAdminPool().query("update crm.agent_mail_messages set rounds = 0 where id = $1", [mail.id]);
+    await getAdminPool().query("update crm.agent_mail_threads t set rounds = 24 from crm.agent_mail_messages m where m.id = $1 and t.mailbox_id = m.mailbox_id and t.thread_id = m.thread_id and t.user_id = m.user_id", [mail.id]);
+    assert.deepEqual(await ask("codex_cap_3", "Codex cap three"), { decision: null });
+    assert.equal((await listTasks(owner, { query: "Codex cap three" })).data.length, 0);
+
+    await work.post({ kind: "step", key: "codex_cmd", text: "", calls: [{ id: "codex_cmd", name: "exec_command", input: { command: "touch notes.md" } }] });
+    await work.ask({ toolUseId: "codex_cmd@job#1", callId: "codex_cmd", toolName: "exec_command", input: { command: "touch notes.md" }, granted: [{ type: "codexRule", command: ["touch", "notes.md"] }, { type: "codexSession" }] });
+    const card = (await getConversation(owner, row.conversation_id!)).messages.flatMap((message) => message.actions).find((action) => action.id === "codex_cmd@job#1")!;
+    assert.deepEqual(card.agent!.granted, [{ type: "codexSession" }]);
+    await work.complete();
+    await getAdminPool().query("update crm.agent_mail_threads t set rounds = 0 from crm.agent_mail_messages m where m.id = $1 and t.mailbox_id = m.mailbox_id and t.thread_id = m.thread_id and t.user_id = m.user_id", [mail.id]);
     await saveAgentAccounts(mac, { claude: true, codex: false });
   });
 
