@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { ApiError } from "./api";
 import { CONFIG_DIR } from "./config";
 import { LABEL, LOG_FILE, REPLACES_ENV } from "./launch";
+import { AGENT_VERSION, versionBefore } from "./release";
 
 export const UPDATE_EVERY_MS = 60 * 60_000;
 const UPDATE_FILE = join(CONFIG_DIR, "update.json");
-const PACKAGE_PATH = /^\/downloads\/orbit-agent-\d+\.\d+\.\d+\.tgz$/;
+const PACKAGE_PATH = /^\/downloads\/orbit-agent-(\d+\.\d+\.\d+)\.tgz$/;
+export const OUTDATED_RETRY_MS = 60_000;
 
 type Env = Record<string, string | undefined>;
 
@@ -16,6 +18,7 @@ export type UpdateDeps = {
   env: Env;
   platform: NodeJS.Platform;
   pid: number;
+  version?: string;
   now: () => number;
   lastAttempt: () => Promise<number | null>;
   saveAttempt: (time: number) => Promise<void>;
@@ -40,8 +43,9 @@ export function trustedPackageUrl(value: unknown, orbitUrl: string) {
     return null;
   }
   if (parsed.origin !== orbit.origin || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
-  if (!PACKAGE_PATH.test(parsed.pathname)) return null;
-  return parsed.href;
+  const version = PACKAGE_PATH.exec(parsed.pathname)?.[1];
+  if (!version) return null;
+  return { href: parsed.href, version };
 }
 
 export function installerArgs(packageUrl: string, orbitUrl: string) {
@@ -92,8 +96,9 @@ function reason(error: unknown) {
 export async function updateWhenOutdated(error: unknown, orbitUrl: string, deps: UpdateDeps) {
   if (!(error instanceof ApiError) || error.status !== 426) return false;
   if (!runningAsService(deps.env, deps.platform)) return false;
-  const packageUrl = trustedPackageUrl(error.details?.packageUrl, orbitUrl);
-  if (!packageUrl) return false;
+  const trusted = trustedPackageUrl(error.details?.packageUrl, orbitUrl);
+  if (!trusted || !versionBefore(deps.version ?? AGENT_VERSION, trusted.version)) return false;
+  const packageUrl = trusted.href;
   const now = deps.now();
   const last = await deps.lastAttempt().catch(() => null);
   if (last !== null && now >= last && now - last < UPDATE_EVERY_MS) return false;
@@ -127,4 +132,10 @@ export async function updateWhenOutdated(error: unknown, orbitUrl: string, deps:
   } finally {
     if (typeof output === "number") deps.closeLog(output);
   }
+}
+
+export async function afterOutdatedStart(error: unknown, orbitUrl: string, deps: UpdateDeps) {
+  if (await updateWhenOutdated(error, orbitUrl, deps)) return "updated" as const;
+  if (error instanceof ApiError && error.status === 426 && runningAsService(deps.env, deps.platform)) return "wait" as const;
+  return "stop" as const;
 }

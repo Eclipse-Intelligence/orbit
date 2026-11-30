@@ -3,10 +3,10 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { after, before, describe, it } from "node:test";
 import { ApiError, createApi } from "@/companion/src/api";
-import { LABEL, REPLACES_ENV, strayAgents } from "@/companion/src/launch";
+import { LABEL, REPLACES_ENV, START_GAP_MS, START_TRIES, startService, strayAgents } from "@/companion/src/launch";
 import { MINIMUM_AGENT_VERSION } from "@/companion/src/protocol";
 import { AGENT_VERSION, agentPackageUrl, versionBefore } from "@/companion/src/release";
-import { UPDATE_EVERY_MS, installerArgs, runningAsService, trustedPackageUrl, updateWhenOutdated, type UpdateDeps } from "@/companion/src/update";
+import { UPDATE_EVERY_MS, afterOutdatedStart, installerArgs, runningAsService, trustedPackageUrl, updateWhenOutdated, type UpdateDeps } from "@/companion/src/update";
 import { errorResponse } from "@/lib/api/http";
 import { OUTDATED_AGENT, requireCompanion } from "@/lib/companion/http";
 import { AGENT_START_COMMAND } from "@/lib/companion/pairing";
@@ -20,7 +20,7 @@ const HOUR = UPDATE_EVERY_MS;
 
 type Spawned = { command: string; args: string[]; options: SpawnOptions; unrefed: boolean };
 
-function fakes(input: { env?: Record<string, string | undefined>; platform?: NodeJS.Platform; now?: number; last?: number | null; fail?: Error } = {}) {
+function fakes(input: { env?: Record<string, string | undefined>; platform?: NodeJS.Platform; version?: string; now?: number; last?: number | null; fail?: Error } = {}) {
   let clock = input.now ?? 10 * HOUR;
   let last = input.last ?? null;
   const spawned: Spawned[] = [];
@@ -30,6 +30,7 @@ function fakes(input: { env?: Record<string, string | undefined>; platform?: Nod
     env: input.env ?? { XPC_SERVICE_NAME: LABEL, PATH: "/opt/homebrew/bin:/usr/bin" },
     platform: input.platform ?? "darwin",
     pid: 4242,
+    version: input.version ?? "2.1.0",
     now: () => clock,
     lastAttempt: async () => last,
     saveAttempt: async (time) => {
@@ -158,8 +159,8 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
       assert.equal(await updateWhenOutdated(new ApiError(OUTDATED_AGENT, 426, { packageUrl }), ORBIT, run.deps), false, String(packageUrl));
       assert.equal(run.spawned.length, 0, String(packageUrl));
     }
-    assert.equal(trustedPackageUrl("https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz", `${ORBIT}`), "https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz");
-    assert.equal(trustedPackageUrl("http://localhost:3000/downloads/orbit-agent-2.2.0.tgz", "http://localhost:3000"), "http://localhost:3000/downloads/orbit-agent-2.2.0.tgz");
+    assert.deepEqual(trustedPackageUrl("https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz", `${ORBIT}`), { href: "https://orbit.geteclipse.co/downloads/orbit-agent-9.9.9.tgz", version: "9.9.9" });
+    assert.deepEqual(trustedPackageUrl("http://localhost:3000/downloads/orbit-agent-2.2.0.tgz", "http://localhost:3000"), { href: "http://localhost:3000/downloads/orbit-agent-2.2.0.tgz", version: "2.2.0" });
     assert.equal(trustedPackageUrl("http://localhost:3001/downloads/orbit-agent-2.2.0.tgz", "http://localhost:3000"), null);
 
     const noDetails = fakes();
@@ -199,6 +200,65 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
     };
     assert.equal(await updateWhenOutdated(outdated(), ORBIT, unsaved.deps), false);
     assert.equal(unsaved.spawned.length, 0);
+  });
+
+  it("only installs a version newer than its own", async () => {
+    for (const version of ["2.2.0", "2.3.0", "10.0.0"]) {
+      const run = fakes({ version });
+      assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), false, version);
+      assert.equal(run.spawned.length, 0, version);
+      assert.equal(run.last(), null, version);
+    }
+    const older = fakes({ version: "2.1.9" });
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, older.deps), true);
+    const unset = fakes();
+    delete unset.deps.version;
+    assert.equal(await updateWhenOutdated(outdated(), ORBIT, unset.deps), false);
+  });
+
+  it("waits and retries at start-up as the service, but a Terminal run stops with the command", async () => {
+    const service = fakes();
+    assert.equal(await afterOutdatedStart(outdated(), ORBIT, service.deps), "updated");
+    service.advance(30_000);
+    assert.equal(await afterOutdatedStart(outdated(), ORBIT, service.deps), "wait");
+    assert.equal(service.spawned.length, 1);
+    service.advance(HOUR);
+    assert.equal(await afterOutdatedStart(outdated(), ORBIT, service.deps), "updated");
+    const failing = fakes({ fail: new Error("spawn npx ENOENT") });
+    assert.equal(await afterOutdatedStart(outdated(), ORBIT, failing.deps), "wait");
+    const untrusted = fakes();
+    assert.equal(await afterOutdatedStart(outdated("https://evil.example/downloads/orbit-agent-9.9.9.tgz"), ORBIT, untrusted.deps), "wait");
+    assert.equal(await afterOutdatedStart(new ApiError("Couldn't reach Orbit.", 0), ORBIT, untrusted.deps), "stop");
+    const terminal = fakes({ env: { XPC_SERVICE_NAME: "0" } });
+    assert.equal(await afterOutdatedStart(outdated(), ORBIT, terminal.deps), "stop");
+    assert.equal(terminal.spawned.length, 0);
+  });
+
+  it("keeps trying to start the service while macOS finishes stopping the old one", async () => {
+    const calls: string[][] = [];
+    const waits: number[] = [];
+    let bootstraps = 0;
+    const flaky = (args: string[]) => {
+      calls.push(args);
+      if (args[0] === "bootstrap") bootstraps += 1;
+      return args[0] === "bootstrap" && bootstraps === 3;
+    };
+    assert.equal(await startService(flaky, "gui/501", "/p.plist", async (ms) => void waits.push(ms)), true);
+    assert.deepEqual(calls, [
+      ["bootstrap", "gui/501", "/p.plist"],
+      ["load", "-w", "/p.plist"],
+      ["bootstrap", "gui/501", "/p.plist"],
+      ["load", "-w", "/p.plist"],
+      ["bootstrap", "gui/501", "/p.plist"],
+    ]);
+    assert.deepEqual(waits, [START_GAP_MS, START_GAP_MS]);
+
+    const broken: string[][] = [];
+    const brokenWaits: number[] = [];
+    assert.equal(await startService((args) => (broken.push(args), false), "gui/501", "/p.plist", async (ms) => void brokenWaits.push(ms)), false);
+    assert.equal(broken.length, START_TRIES * 2);
+    assert.equal(brokenWaits.length, START_TRIES - 1);
+    assert.ok(START_TRIES * START_GAP_MS >= 5_000);
   });
 
   it("lets the new installer stop the old service it replaces", () => {

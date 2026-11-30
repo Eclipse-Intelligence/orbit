@@ -114,9 +114,25 @@ export async function installLaunchAgent(url: string) {
   const domain = `gui/${userInfo().uid}`;
   launchctl(["bootout", domain, PLIST]);
   stopStrayAgents();
-  if (!launchctl(["bootstrap", domain, PLIST]) && !launchctl(["load", "-w", PLIST])) {
+  if (!(await startService(launchctl, domain, PLIST))) {
     throw new Error(`macOS didn't start Orbit Agent. The setup file is at ${PLIST}.`);
   }
+}
+
+export const START_TRIES = 10;
+export const START_GAP_MS = 500;
+
+export async function startService(
+  run: (args: string[]) => boolean,
+  domain: string,
+  plist: string,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
+  for (let attempt = 1; attempt <= START_TRIES; attempt += 1) {
+    if (run(["bootstrap", domain, plist]) || run(["load", "-w", plist])) return true;
+    if (attempt < START_TRIES) await wait(START_GAP_MS);
+  }
+  return false;
 }
 
 export async function uninstallLaunchAgent() {
