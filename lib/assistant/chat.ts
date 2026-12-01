@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { AssistantError, type Source, type ToolCall } from "@/lib/assistant/types";
 import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, signInLine, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
-import { chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
+import { KeptForSweep, chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
 import { withoutMarkers } from "@/lib/assistant/untrusted";
@@ -46,7 +46,10 @@ import {
   companionWorking,
   enqueueCompanionJob,
   expireAgentCards,
+  expireStaleConversationJobs,
   failureReply,
+  STOPPED_SINCE_MESSAGE,
+  StoppedConversation,
   readCompanionJob,
 } from "@/lib/companion/jobs";
 import {
@@ -365,6 +368,7 @@ export async function getConversation(actor: UserActor, id: string) {
     await readConversation(db, actor, id);
     return readMessages(db, id);
   });
+  await expireStaleConversationJobs(actor, id);
   await settleStuckActions(actor, before);
   return withActor(actor, async (db) => {
     const conversation = await readConversation(db, actor, id);
@@ -391,13 +395,22 @@ export async function getConversation(actor: UserActor, id: string) {
 }
 
 export async function deleteConversation(actor: UserActor, id: string, fetchImpl: typeof fetch = fetch) {
-  const files = await withActor(actor, async (db) => {
+  const removeConversation = (db: Db) => db.query("delete from crm.assistant_conversations where id = $1", [id]);
+  const whole = await withActor(actor, async (db) => {
     await readConversation(db, actor, id);
-    const removed = await db.query<{ id: string }>("delete from crm.chat_files where conversation_id = $1 returning id", [id]);
-    await db.query("delete from crm.assistant_conversations where id = $1", [id]);
-    return removed.rows.map((row) => row.id);
+    const files = await db.query<{ id: string }>("delete from crm.chat_files where conversation_id = $1 returning id", [id]);
+    await removeConversation(db);
+    if (!(await removeChatObjects(files.rows.map((row) => row.id), fetchImpl))) throw new KeptForSweep();
+    return true;
+  }).catch((error) => {
+    if (error instanceof KeptForSweep) return false;
+    throw error;
   });
-  await removeChatObjects(files, fetchImpl);
+  if (whole) return;
+  await withActor(actor, async (db) => {
+    await readConversation(db, actor, id);
+    await removeConversation(db);
+  });
 }
 
 export const KEEPS_CLAUDE = "This chat uses Claude. Start a new chat to use ChatGPT.";
@@ -618,7 +631,8 @@ export async function refusedWrites(actor: UserActor, writes: ToolCall[], switch
       refused.set(call.id, { error: hidden, field: null });
       continue;
     }
-    const timing = resolveToolCall(call.function.name, parseArgs(call.function.arguments));
+    const args = withoutMarkers(parseArgs(call.function.arguments));
+    const timing = resolveToolCall(call.function.name, args);
     const timingRefusal = timing ? await taskTimingRefusalFor(actor, timing.name, timing.args) : null;
     if (timingRefusal) {
       refused.set(call.id, timingRefusal);
@@ -634,12 +648,12 @@ export async function refusedWrites(actor: UserActor, writes: ToolCall[], switch
       refused.set(call.id, repeatRefusal);
       continue;
     }
-    const unusable = toolRefusal(call.function.name, parseArgs(call.function.arguments));
+    const unusable = toolRefusal(call.function.name, args);
     if (unusable) {
       refused.set(call.id, { error: unusable, field: null });
       continue;
     }
-    const reason = await crossWorkspaceRefusal(actor, call.function.name, parseArgs(call.function.arguments)).catch(() => null);
+    const reason = await crossWorkspaceRefusal(actor, call.function.name, args).catch(() => null);
     if (reason) refused.set(call.id, { error: reason, field: "workspace" });
   }
   return refused;
@@ -871,7 +885,11 @@ async function runCompanionTurn(
       agentMailId: headless?.agentMailId ?? null,
       switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, mcp: prompt.tools.mcp === true },
     },
-  );
+  ).catch((error) => {
+    if (error instanceof StoppedConversation) return null;
+    throw error;
+  });
+  if (!jobId) return;
   if (headless) {
     headless.queued?.({ jobId, online });
     return;
@@ -951,14 +969,15 @@ type TurnOptions = { deadline: number; fetchImpl?: typeof fetch; signal?: AbortS
 
 async function turnMarker(actor: UserActor, conversationId: string) {
   return withActor(actor, async (db) => {
-    const result = await db.query<{ stopped_at: Date | null; last_user: string | null }>(
+    const result = await db.query<{ stopped_at: Date | null; last_user: string | null; stopped: boolean }>(
       `select c.stopped_at,
-         (select m.id from crm.assistant_messages m where m.conversation_id = c.id and m.role = 'user' and m.steering is null order by m.seq desc limit 1) as last_user
+         (select m.id from crm.assistant_messages m where m.conversation_id = c.id and m.role = 'user' and m.steering is null order by m.seq desc limit 1) as last_user,
+         ${STOPPED_SINCE_MESSAGE} as stopped
        from crm.assistant_conversations c where c.id = $1`,
       [conversationId],
     );
     const row = result.rows[0];
-    return row ? `${row.stopped_at ? new Date(row.stopped_at).toISOString() : ""}|${row.last_user ?? ""}` : "";
+    return { marker: row ? `${row.stopped_at ? new Date(row.stopped_at).toISOString() : ""}|${row.last_user ?? ""}` : "", stopped: row?.stopped === true };
   });
 }
 
@@ -998,7 +1017,7 @@ export async function chatDefaults(actor: UserActor) {
 export async function stopConversation(actor: UserActor, id: string) {
   await withActor(actor, async (db) => {
     await readConversation(db, actor, id);
-    await db.query("update crm.assistant_conversations set stopped_at = now() where id = $1", [id]);
+    await db.query("update crm.assistant_conversations set stopped_at = now(), turn_runner = null, turn_until = null where id = $1", [id]);
     await cancelConversationJobs(db, id);
     await expireAgentCards(db, { conversationId: id });
     await moveWaiting(db, id, null);
@@ -1007,14 +1026,15 @@ export async function stopConversation(actor: UserActor, id: string) {
 
 async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Emit, options: TurnOptions) {
   const baseline = await turnMarker(actor, conversation.id).catch(() => null);
+  if (baseline?.stopped) return false;
   const stop = new AbortController();
   const watch =
     baseline === null
       ? null
       : setInterval(() => {
           void turnMarker(actor, conversation.id).then(
-            (marker) => {
-              if (marker !== baseline) stop.abort();
+            (latest) => {
+              if (latest.marker !== baseline.marker) stop.abort();
             },
             () => undefined,
           );

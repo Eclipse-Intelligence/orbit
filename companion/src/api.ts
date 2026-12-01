@@ -49,6 +49,7 @@ export function createApi(baseUrl: string, token: string | null, fetchImpl: type
       const details = payload?.error?.details;
       throw new ApiError(payload?.error?.message ?? `Orbit returned ${response.status}.`, response.status, details && typeof details === "object" && !Array.isArray(details) ? (details as Record<string, unknown>) : null);
     }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new ApiError(`Couldn't reach Orbit at ${baseUrl}.`, 0);
     return payload as T;
   }
 

@@ -3,11 +3,11 @@ import { cleanName, cleanType, megabytes, storageFailure } from "@/lib/crm/email
 import { CrmError } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { Provenance, UserActor } from "@/lib/crm/types";
-import { query } from "@/lib/db/pool";
+import { appTransaction } from "@/lib/db/pool";
 import { fileText, hasReadableText, isAudio } from "@/lib/knowledge/indexing";
 import { CONTENT_LIMIT } from "@/lib/knowledge/limits";
 import { addKnowledgeFile, READ_WINDOW, type KnowledgeTarget } from "@/lib/knowledge/store";
-import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, removeObjects, signedUploadUrl, storageConfigured } from "@/lib/storage";
+import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, REMOVE_IN_TRANSACTION_MS, removeObjects, signedUploadUrl, storageConfigured } from "@/lib/storage";
 
 const CHAT_FILES_MAX = 10;
 
@@ -101,19 +101,28 @@ function fileIds(ids: unknown) {
   return [...new Set(list as string[])];
 }
 
+export class KeptForSweep extends Error {}
+
 export async function discardChatFiles(actor: UserActor, ids: unknown, fetchImpl: typeof fetch = fetch) {
   const wanted = fileIds(ids);
   if (wanted.length === 0) return;
-  const removed = await withActor(actor, async (db) => {
+  await withActor(actor, async (db) => {
     const result = await db.query<{ id: string }>("delete from crm.chat_files where id = any($1::uuid[]) and message_id is null returning id", [wanted]);
-    return result.rows.map((row) => row.id);
+    if (!(await removeChatObjects(result.rows.map((row) => row.id), fetchImpl))) throw new KeptForSweep();
+  }).catch((error) => {
+    if (!(error instanceof KeptForSweep)) throw error;
   });
-  await removeChatObjects(removed, fetchImpl);
 }
 
 export async function removeChatObjects(ids: string[], fetchImpl: typeof fetch = fetch) {
-  if (ids.length === 0 || !storageConfigured()) return;
-  await removeObjects(ids.map(chatFileKey), fetchImpl).catch((error) => console.error("Chat file cleanup failed", error));
+  if (ids.length === 0 || !storageConfigured()) return true;
+  try {
+    await removeObjects(ids.map(chatFileKey), fetchImpl, "attachments", { timeoutMs: REMOVE_IN_TRANSACTION_MS });
+    return true;
+  } catch (error) {
+    console.error("Chat file cleanup failed", error);
+    return false;
+  }
 }
 
 export async function chatFilesFor(actor: UserActor, ids: unknown): Promise<ChatFile[]> {
@@ -176,10 +185,12 @@ export async function readChatFile(actor: UserActor, id: string, offset = 0, fet
       throw new CrmError("invalid_input", `${row.name} is a recording. Orbit can't transcribe it in the chat, but adding it to Knowledge does.`, 400);
     }
     if (!hasReadableText(row.name, row.content_type)) throw new CrmError("invalid_input", `Can't read text from ${row.name}. Use ${READABLE}.`, 400);
-    const text = (await fileText(await fileBytes(row, fetchImpl), row.name, row.content_type))?.trim();
+    const text = (await fileText(await fileBytes(row, fetchImpl), row.name, row.content_type))?.replace(/\u0000/g, "").trim();
     if (!text) throw new CrmError("invalid_input", `Orbit found no text in ${row.name}. It may be a scan or a picture of text.`, 400);
     content = text.slice(0, CONTENT_LIMIT);
-    await withActor(actor, (db) => db.query("update crm.chat_files set content = $2 where id = $1", [row.id, content]));
+    await withActor(actor, (db) => db.query("update crm.chat_files set content = $2 where id = $1", [row.id, content])).catch((error) =>
+      console.error("Couldn't keep a chat file's text", error),
+    );
   }
   const start = Math.min(Math.max(0, Math.floor(offset)), content.length);
   const text = content.slice(start, start + READ_WINDOW);
@@ -210,8 +221,10 @@ export async function addChatFileToKnowledge(
 
 export async function sweepChatFiles(fetchImpl: typeof fetch = fetch) {
   if (!storageConfigured()) return 0;
-  const stale = await query<{ id: string }>("select * from private.claim_stale_chat_files($1)", [200]);
-  const ids = stale.rows.map((row) => row.id);
-  await removeObjects(ids.map(chatFileKey), fetchImpl);
-  return ids.length;
+  return appTransaction(async (db) => {
+    const claimed = await db.query<{ id: string }>("select * from private.claim_stale_chat_files($1)", [200]);
+    const ids = claimed.rows.map((row) => row.id);
+    await removeObjects(ids.map(chatFileKey), fetchImpl, "attachments", { timeoutMs: REMOVE_IN_TRANSACTION_MS });
+    return ids.length;
+  });
 }

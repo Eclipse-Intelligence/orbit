@@ -63,6 +63,8 @@ function firstPath(input: Record<string, unknown>) {
 }
 
 export function agentToolDetail(name: string, input: Record<string, unknown>) {
+  const network = networkOnly(name, input);
+  if (network) return network;
   if (name === "apply_patch") {
     const path = firstPath(input);
     return typeof path === "string" && path.trim() ? oneLine(path) : null;
@@ -72,7 +74,13 @@ export function agentToolDetail(name: string, input: Record<string, unknown>) {
   return typeof value === "string" && value.trim() ? oneLine(value) : null;
 }
 
+function networkOnly(name: string, input: Record<string, unknown>) {
+  return name === "exec_command" && !(typeof input.command === "string" && input.command.trim()) && typeof input.network === "string" && input.network.trim() ? oneLine(input.network.trim().split(/\s+/).at(-1)!) : null;
+}
+
 export function agentToolLabel(name: string, input: Record<string, unknown> = {}) {
+  const network = networkOnly(name, input);
+  if (network) return `Using the network: ${network}`;
   const server = /^mcp__(.+?)__(.+)$/.exec(name);
   const base = LABELS[name] ?? (server ? `${server[1]}: ${server[2]}` : name.startsWith("agent_") ? "Working with a subagent" : name);
   const detail = agentToolDetail(name, input);

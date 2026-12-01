@@ -56,3 +56,8 @@ export function shapeFor(input: unknown): Record<string, z.ZodType> {
     Object.entries(properties).map(([key, value]) => [key, required.has(key) ? zodFor(value) : optional(value)]),
   );
 }
+
+export function inputProblem(tool: { name: string; parameters: unknown }, input: unknown) {
+  const checked = z.object(shapeFor(tool.parameters)).safeParse(input);
+  return checked.success ? null : `Invalid arguments for ${tool.name}, so nothing ran. Fix them and call it again.\n${z.prettifyError(checked.error)}`;
+}

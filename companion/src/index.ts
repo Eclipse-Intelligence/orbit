@@ -5,6 +5,8 @@ import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { ApiError, createApi, type Api } from "./api";
 import { CODEX_MISSING, spawnTransport, startAppServer, type AppServer } from "./app-server";
+import { withDeadline } from "./deadline";
+import { createDrafts } from "./drafts";
 import { codexEnv, readCodexAccount, runCodexSession, type CodexAccount } from "./codex";
 import { CLAUDE_DIR, CODEX_DIR, chatFolder, clearConfig, loadConfig, prepareChats, prepareClaude, prepareCodex, saveConfig, sessionFileExists } from "./config";
 import { installLaunchAgent, LOG_FILE, uninstallLaunchAgent } from "./launch";
@@ -79,9 +81,8 @@ async function claudeAccount(cwd: string): Promise<AccountInfo> {
     prompt: idle(),
     options: { cwd, settingSources: [], tools: [], env: cleanEnv(process.env), persistSession: false },
   });
-  const timer = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Claude Code didn't respond.")), ACCOUNT_TIMEOUT_MS));
   try {
-    return await Promise.race([session.accountInfo(), timer]);
+    return await withDeadline(session.accountInfo(), ACCOUNT_TIMEOUT_MS, "Claude Code didn't respond.");
   } finally {
     release();
     session.close();
@@ -122,23 +123,18 @@ async function claudeStatus(cwd: string): Promise<AccountInfo | null | undefined
   return signedIn(account) ? account : null;
 }
 
-function startCodex(cwd: string): Promise<AppServer> {
-  return startAppServer(spawnTransport({ cwd, env: codexEnv(process.env, CODEX_DIR) }));
+function startCodex(cwd: string, signal?: AbortSignal): Promise<AppServer> {
+  return startAppServer(spawnTransport({ cwd, env: codexEnv(process.env, CODEX_DIR) }), { signal });
 }
 
 async function codexStatus(cwd: string): Promise<CodexAccount | undefined> {
   let server: AppServer | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     server = await startCodex(cwd);
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Codex didn't respond.")), ACCOUNT_TIMEOUT_MS);
-    });
-    return await Promise.race([readCodexAccount(server), late]);
+    return await withDeadline(readCodexAccount(server), ACCOUNT_TIMEOUT_MS, "Codex didn't respond.");
   } catch {
     return undefined;
   } finally {
-    if (timer) clearTimeout(timer);
     server?.close();
   }
 }
@@ -220,32 +216,8 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     if (isCancelled(error)) cancel.abort();
   };
   const beat = setInterval(() => void api.heartbeat(job.id).catch(cancelled), HEARTBEAT_MS);
-  let pending: string | null = null;
-  let sending = false;
-  let waiting: ReturnType<typeof setTimeout> | null = null;
-  let lastSent = 0;
-  const flush = () => {
-    if (sending || waiting || pending === null || cancel.signal.aborted) return;
-    const wait = DRAFT_EVERY_MS - (Date.now() - lastSent);
-    if (wait > 0) {
-      waiting = setTimeout(() => {
-        waiting = null;
-        flush();
-      }, wait);
-      return;
-    }
-    const text = pending;
-    pending = null;
-    sending = true;
-    lastSent = Date.now();
-    void api
-      .draft(job.id, text)
-      .catch(cancelled)
-      .finally(() => {
-        sending = false;
-        if (pending !== null) flush();
-      });
-  };
+  void api.heartbeat(job.id).catch(cancelled);
+  const drafts = createDrafts({ send: (text) => api.draft(job.id, text).catch(cancelled), everyMs: DRAFT_EVERY_MS, stopped: () => cancel.signal.aborted });
   let steering = true;
   let finish = () => {};
   const done = new Promise<void>((resolve) => {
@@ -260,7 +232,10 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     const folder = await chatFolder(chats, job.conversationId);
     const sessionApi: SessionApi = {
       open: (sessionFound) => api.open(job.id, sessionFound),
-      steps: (posts) => api.steps(job.id, posts),
+      steps: async (posts) => {
+        await drafts.settle();
+        return api.steps(job.id, posts);
+      },
       permission: (permission) => api.permission(job.id, permission),
       wait: (toolUseId) => api.wait(job.id, toolUseId),
       tool: (call) => api.tool(job.id, call),
@@ -281,10 +256,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
       signal: cancel.signal,
       fatal: isCancelled,
       onTool: (name: string) => log(`  ${name}`),
-      onDraft: (text: string) => {
-        pending = text;
-        flush();
-      },
+      onDraft: drafts.set,
       api: sessionApi,
     };
     const ending =
@@ -305,8 +277,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     await api.fail(job.id, message).catch(() => undefined);
   } finally {
     clearInterval(beat);
-    if (waiting) clearTimeout(waiting);
-    pending = null;
+    drafts.stop();
     running.delete(job.id);
     finish();
   }
@@ -363,7 +334,7 @@ async function serve(api: Api, chats: string, url: string) {
         if (job) await api.fail(job.id, STOPPED_ON_MAC, 5_000).catch(() => undefined);
         await hold();
       }
-      if (job) void handle(api, job, chats);
+      if (job && !running.has(job.id)) void handle(api, job, chats);
       else if (retryAfterMs && retryAfterMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfterMs, 60_000)));
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {

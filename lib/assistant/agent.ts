@@ -68,6 +68,7 @@ export type AgentCard = {
   decision?: CompanionDecision;
   delivered?: boolean;
   callId?: string;
+  subagent?: boolean;
 };
 
 export type AgentAnswer = { approve: boolean; always?: boolean; answers?: Record<string, string>; variant?: "send"; message?: string };
@@ -75,6 +76,7 @@ export type AgentAnswer = { approve: boolean; always?: boolean; answers?: Record
 export const EMAIL_QUESTION = "The user is answering by email, where they can't pick options. Put the question in your reply instead.";
 export const CARD_GONE = "That card has expired. Ask again.";
 export const CANT_RUN = "This change can't run because Orbit didn't keep what it would do. Ask again.";
+export const SUBAGENT_LINE = "Asked by a subagent.";
 export const REUSED_ID = "This tool use id was already used in an earlier turn, so nothing ran. Call the tool again.";
 
 const ORBIT_PREFIX = "mcp__orbit__";
@@ -189,11 +191,11 @@ export async function buildAgentInput(
   const body = command ? rows.slice(0, -1) : rows;
   const messages: CompanionMessage[] = [];
   if (body.some((row) => row.role === "user")) {
-    const anchor = anchorOf(body);
     const trailing = body.findLastIndex((row) => row.role !== "user") + 1;
     const latest = body.slice(trailing);
     const earlier = body.slice(0, trailing);
-    const block = anchor && latest.includes(anchor) ? await contextFor(db, conversationId, anchor, context, sentNotes) : "";
+    const anchor = anchorOf(latest);
+    const block = anchor ? await contextFor(db, conversationId, anchor, context, sentNotes) : "";
     const lastText = (row: MessageRow) => [agentUserContent(row), row === anchor ? block : ""].filter(Boolean).join("\n\n");
     let text: string;
     if (earlier.length === 0 && !context.email) {
@@ -215,12 +217,14 @@ export async function buildAgentInput(
       text = latest.map(lastText).join("\n\n");
       messages.push({ id: body.at(-1)!.id, text, images: await imagesOf(latest, fetchImpl), composed: true });
     } else {
-      const converted = chatMessages(body).map((message, index, all) =>
-        index === all.length - 1 && message.role === "user" && latest.length > 0 ? { ...message, content: lastText(latest.at(-1)!) } : message,
-      );
+      const converted = [...chatMessages(earlier), ...latest.map((row): TranscriptMessage => ({ role: "user", content: lastText(row) }))];
       const preface = earlier.some((row) => row.model === BRIEF_MESSAGE_MODEL) ? `${BRIEF_PREFACE}\n\n` : "";
-      text = `${preface}${buildPrompt(converted)}`;
-      messages.push({ id: body.at(-1)!.id, text, images: await imagesOf(body.filter((row) => row.role === "user"), fetchImpl), composed: true });
+      const contextOnly = command !== null && latest.length === 0;
+      text = `${preface}${buildPrompt(converted, { contextOnly })}`;
+      if (text.trim()) {
+        const images = await imagesOf(body.filter((row) => row.role === "user"), fetchImpl);
+        messages.push({ id: body.at(-1)!.id, text, images, composed: true, ...(contextOnly ? { query: false as const } : {}) });
+      }
     }
   }
   if (command) messages.push({ id: command.id, text: command.content.trim(), images: [], composed: false });
@@ -237,6 +241,7 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
       "select agent_watermark::text, agent_notes, agent_prompt_hash, agent_session_pending from crm.assistant_conversations where id = $1 for update",
       [conversation.id],
     );
+    await db.query("update crm.ai_companion_jobs set updated_at = now() where id = $1 and status = 'running' and finished_at is null", [jobId]);
     if (!sessionFound) {
       await db.query(
         "update crm.assistant_conversations set agent_session_id = null, agent_watermark = 0, agent_notes = null, agent_session_pending = false, agent_prompt_hash = null where id = $1",
@@ -300,7 +305,7 @@ async function applyPost(db: Db, actor: UserActor, job: { id: string; provider: 
   if (post.kind === "session") {
     await db.query(
       `update crm.assistant_conversations
-       set agent_notes = case when agent_session_id is distinct from $2 then null else agent_notes end,
+       set agent_notes = case when agent_session_id is not null and agent_session_id is distinct from $2 then null else agent_notes end,
          agent_prompt_hash = case when $5::text is not null then $5::text when agent_session_id is distinct from $2 then null else agent_prompt_hash end,
          agent_session_id = $2, agent_watermark = greatest(agent_watermark, $3::bigint),
          agent_session_pending = $4, agent_provider = $6
@@ -620,15 +625,16 @@ function settled(card: AssistantAction): CompanionDecision | null {
 type Placed = { existing: AssistantAction } | { card: AssistantAction; rowId: string };
 
 async function placeCard(
-  actor: UserActor,
+  auth: AuthenticatedCompanion,
   jobId: string,
   conversationId: string,
   toolUseId: string,
   decide: (db: Db) => Promise<AssistantAction>,
   stepCallId = toolUseId,
 ): Promise<Placed> {
+  const actor = auth.actor;
   return withActor(actor, async (db) => {
-    await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [jobId]);
+    await lockRunningJob(db, auth, jobId);
     const found = await db.query<{ actions: AssistantAction[] | null }>(
       "select actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1",
       [conversationId, JSON.stringify([{ id: toolUseId }])],
@@ -684,13 +690,15 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
       jobId,
       kind,
       input: permission.input,
+      ...(permission.subagent ? { subagent: true } : {}),
       ...(kind === "tool" && granted.length > 0 ? { granted } : {}),
       ...(permission.callId ? { callId: permission.callId } : {}),
       ...(questions ? { questions } : {}),
       ...(plan !== undefined ? { plan } : {}),
     },
   };
-  const placed = await placeCard(actor, jobId, conversationId, permission.toolUseId, async () => card, permission.callId ?? permission.toolUseId);
+  const shown = permission.subagent ? { ...card, lines: [...card.lines, SUBAGENT_LINE] } : card;
+  const placed = await placeCard(auth, jobId, conversationId, permission.toolUseId, async () => shown, permission.callId ?? permission.toolUseId);
   if ("existing" in placed) return answerExisting(placed.existing, jobId);
   if (email) emailContinuesLater(actor, jobId);
   return { decision: null };
@@ -729,11 +737,13 @@ async function orbitPermission(
   const refused = (await refusedWrites(actor, [call], switches)).get(call.id);
   if (refused) return { decision: { behavior: "deny", message: toolJson(refused) } };
   const rows = await conversationRows(actor, conversationId);
-  const card = await actionCard(actor, call, rows);
+  const proposed = await actionCard(actor, call, rows);
+  const card = permission.subagent ? { ...proposed, lines: [...proposed.lines, SUBAGENT_LINE] } : proposed;
   const fence = turnFence(rows, conversationId);
-  const agent: AgentCard = { jobId, kind: "orbit", call: { name, arguments: call.function.arguments } };
-  const unattended = await editsWithoutApproval(actor, name, permission.input).catch(() => false);
-  const resolved = resolveToolCall(name, permission.input);
+  const agent: AgentCard = { jobId, kind: "orbit", call: { name, arguments: call.function.arguments }, ...(permission.subagent ? { subagent: true } : {}) };
+  const executed = withoutMarkers(permission.input);
+  const unattended = await editsWithoutApproval(actor, name, executed).catch(() => false);
+  const resolved = resolveToolCall(name, executed);
   const allowed =
     !unattended &&
     job.agent_mail_id !== null &&
@@ -745,7 +755,7 @@ async function orbitPermission(
         ownedDocs: await ownedDocs(db, actor, docIdsIn([{ name: resolved.name, args: resolved.args }])),
       }),
     ));
-  const placed = await placeCard(actor, jobId, conversationId, call.id, async (db) => {
+  const placed = await placeCard(auth, jobId, conversationId, call.id, async (db) => {
     const running: AssistantAction = { ...card, status: "running", startedAt: new Date().toISOString(), agent };
     if (unattended) return { ...running, unattended: true };
     if (allowed && (await takeEmailRound(db, job.agent_mail_id!))) return running;

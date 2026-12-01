@@ -2,9 +2,9 @@ import { withActor } from "@/lib/crm/context";
 import { CrmError, notSetUp, tooMany } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
-import { query } from "@/lib/db/pool";
+import { appTransaction } from "@/lib/db/pool";
 import type { MailAttachment } from "@/lib/microsoft/oauth";
-import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, removeObjects, signedUploadUrl, storageConfigured, StorageError } from "@/lib/storage";
+import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, REMOVE_IN_TRANSACTION_MS, removeObjects, signedUploadUrl, storageConfigured, StorageError } from "@/lib/storage";
 
 const ATTACHMENT_MAX_COUNT = 10;
 
@@ -68,6 +68,15 @@ function attachmentIds(ids: unknown) {
   return [...new Set(list as string[])];
 }
 
+function expired() {
+  return new CrmError("not_found", "An attachment has expired. Attach it again.", 404, { field: "attachments" });
+}
+
+async function attachmentGone(actor: UserActor, id: string) {
+  const found = await withActor(actor, (db) => db.query("select 1 from crm.email_attachments where id = $1 for share", [id]));
+  return found.rowCount === 0;
+}
+
 async function attachmentRows(actor: UserActor, wanted: string[]) {
   const rows = await withActor(actor, async (db) => {
     const result = await db.query<{ id: string; name: string; content_type: string; size: number }>(
@@ -76,7 +85,7 @@ async function attachmentRows(actor: UserActor, wanted: string[]) {
     );
     return result.rows;
   });
-  if (rows.length !== wanted.length) throw new CrmError("not_found", "An attachment has expired. Attach it again.", 404, { field: "attachments" });
+  if (rows.length !== wanted.length) throw expired();
   const total = rows.reduce((sum, row) => sum + row.size, 0);
   if (total > ATTACHMENT_MAX_BYTES) {
     throw new CrmError("invalid_input", `Attachments are over the ${megabytes(ATTACHMENT_MAX_BYTES)} limit.`, 400, { field: "attachments" });
@@ -104,6 +113,7 @@ export async function loadAttachments(
     try {
       bytes = await readObject(row.id, fetchImpl);
     } catch (error) {
+      if (await attachmentGone(actor, row.id)) throw expired();
       throw new CrmError("invalid_input", `${row.name} didn't finish uploading. Attach it again.`, 400, { field: "attachments", cause: storageFailure(error).message });
     }
     if (bytes.byteLength !== row.size) throw new CrmError("invalid_input", `${row.name} didn't finish uploading. Attach it again.`, 400, { field: "attachments" });
@@ -207,17 +217,28 @@ export async function attachableFiles(actor: UserActor, ids: unknown, fetchImpl:
 export async function discardAttachments(actor: UserActor, ids: unknown, fetchImpl: typeof fetch = fetch) {
   const wanted = attachmentIds(ids);
   if (wanted.length === 0) return;
-  const removed = await withActor(actor, async (db) => {
+  const kept = new Error("kept for the sweep");
+  await withActor(actor, async (db) => {
     const result = await db.query<{ id: string }>("delete from crm.email_attachments where id = any($1::uuid[]) returning id", [wanted]);
-    return result.rows.map((row) => row.id);
+    const removed = result.rows.map((row) => row.id);
+    if (removed.length === 0) return;
+    try {
+      await removeObjects(removed, fetchImpl, "attachments", { timeoutMs: REMOVE_IN_TRANSACTION_MS });
+    } catch (error) {
+      console.error("Attachment cleanup failed", error);
+      throw kept;
+    }
+  }).catch((error) => {
+    if (error !== kept) throw error;
   });
-  await removeObjects(removed, fetchImpl).catch((error) => console.error("Attachment cleanup failed", error));
 }
 
 export async function sweepEmailAttachments(fetchImpl: typeof fetch = fetch) {
   if (!storageConfigured()) return 0;
-  const stale = await query<{ id: string }>("select * from private.claim_stale_email_attachments($1)", [200]);
-  const ids = stale.rows.map((row) => row.id);
-  await removeObjects(ids, fetchImpl);
-  return ids.length;
+  return appTransaction(async (db) => {
+    const claimed = await db.query<{ id: string }>("select * from private.claim_stale_email_attachments($1)", [200]);
+    const ids = claimed.rows.map((row) => row.id);
+    await removeObjects(ids, fetchImpl, "attachments", { timeoutMs: REMOVE_IN_TRANSACTION_MS });
+    return ids.length;
+  });
 }

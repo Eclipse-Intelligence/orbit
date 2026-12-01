@@ -4,10 +4,10 @@ import { deleteConversation, getConversation, type AssistantEvent } from "@/lib/
 import { discardChatFiles, prepareChatFile, readChatFile, sweepChatFiles } from "@/lib/assistant/files";
 import { describeAction, recordNames, runTool } from "@/lib/assistant/tools";
 import { createCompany } from "@/lib/crm/companies";
-import { sweepEmailAttachments } from "@/lib/crm/email-attachments";
+import { loadAttachments, sweepEmailAttachments } from "@/lib/crm/email-attachments";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
-import { resetStorageBucketCache } from "@/lib/storage";
+import { REMOVE_IN_TRANSACTION_MS, resetStorageBucketCache } from "@/lib/storage";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { createUser, queryAsUser, resetDatabase } from "./helpers";
 import { chatTurn, pairMac } from "./agent-helpers";
@@ -238,6 +238,150 @@ describe("chat files", () => {
     assert.deepEqual(left.sort(), [kept, fresh].sort());
     assert.ok(env.objects.has(`email-attachments/chat/${kept}`));
     assert.ok(!env.objects.has(`email-attachments/chat/${unsent}`));
+  });
+
+  it("never forgets a file whose stored copy couldn't be removed: every clean-up removes storage first and keeps the row for the sweep", async () => {
+    const env = storage();
+    let storageDown = true;
+    const flaky: typeof fetch = async (input, init) => {
+      if (storageDown && (init?.method ?? "GET") === "DELETE") return Response.json({ message: "Storage is down" }, { status: 503 });
+      return env.fetchImpl(input, init);
+    };
+    const stale = await upload(env, "Stale.txt", new TextEncoder().encode("Stale."), "text/plain");
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = $1", [stale]);
+    const attachment = (
+      await getAdminPool().query<{ id: string }>(
+        "insert into crm.email_attachments (workspace_id, user_id, name, size, created_at) values ($1, $2, 'Old.pdf', 10, now() - interval '3 days') returning id",
+        [owner.workspaceId, owner.userId],
+      )
+    ).rows[0].id;
+    env.objects.set(`email-attachments/${attachment}`, new Uint8Array([1]));
+    await assert.rejects(sweepChatFiles(flaky));
+    await assert.rejects(sweepEmailAttachments(flaky));
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = $1", [stale])).rowCount, 1, "a failed sweep keeps the chat file row");
+    assert.equal((await getAdminPool().query("select 1 from crm.email_attachments where id = $1", [attachment])).rowCount, 1, "a failed sweep keeps the attachment row");
+
+    const discarded = await upload(env, "Discard.txt", new TextEncoder().encode("Discard."), "text/plain");
+    await discardChatFiles(owner, [discarded], flaky);
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = $1", [discarded])).rowCount, 1, "a failed discard keeps the row");
+
+    const sent = await upload(env, "Sent.txt", new TextEncoder().encode("Sent."), "text/plain");
+    const { conversation } = await sendWith(owner, "With a file", [sent], env.fetchImpl);
+    await deleteConversation(owner, conversation.id, flaky);
+    assert.equal((await getAdminPool().query("select 1 from crm.assistant_conversations where id = $1", [conversation.id])).rowCount, 0, "the chat is still deleted");
+    const orphan = (await getAdminPool().query("select conversation_id, message_id from crm.chat_files where id = $1", [sent])).rows[0];
+    assert.deepEqual(orphan, { conversation_id: null, message_id: null }, "its file waits for the sweep");
+
+    storageDown = false;
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = any($1::uuid[])", [[discarded, sent]]);
+    for (let swept = 1; swept > 0; ) swept = await sweepChatFiles(flaky);
+    assert.ok((await sweepEmailAttachments(flaky)) >= 1);
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = any($1::uuid[])", [[stale, discarded, sent]])).rowCount, 0);
+    assert.equal((await getAdminPool().query("select 1 from crm.email_attachments where id = $1", [attachment])).rowCount, 0);
+    for (const id of [stale, discarded, sent]) assert.ok(!env.objects.has(`email-attachments/chat/${id}`));
+    assert.ok(!env.objects.has(`email-attachments/${attachment}`));
+  });
+
+  it("tells a send that lands while the sweep is removing its file that the file expired, never sending a file with no stored copy", async () => {
+    const env = storage();
+    const id = await upload(env, "Racing.txt", new TextEncoder().encode("Racing."), "text/plain");
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = $1", [id]);
+    let sending: Promise<unknown> | null = null;
+    const midDelete: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") === "DELETE" && !sending) {
+        sending = sendWith(owner, "Here it is", [id], env.fetchImpl).catch((error: unknown) => error);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      return env.fetchImpl(input, init);
+    };
+    assert.ok((await sweepChatFiles(midDelete)) >= 1);
+    const outcome: unknown = await (sending as Promise<unknown> | null);
+    assert.ok(outcome instanceof Error, "the send fails");
+    assert.match((outcome as Error).message, /A file has expired\. Attach it again\./);
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = $1", [id])).rowCount, 0);
+
+    const kept = await upload(env, "Kept racing.txt", new TextEncoder().encode("Kept."), "text/plain");
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = $1", [kept]);
+    let racing: Promise<unknown> | null = null;
+    const failing: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") === "DELETE") {
+        racing ??= sendWith(owner, "Kept one", [kept], env.fetchImpl);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return Response.json({ message: "Storage is down" }, { status: 503 });
+      }
+      return env.fetchImpl(input, init);
+    };
+    await assert.rejects(sweepChatFiles(failing));
+    await (racing as Promise<unknown> | null);
+    const row = (await getAdminPool().query<{ message_id: string | null }>("select message_id from crm.chat_files where id = $1", [kept])).rows[0];
+    assert.ok(row.message_id, "when storage fails the send goes ahead with the file");
+    assert.ok(env.objects.has(`email-attachments/chat/${kept}`));
+  });
+
+  it("tells an email send during the sweep that its attachment expired, and still says a missing upload didn't finish", async () => {
+    const env = storage();
+    const insert = async (name: string, age: string) => {
+      const id = (
+        await getAdminPool().query<{ id: string }>(
+          `insert into crm.email_attachments (workspace_id, user_id, name, size, created_at) values ($1, $2, $3, 3, now() - $4::interval) returning id`,
+          [owner.workspaceId, owner.userId, name, age],
+        )
+      ).rows[0].id;
+      return id;
+    };
+    const stale = await insert("Stale.pdf", "3 days");
+    env.objects.set(`email-attachments/${stale}`, new Uint8Array([1, 2, 3]));
+    let sending: Promise<unknown> | null = null;
+    const midDelete: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") === "DELETE" && !sending) {
+        const response = await env.fetchImpl(input, init);
+        sending = loadAttachments(owner, [stale], env.fetchImpl).catch((error: unknown) => error);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return response;
+      }
+      return env.fetchImpl(input, init);
+    };
+    assert.ok((await sweepEmailAttachments(midDelete)) >= 1);
+    const outcome: unknown = await (sending as Promise<unknown> | null);
+    assert.ok(outcome instanceof Error);
+    assert.equal((outcome as Error).message, "An attachment has expired. Attach it again.");
+
+    const fresh = await insert("Fresh.pdf", "0 seconds");
+    await assert.rejects(loadAttachments(owner, [fresh], env.fetchImpl), /Fresh\.pdf didn't finish uploading/);
+    env.objects.set(`email-attachments/${fresh}`, new Uint8Array([1, 2, 3]));
+    assert.equal((await loadAttachments(owner, [fresh], env.fetchImpl)).files[0].name, "Fresh.pdf");
+  });
+
+  it("gives up on stalled storage after a few seconds when a clean-up holds a database connection", async () => {
+    const env = storage();
+    const stalled: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") !== "DELETE") return env.fetchImpl(input, init);
+      return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true }));
+    };
+    const id = await upload(env, "Stalled.txt", new TextEncoder().encode("Stalled."), "text/plain");
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = $1", [id]);
+    for (const clean of [() => sweepChatFiles(stalled), () => sweepEmailAttachments(stalled), () => discardChatFiles(owner, [id], stalled)]) {
+      const started = Date.now();
+      await clean().catch(() => undefined);
+      const took = Date.now() - started;
+      assert.ok(took < REMOVE_IN_TRANSACTION_MS + 2_000, `took ${took}ms`);
+    }
+    assert.ok(REMOVE_IN_TRANSACTION_MS <= 5_000);
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = $1", [id])).rowCount, 1);
+  });
+
+  it("reads text files saved as UTF-16 and text with null characters in it", async () => {
+    const env = storage();
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Quarterly plan: three markets.", "utf16le")]);
+    const id = await upload(env, "Export.txt", new Uint8Array(utf16), "text/plain");
+    const read = await readChatFile(owner, id, 0, env.fetchImpl);
+    assert.equal(read.text, "Quarterly plan: three markets.");
+    const nulls = await upload(env, "Nulls.csv", new TextEncoder().encode("name,amount\u0000\nAcme,40\u0000"), "text/csv");
+    const again = await readChatFile(owner, nulls, 0, env.fetchImpl);
+    assert.ok(!again.text!.includes("\u0000"));
+    assert.match(again.text!, /Acme,40/);
+    const stored = (await getAdminPool().query<{ content: string }>("select content from crm.chat_files where id = $1", [nulls])).rows[0];
+    assert.equal(stored.content, again.text);
   });
 
   it("deletes a conversation's files with it, and the sweep catches files whose conversation went another way", async () => {

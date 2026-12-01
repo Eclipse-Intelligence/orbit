@@ -13,7 +13,7 @@ export type TranscriptMessage =
   | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string; name?: string };
 
-export function buildPrompt(messages: TranscriptMessage[]) {
+export function buildPrompt(messages: TranscriptMessage[], options: { contextOnly?: boolean } = {}) {
   const lastUser = messages.map((message) => message.role).lastIndexOf("user");
   const endsWithUser = lastUser === messages.length - 1 && lastUser >= 0;
   const earlier = endsWithUser ? messages.slice(0, lastUser) : messages;
@@ -41,5 +41,6 @@ export function buildPrompt(messages: TranscriptMessage[]) {
     const latest = String(messages[lastUser].content ?? "");
     return history ? `${history}\n\nThe user's latest message:\n${latest}` : latest;
   }
+  if (options.contextOnly) return history;
   return `${history}\n\nThe user has just approved or cancelled the actions you proposed. Their results are the last tool results above. Tell the user briefly what happened, then carry on with anything left to do.`;
 }
