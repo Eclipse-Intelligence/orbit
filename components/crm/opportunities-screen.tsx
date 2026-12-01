@@ -145,8 +145,17 @@ export default function OpportunitiesScreen({
   const pushedCard = useRef(false);
   const [cardBusy, setCardBusy] = useState(false);
   const [keptDrafts, setKeptDrafts] = useState<Record<string, KeptDrafts>>({});
-  const keepDrafts = useCallback((id: string, drafts: KeptDrafts | null, message: string | null) => {
+  const keepDrafts = useCallback((id: string, drafts: KeptDrafts | null, message: string | null, saved?: string[]) => {
     setKeptDrafts((current) => {
+      if (saved) {
+        const entry = current[id];
+        if (!entry || !saved.some((key) => key in entry)) return current;
+        const rest = Object.fromEntries(Object.entries(entry).filter(([key]) => !saved.includes(key)));
+        const next = { ...current };
+        if (Object.keys(rest).length > 0) next[id] = rest as KeptDrafts;
+        else delete next[id];
+        return next;
+      }
       if (!drafts) {
         if (!(id in current)) return current;
         const next = { ...current };

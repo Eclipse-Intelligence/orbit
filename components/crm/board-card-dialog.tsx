@@ -102,7 +102,7 @@ export default function BoardCardDialog({
   onSaved: (opportunity: Opportunity) => void;
   onRemoved: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
-  onKeep: (cardId: string, drafts: KeptDrafts | null, message: string | null) => void;
+  onKeep: (cardId: string, drafts: KeptDrafts | null, message: string | null, saved?: string[]) => void;
 }) {
   const content = useRef<HTMLDivElement>(null);
   return (
@@ -169,7 +169,7 @@ function CardBody({
   onSaved: (opportunity: Opportunity) => void;
   onRemoved: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
-  onKeep: (cardId: string, drafts: KeptDrafts | null, message: string | null) => void;
+  onKeep: (cardId: string, drafts: KeptDrafts | null, message: string | null, saved?: string[]) => void;
 }) {
   const router = useRouter();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -273,6 +273,7 @@ function CardBody({
         if (mounted.current) setSave({ kind: "error", message: result.error ?? SAVE_FAILED });
         return;
       }
+      if (mounted.current) keepRef.current(id, null, null, keys);
       setSaved(result.opportunity);
       setSave({ kind: "saved", at: Date.now() });
       onSaved(result.opportunity);
