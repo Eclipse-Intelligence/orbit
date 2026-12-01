@@ -282,6 +282,42 @@ describe("chat files", () => {
     assert.ok(!env.objects.has(`email-attachments/${attachment}`));
   });
 
+  it("tells a send that lands while the sweep is removing its file that the file expired, never sending a file with no stored copy", async () => {
+    const env = storage();
+    const id = await upload(env, "Racing.txt", new TextEncoder().encode("Racing."), "text/plain");
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = $1", [id]);
+    let sending: Promise<unknown> | null = null;
+    const midDelete: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") === "DELETE" && !sending) {
+        sending = sendWith(owner, "Here it is", [id], env.fetchImpl).catch((error: unknown) => error);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      return env.fetchImpl(input, init);
+    };
+    assert.ok((await sweepChatFiles(midDelete)) >= 1);
+    const outcome: unknown = await (sending as Promise<unknown> | null);
+    assert.ok(outcome instanceof Error, "the send fails");
+    assert.match((outcome as Error).message, /A file has expired\. Attach it again\./);
+    assert.equal((await getAdminPool().query("select 1 from crm.chat_files where id = $1", [id])).rowCount, 0);
+
+    const kept = await upload(env, "Kept racing.txt", new TextEncoder().encode("Kept."), "text/plain");
+    await getAdminPool().query("update crm.chat_files set created_at = now() - interval '3 days' where id = $1", [kept]);
+    let racing: Promise<unknown> | null = null;
+    const failing: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") === "DELETE") {
+        racing ??= sendWith(owner, "Kept one", [kept], env.fetchImpl);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return Response.json({ message: "Storage is down" }, { status: 503 });
+      }
+      return env.fetchImpl(input, init);
+    };
+    await assert.rejects(sweepChatFiles(failing));
+    await (racing as Promise<unknown> | null);
+    const row = (await getAdminPool().query<{ message_id: string | null }>("select message_id from crm.chat_files where id = $1", [kept])).rows[0];
+    assert.ok(row.message_id, "when storage fails the send goes ahead with the file");
+    assert.ok(env.objects.has(`email-attachments/chat/${kept}`));
+  });
+
   it("reads text files saved as UTF-16 and text with null characters in it", async () => {
     const env = storage();
     const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Quarterly plan: three markets.", "utf16le")]);

@@ -237,11 +237,11 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
   const conversation = await withActor(actor, (db) => readConversation(db, actor, job.conversation_id));
   const prompt = await promptFor(actor, conversation, { headless: Boolean(job.agent_mail_id), fetchImpl });
   return withActor(actor, async (db) => {
-    await db.query("update crm.ai_companion_jobs set updated_at = now() where id = $1 and status = 'running' and finished_at is null", [jobId]);
     const state = await db.query<{ agent_watermark: string; agent_notes: string | null; agent_prompt_hash: string | null; agent_session_pending: boolean }>(
       "select agent_watermark::text, agent_notes, agent_prompt_hash, agent_session_pending from crm.assistant_conversations where id = $1 for update",
       [conversation.id],
     );
+    await db.query("update crm.ai_companion_jobs set updated_at = now() where id = $1 and status = 'running' and finished_at is null", [jobId]);
     if (!sessionFound) {
       await db.query(
         "update crm.assistant_conversations set agent_session_id = null, agent_watermark = 0, agent_notes = null, agent_session_pending = false, agent_prompt_hash = null where id = $1",

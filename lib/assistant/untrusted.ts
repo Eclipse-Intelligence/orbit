@@ -14,7 +14,7 @@ export function turnFence(rows: readonly { role: string; id: string; steering?: 
   return messageFence(user?.id ?? fallbackId);
 }
 
-const FORGED_MARKER = /<<\s*(?:\/\s*)?untrusted\b[^>]*>>/gi;
+const FORGED_OPENER = /<<\s*(?:\/\s*)?untrusted\b/gi;
 const OUR_MARKER = /<<\/?untrusted-[0-9a-f]{12}>>/g;
 const TEXT_KEYS = new Set([
   "text",
@@ -98,12 +98,35 @@ function plainValue(text: string) {
   return at > 0 && at === text.lastIndexOf("@") && dot !== -1 && dot < text.length - 1;
 }
 
+function withoutForged(text: string) {
+  const opener = new RegExp(FORGED_OPENER.source, FORGED_OPENER.flags);
+  let out = "";
+  let kept = 0;
+  let close = -1;
+  for (let found = opener.exec(text); found; found = opener.exec(text)) {
+    const after = found.index + found[0].length;
+    if (close < after) close = text.indexOf(">", after);
+    if (close === -1) break;
+    if (text[close + 1] !== ">") continue;
+    out += `${text.slice(kept, found.index)}[marker removed]`;
+    kept = close + 2;
+    opener.lastIndex = kept;
+  }
+  return out + text.slice(kept);
+}
+
 export function fenceText(text: string, token: string) {
-  return `<<untrusted-${token}>>${text.replace(FORGED_MARKER, "[marker removed]")}<</untrusted-${token}>>`;
+  return `<<untrusted-${token}>>${withoutForged(text)}<</untrusted-${token}>>`;
+}
+
+function withoutOurMarkers(text: string) {
+  let current = text;
+  for (let next = current.replace(OUR_MARKER, ""); next !== current; next = current.replace(OUR_MARKER, "")) current = next;
+  return current;
 }
 
 export function withoutMarkers<T>(value: T): T {
-  if (typeof value === "string") return value.replace(OUR_MARKER, "") as T;
+  if (typeof value === "string") return withoutOurMarkers(value) as T;
   if (Array.isArray(value)) return value.map((item) => withoutMarkers(item)) as T;
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, withoutMarkers(item)])) as T;

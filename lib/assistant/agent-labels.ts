@@ -75,7 +75,7 @@ export function agentToolDetail(name: string, input: Record<string, unknown>) {
 }
 
 function networkOnly(name: string, input: Record<string, unknown>) {
-  return name === "exec_command" && !(typeof input.command === "string" && input.command.trim()) && typeof input.network === "string" && input.network.trim() ? oneLine(input.network) : null;
+  return name === "exec_command" && !(typeof input.command === "string" && input.command.trim()) && typeof input.network === "string" && input.network.trim() ? oneLine(input.network.trim().split(/\s+/).at(-1)!) : null;
 }
 
 export function agentToolLabel(name: string, input: Record<string, unknown> = {}) {

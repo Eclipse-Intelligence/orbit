@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { AssistantError, type Source, type ToolCall } from "@/lib/assistant/types";
 import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, signInLine, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
-import { chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
+import { KeptForSweep, chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
 import { withoutMarkers } from "@/lib/assistant/untrusted";
@@ -48,6 +48,8 @@ import {
   expireAgentCards,
   expireStaleConversationJobs,
   failureReply,
+  STOPPED_SINCE_MESSAGE,
+  StoppedConversation,
   readCompanionJob,
 } from "@/lib/companion/jobs";
 import {
@@ -393,15 +395,21 @@ export async function getConversation(actor: UserActor, id: string) {
 }
 
 export async function deleteConversation(actor: UserActor, id: string, fetchImpl: typeof fetch = fetch) {
-  const files = await withActor(actor, async (db) => {
+  const removeConversation = (db: Db) => db.query("delete from crm.assistant_conversations where id = $1", [id]);
+  const whole = await withActor(actor, async (db) => {
     await readConversation(db, actor, id);
-    const found = await db.query<{ id: string }>("select id from crm.chat_files where conversation_id = $1", [id]);
-    return found.rows.map((row) => row.id);
+    const files = await db.query<{ id: string }>("delete from crm.chat_files where conversation_id = $1 returning id", [id]);
+    await removeConversation(db);
+    if (!(await removeChatObjects(files.rows.map((row) => row.id), fetchImpl))) throw new KeptForSweep();
+    return true;
+  }).catch((error) => {
+    if (error instanceof KeptForSweep) return false;
+    throw error;
   });
-  const removed = await removeChatObjects(files, fetchImpl);
+  if (whole) return;
   await withActor(actor, async (db) => {
-    if (removed) await db.query("delete from crm.chat_files where id = any($1::uuid[])", [files]);
-    await db.query("delete from crm.assistant_conversations where id = $1", [id]);
+    await readConversation(db, actor, id);
+    await removeConversation(db);
   });
 }
 
@@ -877,7 +885,11 @@ async function runCompanionTurn(
       agentMailId: headless?.agentMailId ?? null,
       switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, mcp: prompt.tools.mcp === true },
     },
-  );
+  ).catch((error) => {
+    if (error instanceof StoppedConversation) return null;
+    throw error;
+  });
+  if (!jobId) return;
   if (headless) {
     headless.queued?.({ jobId, online });
     return;
@@ -960,7 +972,7 @@ async function turnMarker(actor: UserActor, conversationId: string) {
     const result = await db.query<{ stopped_at: Date | null; last_user: string | null; stopped: boolean }>(
       `select c.stopped_at,
          (select m.id from crm.assistant_messages m where m.conversation_id = c.id and m.role = 'user' and m.steering is null order by m.seq desc limit 1) as last_user,
-         coalesce(c.stopped_at >= (select max(m.created_at) from crm.assistant_messages m where m.conversation_id = c.id and m.role = 'user' and m.steering is null), false) as stopped
+         ${STOPPED_SINCE_MESSAGE} as stopped
        from crm.assistant_conversations c where c.id = $1`,
       [conversationId],
     );

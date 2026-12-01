@@ -3,7 +3,7 @@ import { cleanName, cleanType, megabytes, storageFailure } from "@/lib/crm/email
 import { CrmError } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { Provenance, UserActor } from "@/lib/crm/types";
-import { query } from "@/lib/db/pool";
+import { appTransaction } from "@/lib/db/pool";
 import { fileText, hasReadableText, isAudio } from "@/lib/knowledge/indexing";
 import { CONTENT_LIMIT } from "@/lib/knowledge/limits";
 import { addKnowledgeFile, READ_WINDOW, type KnowledgeTarget } from "@/lib/knowledge/store";
@@ -101,15 +101,17 @@ function fileIds(ids: unknown) {
   return [...new Set(list as string[])];
 }
 
+export class KeptForSweep extends Error {}
+
 export async function discardChatFiles(actor: UserActor, ids: unknown, fetchImpl: typeof fetch = fetch) {
   const wanted = fileIds(ids);
   if (wanted.length === 0) return;
-  const unsent = await withActor(actor, async (db) => {
-    const result = await db.query<{ id: string }>("select id from crm.chat_files where id = any($1::uuid[]) and message_id is null", [wanted]);
-    return result.rows.map((row) => row.id);
+  await withActor(actor, async (db) => {
+    const result = await db.query<{ id: string }>("delete from crm.chat_files where id = any($1::uuid[]) and message_id is null returning id", [wanted]);
+    if (!(await removeChatObjects(result.rows.map((row) => row.id), fetchImpl))) throw new KeptForSweep();
+  }).catch((error) => {
+    if (!(error instanceof KeptForSweep)) throw error;
   });
-  if (!(await removeChatObjects(unsent, fetchImpl))) return;
-  await withActor(actor, (db) => db.query("delete from crm.chat_files where id = any($1::uuid[]) and message_id is null", [unsent]));
 }
 
 export async function removeChatObjects(ids: string[], fetchImpl: typeof fetch = fetch) {
@@ -219,10 +221,10 @@ export async function addChatFileToKnowledge(
 
 export async function sweepChatFiles(fetchImpl: typeof fetch = fetch) {
   if (!storageConfigured()) return 0;
-  const stale = await query<{ id: string }>("select * from private.stale_chat_files($1)", [200]);
-  const ids = stale.rows.map((row) => row.id);
-  if (ids.length === 0) return 0;
-  await removeObjects(ids.map(chatFileKey), fetchImpl);
-  const dropped = await query<{ id: string }>("select * from private.drop_stale_chat_files($1::uuid[])", [ids]);
-  return dropped.rows.length;
+  return appTransaction(async (db) => {
+    const claimed = await db.query<{ id: string }>("select * from private.claim_stale_chat_files($1)", [200]);
+    const ids = claimed.rows.map((row) => row.id);
+    await removeObjects(ids.map(chatFileKey), fetchImpl);
+    return ids.length;
+  });
 }

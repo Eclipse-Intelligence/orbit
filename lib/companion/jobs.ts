@@ -163,6 +163,16 @@ export async function cancelConversationJobs(db: Db, conversationId: string) {
   await expireAgentCards(db, { jobIds: cancelled.rows.map((row) => row.id) });
 }
 
+export class StoppedConversation extends Error {
+  constructor() {
+    super("This chat was stopped after its last message.");
+  }
+}
+
+export const STOPPED_SINCE_MESSAGE = `coalesce(c.stopped_at >= (
+  select max(sm.created_at) from crm.assistant_messages sm where sm.conversation_id = c.id and sm.role = 'user' and sm.steering is null
+), false)`;
+
 export async function enqueueCompanionJob(
   actor: UserActor,
   conversationId: string,
@@ -171,6 +181,8 @@ export async function enqueueCompanionJob(
 ) {
   await pruneFinished(actor);
   const { id, expired } = await withActor(actor, async (db) => {
+    const stopped = await db.query<{ stopped: boolean }>(`select ${STOPPED_SINCE_MESSAGE} as stopped from crm.assistant_conversations c where c.id = $1 for update`, [conversationId]);
+    if (stopped.rows[0]?.stopped) throw new StoppedConversation();
     await cancelConversationJobs(db, conversationId);
     const expired = await expireStale(db, actor);
     const result = await db.query<{ id: string }>(

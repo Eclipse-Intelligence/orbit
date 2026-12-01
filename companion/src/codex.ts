@@ -646,6 +646,7 @@ async function converse(
 
   const runTurn = async (parts: Input[], clientId: string, through: number | null, sentInstructions = true, carried: string[] = []) => {
     stopIfAborted(abort.signal);
+    if (!threadId) await startThread();
     const started = await server.request<{ turn: Turn }>("turn/start", {
       threadId,
       input: parts,
@@ -750,11 +751,12 @@ async function converse(
       await poll();
       const next = queued.splice(0);
       if (next.length === 0) break;
+      const lead = nothingToCompact && !threadId ? await inputOf(carried) : [];
       await untilStopped(
         runTurn(
-          next.flatMap((entry) => entry.parts),
+          [...lead, ...next.flatMap((entry) => entry.parts)],
           next.at(-1)!.steer.id,
-          null,
+          threadId ? null : input.through,
           true,
           next.map((entry) => entry.steer.id),
         ),

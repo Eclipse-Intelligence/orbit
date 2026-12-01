@@ -2,7 +2,7 @@ export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export const AGENT_VERSION_HEADER = "x-orbit-agent-version";
 
-export const MINIMUM_AGENT_VERSION = "2.1.0";
+export const MINIMUM_AGENT_VERSION = "2.2.1";
 
 export type AgentProvider = "claude" | "codex";
 

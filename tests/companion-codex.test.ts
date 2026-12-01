@@ -1537,9 +1537,10 @@ describe("ChatGPT chats on Orbit Agent", () => {
     assert.equal((await getAdminPool().query("select 1 from crm.assistant_messages where conversation_id = $1", [conversationId])).rowCount, 0);
   });
 
-  it("refuses Orbit Agent 2.0.1 with the update command, accepts 2.1.0, and refuses the accounts route without a token", async () => {
+  it("refuses Orbit Agent 2.2.0 and older with the update command, accepts 2.2.1, and refuses the accounts route without a token", async () => {
     await assert.rejects(requireCompanion(bearer(token, "2.0.1")), (error: unknown) => error instanceof CrmError && error.status === 426 && /orbit-agent --install/.test(error.message));
-    assert.equal((await requireCompanion(bearer(token, "2.1.0"))).companionId, auth.companionId);
+    await assert.rejects(requireCompanion(bearer(token, "2.2.0")), (error: unknown) => error instanceof CrmError && error.status === 426);
+    assert.equal((await requireCompanion(bearer(token, "2.2.1"))).companionId, auth.companionId);
     const response = await postAccounts(new Request("https://orbit.test/api/companion/accounts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ codex: true }) }));
     assert.equal(response.status, 401);
   });
@@ -1816,6 +1817,23 @@ describe("Codex review rules", () => {
     await run(compacted, compactApi);
     assert.ok(!compacted.requests.some((request) => ["turn/start", "thread/compact/start", "thread/start"].includes(request.method)), "nothing to compact on a lost thread");
     assert.deepEqual(compactApi.posts, [], "the history waits for the next message");
+
+    const steered = fakeCodex();
+    const steerApi = fakeApi({ messages: [history, { id: "cmd", text: "/compact", images: [], composed: false }], through: 6, fresh: true });
+    steerApi.steerQueue.push({ id: "44444444-4444-4444-8444-444444444444", text: "And then?", images: [], composed: true });
+    await run(steered, steerApi);
+    const steerTurn = steered.requests.find((request) => request.method === "turn/start")!;
+    assert.ok(steered.requests.findIndex((request) => request.method === "thread/start") < steered.requests.indexOf(steerTurn), "a thread is started first");
+    assert.equal(steerTurn.params.threadId, steered.thread);
+    assert.ok(steerTurn.params.threadId);
+    assert.deepEqual(steerTurn.params.input, [
+      { type: "text", text: history.text, text_elements: [] },
+      { type: "text", text: "And then?", text_elements: [] },
+    ]);
+    assert.deepEqual(
+      steerApi.posts.filter((post) => post.kind === "session").map((post) => (post as { sessionId: string; through: number }).through),
+      [6],
+    );
 
     const cleared = fakeCodex();
     const clearApi = fakeApi({ messages: [history, { id: "cmd", text: "/clear", images: [], composed: false }], through: 6, fresh: true });

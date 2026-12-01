@@ -2,7 +2,7 @@ import { withActor } from "@/lib/crm/context";
 import { CrmError, notSetUp, tooMany } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
-import { query } from "@/lib/db/pool";
+import { appTransaction } from "@/lib/db/pool";
 import type { MailAttachment } from "@/lib/microsoft/oauth";
 import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, removeObjects, signedUploadUrl, storageConfigured, StorageError } from "@/lib/storage";
 
@@ -207,19 +207,28 @@ export async function attachableFiles(actor: UserActor, ids: unknown, fetchImpl:
 export async function discardAttachments(actor: UserActor, ids: unknown, fetchImpl: typeof fetch = fetch) {
   const wanted = attachmentIds(ids);
   if (wanted.length === 0) return;
-  const removed = await withActor(actor, async (db) => {
+  const kept = new Error("kept for the sweep");
+  await withActor(actor, async (db) => {
     const result = await db.query<{ id: string }>("delete from crm.email_attachments where id = any($1::uuid[]) returning id", [wanted]);
-    return result.rows.map((row) => row.id);
+    const removed = result.rows.map((row) => row.id);
+    if (removed.length === 0) return;
+    try {
+      await removeObjects(removed, fetchImpl);
+    } catch (error) {
+      console.error("Attachment cleanup failed", error);
+      throw kept;
+    }
+  }).catch((error) => {
+    if (error !== kept) throw error;
   });
-  await removeObjects(removed, fetchImpl).catch((error) => console.error("Attachment cleanup failed", error));
 }
 
 export async function sweepEmailAttachments(fetchImpl: typeof fetch = fetch) {
   if (!storageConfigured()) return 0;
-  const stale = await query<{ id: string }>("select * from private.stale_email_attachments($1)", [200]);
-  const ids = stale.rows.map((row) => row.id);
-  if (ids.length === 0) return 0;
-  await removeObjects(ids, fetchImpl);
-  const dropped = await query<{ id: string }>("select * from private.drop_stale_email_attachments($1::uuid[])", [ids]);
-  return dropped.rows.length;
+  return appTransaction(async (db) => {
+    const claimed = await db.query<{ id: string }>("select * from private.claim_stale_email_attachments($1)", [200]);
+    const ids = claimed.rows.map((row) => row.id);
+    await removeObjects(ids, fetchImpl);
+    return ids.length;
+  });
 }
