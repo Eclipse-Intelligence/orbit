@@ -49,10 +49,12 @@ export async function searchRecords(kind: "contact" | "company", query: string, 
 }
 
 export function RecordChip({
+  id,
   name,
   onRemove,
   removeLabel,
 }: {
+  id?: string;
   name: string;
   onRemove: () => void;
   removeLabel: string;
@@ -62,6 +64,7 @@ export function RecordChip({
       <Monogram name={name} className="size-5 rounded-full" />
       <span className="min-w-0 truncate">{name}</span>
       <button
+        id={id}
         type="button"
         aria-label={removeLabel}
         onClick={onRemove}
@@ -82,6 +85,9 @@ export default function RecordPicker({
   invalid,
   companyId,
   excludeId,
+  removeLabel,
+  defaultOpen = false,
+  onDismiss,
 }: {
   id: string;
   kind: "contact" | "company";
@@ -91,8 +97,11 @@ export default function RecordPicker({
   invalid?: boolean;
   companyId?: string | null;
   excludeId?: string;
+  removeLabel?: string;
+  defaultOpen?: boolean;
+  onDismiss?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Results | null>(null);
   const trimmed = query.trim();
@@ -122,8 +131,9 @@ export default function RecordPicker({
   if (value) {
     return (
       <RecordChip
+        id={id}
         name={value.name}
-        removeLabel={`Remove ${value.name}`}
+        removeLabel={removeLabel ?? `Remove ${value.name}`}
         onRemove={() => onChange(null)}
       />
     );
@@ -134,7 +144,10 @@ export default function RecordPicker({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (!next) setQuery("");
+        if (!next) {
+          setQuery("");
+          onDismiss?.();
+        }
       }}
     >
       <PopoverTrigger asChild>

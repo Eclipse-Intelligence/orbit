@@ -3,11 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getUserActor } from "@/lib/auth/user";
-import { boardCardContext, boardChangeMarker, EMPTY_CARD_CONTEXT, type CardContext } from "@/lib/crm/board-cards";
+import { boardCardContext, boardChangeMarker, EMPTY_CARD_CONTEXT, saveBoardCard, type CardContext, type CardPatch } from "@/lib/crm/board-cards";
 import { archiveBoard, createBoard, updateBoard } from "@/lib/crm/boards";
 import { CrmError } from "@/lib/crm/errors";
-import { archiveOpportunity, updateOpportunity } from "@/lib/crm/opportunities";
-import type { BoardSummary, Opportunity, OpportunityWrite } from "@/lib/crm/types";
+import { archiveOpportunity } from "@/lib/crm/opportunities";
+import type { BoardSummary, Opportunity } from "@/lib/crm/types";
 
 async function requireUser() {
   const user = await getUserActor();
@@ -79,33 +79,12 @@ export async function cardContextAction(opportunityId: string): Promise<CardCont
   }
 }
 
-export type CardPatch = Pick<
-  OpportunityWrite,
-  "companyId" | "primaryContactId" | "stageId" | "name" | "value" | "currency" | "expectedCloseDate" | "ownerId" | "description"
->;
-
-const CARD_FIELDS: (keyof CardPatch)[] = [
-  "companyId",
-  "primaryContactId",
-  "stageId",
-  "name",
-  "value",
-  "currency",
-  "expectedCloseDate",
-  "ownerId",
-  "description",
-];
-
 export async function saveCardAction(id: string, patch: CardPatch): Promise<{ opportunity?: Opportunity; error?: string }> {
   const user = await requireUser();
-  const write: OpportunityWrite = {};
-  for (const key of CARD_FIELDS) {
-    if (patch[key] !== undefined) Object.assign(write, { [key]: patch[key] });
-  }
   try {
-    const result = await updateOpportunity(user, id, write, { provenance: { operation: "update_opportunity", source: "web" } });
+    const opportunity = await saveBoardCard(user, typeof id === "string" ? id : "", patch);
     refresh();
-    return { opportunity: result.body.opportunity };
+    return { opportunity };
   } catch (error) {
     return failure(error, "Couldn't save. Try again.");
   }
@@ -116,6 +95,6 @@ export async function boardChangesAction(pipelineId: string): Promise<{ marker?:
   try {
     return { marker: await boardChangeMarker(user, pipelineId) };
   } catch (error) {
-    return failure(error, "Couldn't check for changes.");
+    return failure(error, "Couldn't check for changes. Try again.");
   }
 }

@@ -5,7 +5,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { GET as getOpportunityRoute, PATCH as patchOpportunityRoute } from "@/app/api/v1/opportunities/[id]/route";
 import { GET as listOpportunitiesRoute, POST as createOpportunityRoute } from "@/app/api/v1/opportunities/route";
 import { describeAction, runTool } from "@/lib/assistant/tools";
-import { boardCardContext, boardChangeMarker, EMPTY_CARD_CONTEXT, loadBoardCard } from "@/lib/crm/board-cards";
+import { boardCardContext, boardChangeMarker, EMPTY_CARD_CONTEXT, loadBoardCard, saveBoardCard } from "@/lib/crm/board-cards";
+import { createActivity } from "@/lib/crm/activities";
+import { savePipelineStages } from "@/lib/crm/pipeline";
 import { createBoard, getBoard } from "@/lib/crm/boards";
 import { createCompany } from "@/lib/crm/companies";
 import { CrmError } from "@/lib/crm/errors";
@@ -159,6 +161,10 @@ describe("opportunity description", () => {
     assert.ok(describeAction("update_opportunity", args).lines.includes("Description: Fortnightly blog."));
     const updated = (await runTool(mark, "update_opportunity", args)) as { opportunity: Opportunity };
     assert.equal(updated.opportunity.description, "Fortnightly blog.");
+    assert.ok(describeAction("update_opportunity", { opportunityId: created.opportunity.id, description: "" }).lines.includes("Description: cleared"));
+    assert.ok(describeAction("update_opportunity", { opportunityId: created.opportunity.id, description: null }).lines.includes("Description: cleared"));
+    const long = describeAction("update_opportunity", { opportunityId: created.opportunity.id, description: "word ".repeat(400) }).lines.find((line) => line.startsWith("Description: "));
+    assert.ok(long && long.length <= 180 && long.endsWith("…"));
     const cleared = (await runTool(mark, "update_opportunity", { opportunityId: created.opportunity.id, description: "" })) as { opportunity: Opportunity };
     assert.equal(cleared.opportunity.description, null);
 
@@ -233,6 +239,41 @@ describe("card link", () => {
   });
 });
 
+describe("card saves", () => {
+  useServerlessPool();
+
+  const refused = (code: string) => (error: unknown) => error instanceof CrmError && error.code === code;
+
+  it("saves only the card's own fields and refuses a stage from another board", async () => {
+    const atlas = (await createCompany(mark, { name: "Atlas Freight", domain: "atlas-card.test" })).body.company.id;
+    const card = (await createOpportunity(mark, { companyId: atlas, pipelineId: delivery.id, stageId: delivery.stages[0].id })).body.opportunity;
+    const saved = await saveBoardCard(mark, card.id, { pipelineId: onboarding.id, status: "won", description: "Only this." });
+    assert.equal(saved.description, "Only this.");
+    assert.equal(saved.pipelineId, delivery.id);
+    assert.equal(saved.status, "open");
+    assert.equal(saved.stageId, delivery.stages[0].id);
+
+    await assert.rejects(saveBoardCard(mark, card.id, { stageId: onboarding.stages[1].id }), refused("not_found"));
+    assert.equal((await loadBoardCard(mark, card.id))?.opportunity.stageId, delivery.stages[0].id);
+    const moved = await saveBoardCard(mark, card.id, { stageId: delivery.stages[1].id });
+    assert.equal(moved.stageId, delivery.stages[1].id);
+
+    await assert.rejects(saveBoardCard(mark, card.id, "not a patch"), refused("invalid_input"));
+    await assert.rejects(saveBoardCard(mark, card.id, { stageId: 5 }), refused("invalid_input"));
+    await assert.rejects(saveBoardCard(mark, card.id, { pipelineId: onboarding.id }), refused("invalid_input"));
+    await archiveOpportunity(mark, card.id);
+  });
+
+  it("refuses a card in the viewer's other workspace", async () => {
+    const homeCompany = (await createCompany(samHome, { name: "Sam's second client", domain: "sams-second.test" })).body.company.id;
+    const homeDeal = (await createOpportunity(samHome, { companyId: homeCompany, name: "Sam's second deal" })).body.opportunity;
+    await assert.rejects(saveBoardCard(sam, homeDeal.id, { description: "From the wrong workspace." }), refused("not_found"));
+    await assert.rejects(saveBoardCard(outsider, homeDeal.id, { description: "From outside." }), refused("not_found"));
+    const unchanged = await loadBoardCard(samHome, homeDeal.id);
+    assert.equal(unchanged?.opportunity.description, null);
+  });
+});
+
 describe("card context", () => {
   useServerlessPool();
 
@@ -266,6 +307,26 @@ describe("card context", () => {
     assert.equal(context.stays[1].by.name, "Mark Ridgeon");
     assert.ok(context.members.some((member) => member.id === sam.userId));
   });
+
+  it("feeds only this company's activity and this card's stage moves, never task events", async () => {
+    const card = (await createOpportunity(mark, { companyId: lumen, pipelineId: onboarding.id, stageId: onboarding.stages[0].id })).body.opportunity;
+    const ours = (await createActivity(mark, { type: "call", title: "Lumen kick-off", companyId: lumen })).body.activity;
+    const theirs = (await createActivity(mark, { type: "call", title: "Northwind check-in", companyId: northwind })).body.activity;
+    const task = (await createTask(mark, { title: "Lumen follow-up", companyId: lumen, ownerId: mark.userId })).body.task;
+    await completeTask(mark, task.id);
+    const other = (await createOpportunity(mark, { companyId: northwind, pipelineId: onboarding.id, stageId: onboarding.stages[0].id })).body.opportunity;
+    await updateOpportunity(mark, other.id, { stageId: onboarding.stages[1].id });
+
+    const context = await boardCardContext(mark, card.id);
+    assert.ok(context.activities.length > 0);
+    assert.ok(context.activities.every((activity) => activity.companyId === lumen));
+    assert.ok(context.activities.some((activity) => activity.id === ours.id));
+    assert.ok(!context.activities.some((activity) => activity.id === theirs.id));
+    assert.ok(!context.activities.some((activity) => activity.id === task.id || activity.title === "Lumen follow-up"));
+    assert.deepEqual(context.stays.map((stay) => stay.stageId), [onboarding.stages[0].id]);
+    await archiveOpportunity(mark, card.id);
+    await archiveOpportunity(mark, other.id);
+  });
 });
 
 describe("board changes", () => {
@@ -280,6 +341,15 @@ describe("board changes", () => {
     assert.notEqual(second, first);
     await updateOpportunity(mark, (await deal("Elsewhere")).id, { description: "Sales only." });
     assert.equal(await boardChangeMarker(mark, onboarding.id), second);
+
+    const beforeRename = await boardChangeMarker(mark, onboarding.id);
+    const current = (await getBoard(mark, onboarding.id)).stages;
+    await savePipelineStages(
+      mark,
+      current.map((stage, index) => ({ id: stage.id, name: index === 0 ? `${stage.name} renamed` : stage.name, isWon: stage.isWon, isLost: stage.isLost })),
+      onboarding.id,
+    );
+    assert.notEqual(await boardChangeMarker(mark, onboarding.id), beforeRename);
 
     const salesBefore = await boardChangeMarker(mark, pipelineId);
     await deal("New sales deal");

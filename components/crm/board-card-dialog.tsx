@@ -17,8 +17,8 @@ import RecordTasks from "@/components/crm/record-tasks";
 import { TagChip } from "@/components/crm/tags";
 import TaskPad from "@/components/crm/task-pad";
 import type { Viewer } from "@/components/crm/viewer";
-import { cardContextAction, removeCardAction, saveCardAction, type CardPatch } from "@/app/(crm)/boards";
-import type { CardContext } from "@/lib/crm/board-cards";
+import { cardContextAction, removeCardAction, saveCardAction } from "@/app/(crm)/boards";
+import type { CardContext, CardPatch } from "@/lib/crm/board-cards";
 import { formatWhen, relativeWhen } from "@/lib/companies";
 import { companyHref, dealHref } from "@/lib/crm/hrefs";
 import type { StageStay } from "@/lib/crm/pipeline-history";
@@ -43,6 +43,29 @@ const ACTIVITY_LABELS: Partial<Record<Activity["type"], [string, string]>> = {
 
 type SaveState = { kind: "saving" } | { kind: "saved"; at: number } | { kind: "error"; message: string } | null;
 
+type FieldKey = "name" | "description" | "value" | "currency" | "stageId" | "expectedCloseDate" | "ownerId" | "company" | "contact";
+
+type PendingFields = Partial<Record<FieldKey, { value: unknown; state: "saving" | "failed"; seq: number }>>;
+
+export type KeptDrafts = Partial<Record<"name" | "description" | "value", string>>;
+
+const TEXT_FIELDS = new Set<FieldKey>(["name", "description", "value"]);
+
+function failedDrafts(fields: PendingFields): KeptDrafts | null {
+  const drafts: KeptDrafts = {};
+  for (const key of ["name", "description", "value"] as const) {
+    const entry = fields[key];
+    if (entry?.state === "failed") drafts[key] = String(entry.value ?? "");
+  }
+  return Object.keys(drafts).length > 0 ? drafts : null;
+}
+
+function seedPending(kept: KeptDrafts | null): PendingFields {
+  const fields: PendingFields = {};
+  for (const [key, value] of Object.entries(kept ?? {})) fields[key as FieldKey] = { value, state: "failed", seq: 0 };
+  return fields;
+}
+
 type Loaded = { id: string; context: CardContext; error: string | null };
 
 export function cardLink(opportunity: Pick<Opportunity, "id" | "pipelineId" | "pipelineKind">) {
@@ -63,19 +86,23 @@ export default function BoardCardDialog({
   listed,
   stages,
   viewer,
+  kept,
   onClose,
   onSaved,
   onRemoved,
   onBusyChange,
+  onKeep,
 }: {
   cardId: string | null;
   listed: Opportunity | null;
   stages: PipelineStage[];
   viewer: Viewer;
+  kept: KeptDrafts | null;
   onClose: () => void;
   onSaved: (opportunity: Opportunity) => void;
   onRemoved: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
+  onKeep: (cardId: string, drafts: KeptDrafts | null, message: string | null) => void;
 }) {
   const content = useRef<HTMLDivElement>(null);
   return (
@@ -110,9 +137,11 @@ export default function BoardCardDialog({
               listed={listed}
               stages={stages}
               viewer={viewer}
+              kept={kept}
               onSaved={onSaved}
               onRemoved={onRemoved}
               onBusyChange={onBusyChange}
+              onKeep={onKeep}
             />
           )}
         </DialogPrimitive.Content>
@@ -126,30 +155,57 @@ function CardBody({
   listed,
   stages,
   viewer,
+  kept,
   onSaved,
   onRemoved,
   onBusyChange,
+  onKeep,
 }: {
   cardId: string;
   listed: Opportunity | null;
   stages: PipelineStage[];
   viewer: Viewer;
+  kept: KeptDrafts | null;
   onSaved: (opportunity: Opportunity) => void;
   onRemoved: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
+  onKeep: (cardId: string, drafts: KeptDrafts | null, message: string | null) => void;
 }) {
   const router = useRouter();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [saved, setSaved] = useState<Opportunity | null>(null);
-  const [save, setSave] = useState<SaveState>(null);
+  const [initialKept] = useState(kept);
+  const [save, setSave] = useState<SaveState>(() => (initialKept ? { kind: "error", message: SAVE_FAILED } : null));
+  const [pendingFields, setPendingFields] = useState<PendingFields>(() => seedPending(initialKept));
   const [focused, setFocused] = useState(false);
-  const [pending, setPending] = useState(0);
+  const [inFlight, setInFlight] = useState(0);
+  const [changing, setChanging] = useState<"company" | "contact" | null>(null);
   const [addingTask, setAddingTask] = useState(false);
+  const [taskNote, setTaskNote] = useState<{ warning?: string; reminderError?: string } | null>(null);
   const [added, setAdded] = useState<Activity[]>([]);
   const [removing, setRemoving] = useState(false);
   const [now] = useState(() => Date.now());
   const chain = useRef(Promise.resolve());
   const generation = useRef(0);
+  const sequence = useRef(0);
+  const mounted = useRef(true);
+  const pendingRef = useRef(pendingFields);
+  const keepRef = useRef(onKeep);
+
+  useEffect(() => {
+    pendingRef.current = pendingFields;
+    keepRef.current = onKeep;
+  });
+
+  useEffect(() => {
+    mounted.current = true;
+    if (initialKept) keepRef.current(cardId, null, null);
+    return () => {
+      mounted.current = false;
+      const failed = failedDrafts(pendingRef.current);
+      if (failed) keepRef.current(cardId, failed, null);
+    };
+  }, [cardId, initialKept]);
 
   const reload = useCallback(() => {
     const ask = ++generation.current;
@@ -165,8 +221,8 @@ function CardBody({
   }, [reload]);
 
   useEffect(() => {
-    onBusyChange(focused || pending > 0);
-  }, [focused, pending, onBusyChange]);
+    onBusyChange(focused || inFlight > 0);
+  }, [focused, inFlight, onBusyChange]);
 
   useEffect(() => () => onBusyChange(false), [onBusyChange]);
 
@@ -180,22 +236,47 @@ function CardBody({
   const opportunity = newest([listed, context?.card?.opportunity, saved]);
   const cardStages = context?.card ? context.card.stages : opportunity && stages.some((stage) => stage.pipelineId === opportunity.pipelineId) ? stages : [];
 
-  function commit(patch: CardPatch, options: { reloadContext?: boolean } = {}) {
+  function commit(fields: Partial<Record<FieldKey, unknown>>, patch: CardPatch, options: { reloadContext?: boolean } = {}) {
     if (!opportunity) return;
     const id = opportunity.id;
-    setPending((count) => count + 1);
+    const title = opportunity.pipelineKind === "board" ? (opportunity.companyName ?? opportunity.name) : opportunity.name;
+    const seq = ++sequence.current;
+    const keys = Object.keys(fields) as FieldKey[];
+    const mark = (current: PendingFields) => {
+      const next = { ...current };
+      for (const key of keys) next[key] = { value: fields[key], state: "saving" as const, seq };
+      return next;
+    };
+    pendingRef.current = mark(pendingRef.current);
+    setPendingFields(mark);
+    setInFlight((count) => count + 1);
     setSave({ kind: "saving" });
     const run = chain.current.then(async () => {
       const result = await saveCardAction(id, patch).catch(() => ({ error: SAVE_FAILED, opportunity: undefined }));
-      setPending((count) => count - 1);
-      if (result.error || !result.opportunity) {
-        setSave({ kind: "error", message: result.error ?? SAVE_FAILED });
+      setInFlight((count) => count - 1);
+      const ok = !result.error && Boolean(result.opportunity);
+      const settle = (current: PendingFields) => {
+        const next = { ...current };
+        for (const key of keys) {
+          const entry = next[key];
+          if (entry?.seq !== seq) continue;
+          if (!ok && TEXT_FIELDS.has(key)) next[key] = { ...entry, state: "failed" };
+          else delete next[key];
+        }
+        return next;
+      };
+      pendingRef.current = settle(pendingRef.current);
+      setPendingFields(settle);
+      if (!ok || !result.opportunity) {
+        const message = result.error ?? SAVE_FAILED;
+        if (mounted.current) setSave({ kind: "error", message });
+        else keepRef.current(id, failedDrafts(pendingRef.current), `Couldn't save ${title}. Try again.`);
         return;
       }
       setSaved(result.opportunity);
       setSave({ kind: "saved", at: Date.now() });
       onSaved(result.opportunity);
-      if (options.reloadContext) reload();
+      if (options.reloadContext && mounted.current) reload();
       router.refresh();
     });
     chain.current = run.catch(() => undefined);
@@ -228,18 +309,41 @@ function CardBody({
   }
 
   const board = opportunity.pipelineKind === "board";
-  const company: PickedRecord = { id: opportunity.companyId, name: opportunity.companyName ?? opportunity.name };
-  const contact: PickedRecord | null = opportunity.primaryContactId
-    ? { id: opportunity.primaryContactId, name: opportunity.primaryContactName ?? "Current contact", company }
-    : null;
+  const pick = <T,>(key: FieldKey, server: T): T => (key in pendingFields ? (pendingFields[key]?.value as T) : server);
+  const serverCompany: PickedRecord = { id: opportunity.companyId, name: opportunity.companyName ?? opportunity.name };
+  const company = pick<PickedRecord>("company", serverCompany);
+  const contact = pick<PickedRecord | null>(
+    "contact",
+    opportunity.primaryContactId ? { id: opportunity.primaryContactId, name: opportunity.primaryContactName ?? "Current contact", company: serverCompany } : null,
+  );
+  const stageId = pick<string>("stageId", opportunity.stageId ?? "");
+  const closeDate = pick<string>("expectedCloseDate", opportunity.expectedCloseDate ?? "");
   const members = context?.members ?? [];
   const ownerOptions = opportunity.ownerId && !members.some((member) => member.id === opportunity.ownerId)
     ? [{ id: opportunity.ownerId, name: opportunity.ownerName ?? "Former member" }, ...members]
     : members;
-  const title = board ? (opportunity.companyName ?? opportunity.name) : opportunity.name;
+  const title = board ? company.name : pick<string>("name", opportunity.name);
   const tasks = context?.tasks ?? [];
   const feed = feedItems([...added.filter((item) => item.companyId === opportunity.companyId), ...(context?.activities ?? [])], context?.stays ?? []);
   const fieldId = (name: string) => `card-${opportunity.id}-${name}`;
+  const textPending = (key: FieldKey) => {
+    const entry = pendingFields[key];
+    return entry ? { value: String(entry.value ?? ""), failed: entry.state === "failed" } : null;
+  };
+
+  function chooseCompany(next: PickedRecord | null) {
+    setChanging(null);
+    if (!next || next.id === company.id) return;
+    const clearContact = contact !== null;
+    commit(clearContact ? { company: next, contact: null } : { company: next }, { companyId: next.id, ...(clearContact ? { primaryContactId: null } : {}) });
+  }
+
+  function chooseContact(next: PickedRecord | null) {
+    setChanging(null);
+    if ((next?.id ?? null) === (contact?.id ?? null)) return;
+    const moved = next?.company && next.company.id !== company.id ? next.company : null;
+    commit(moved ? { contact: next, company: moved } : { contact: next }, { primaryContactId: next?.id ?? null, ...(moved ? { companyId: moved.id } : {}) });
+  }
 
   return (
     <div
@@ -258,9 +362,11 @@ function CardBody({
           </Button>
         </DialogPrimitive.Close>
         <span className="caption-style text-subtle min-w-0 flex-1 truncate">
-          {[board ? (opportunity.pipelineName ?? "Board") : "Opportunities", opportunity.stageName ?? "No stage"].join(" › ")}
+          {[board ? (opportunity.pipelineName ?? "Board") : "Opportunities", cardStages.find((item) => item.id === stageId)?.name ?? opportunity.stageName ?? "No stage"].join(" › ")}
         </span>
-        <SaveStatus state={save} />
+        <span role="status" className="caption-style text-subtle shrink-0">
+          {save?.kind === "saving" ? "Saving…" : save?.kind === "saved" ? "Saved" : ""}
+        </span>
         <CopyButton
           variant="ghost"
           label="Copy link"
@@ -271,6 +377,11 @@ function CardBody({
           <CloseButton />
         </span>
       </div>
+      {save?.kind === "error" && (
+        <p role="alert" className="caption-style text-danger shrink-0 px-4 pb-2 break-words md:px-5">
+          {save.message}
+        </p>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="grid grid-cols-1 gap-5 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:grid-cols-[minmax(0,1fr)_15rem] md:grid-rows-[auto_1fr] md:gap-x-6 md:px-5 md:pb-5">
           <div className="flex min-w-0 flex-col gap-3 md:col-start-1 md:row-start-1">
@@ -286,9 +397,10 @@ function CardBody({
                     label="Name"
                     hideLabel
                     value={opportunity.name}
+                    pending={textPending("name")}
                     className="h-10 text-[16px] font-medium"
                     required
-                    onCommit={(name) => commit({ name })}
+                    onCommit={(name) => commit({ name }, { name })}
                   />
                 </>
               )}
@@ -312,15 +424,14 @@ function CardBody({
               <NativeSelect
                 id={fieldId("stage")}
                 className="h-9"
-                value={opportunity.stageId ?? ""}
+                value={stageId}
                 disabled={cardStages.length === 0}
                 onChange={(event) => {
-                  if (event.target.value && event.target.value !== opportunity.stageId) {
-                    commit({ stageId: event.target.value }, { reloadContext: true });
-                  }
+                  const next = event.target.value;
+                  if (next && next !== stageId) commit({ stageId: next }, { stageId: next }, { reloadContext: true });
                 }}
               >
-                {cardStages.length === 0 && <option value={opportunity.stageId ?? ""}>{opportunity.stageName ?? "No stage"}</option>}
+                {cardStages.length === 0 && <option value={stageId}>{opportunity.stageName ?? "No stage"}</option>}
                 {cardStages.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}
@@ -331,9 +442,9 @@ function CardBody({
             <Field label={board ? "Due" : "Close date"} htmlFor={fieldId("close")}>
               <DatePicker
                 id={fieldId("close")}
-                value={opportunity.expectedCloseDate ?? ""}
+                value={closeDate}
                 onChange={(value) => {
-                  if ((value || null) !== opportunity.expectedCloseDate) commit({ expectedCloseDate: value || null });
+                  if (value !== closeDate) commit({ expectedCloseDate: value }, { expectedCloseDate: value || null });
                 }}
               />
             </Field>
@@ -344,16 +455,17 @@ function CardBody({
                     id={fieldId("value")}
                     label="Value"
                     value={opportunity.value ?? ""}
+                    pending={textPending("value")}
                     inputMode="decimal"
-                    onCommit={(value) => commit({ value: value || null })}
+                    onCommit={(value) => commit({ value }, { value: value || null })}
                   />
                 </Field>
                 <Field label="Currency" htmlFor={fieldId("currency")}>
                   <NativeSelect
                     id={fieldId("currency")}
                     className="h-9"
-                    value={opportunity.currency}
-                    onChange={(event) => commit({ currency: event.target.value })}
+                    value={pick<string>("currency", opportunity.currency)}
+                    onChange={(event) => commit({ currency: event.target.value }, { currency: event.target.value })}
                   >
                     {[...new Set([...CURRENCIES, opportunity.currency])].map((code) => (
                       <option key={code} value={code}>
@@ -368,8 +480,8 @@ function CardBody({
               <NativeSelect
                 id={fieldId("owner")}
                 className="h-9"
-                value={opportunity.ownerId ?? ""}
-                onChange={(event) => commit({ ownerId: event.target.value || null })}
+                value={pick<string>("ownerId", opportunity.ownerId ?? "")}
+                onChange={(event) => commit({ ownerId: event.target.value }, { ownerId: event.target.value || null })}
               >
                 <option value="">Unassigned</option>
                 {ownerOptions.map((member) => (
@@ -381,33 +493,42 @@ function CardBody({
             </Field>
             <Field label="Company" htmlFor={fieldId("company")} wide>
               <RecordPicker
+                key={changing === "company" ? "changing" : "chosen"}
                 id={fieldId("company")}
                 kind="company"
-                value={company}
+                value={changing === "company" ? null : company}
+                removeLabel={`Change company from ${company.name}`}
+                defaultOpen={changing === "company"}
                 placeholder="Choose a company"
+                onDismiss={() => setChanging(null)}
                 onChange={(next) => {
-                  if (!next || next.id === opportunity.companyId) return;
-                  commit({ companyId: next.id, ...(opportunity.primaryContactId ? { primaryContactId: null } : {}) });
+                  if (next === null && changing !== "company") setChanging("company");
+                  else chooseCompany(next);
                 }}
               />
             </Field>
             <Field label="Contact" htmlFor={fieldId("contact")} wide>
               <RecordPicker
+                key={changing === "contact" ? "changing" : "chosen"}
                 id={fieldId("contact")}
                 kind="contact"
-                value={contact}
-                companyId={opportunity.companyId}
+                value={changing === "contact" ? null : contact}
+                removeLabel={contact ? `Change contact from ${contact.name}` : undefined}
+                defaultOpen={changing === "contact"}
+                companyId={company.id}
                 placeholder={`Choose someone at ${company.name}`}
+                onDismiss={() => {
+                  if (changing === "contact") chooseContact(null);
+                }}
                 onChange={(next) => {
-                  if ((next?.id ?? null) === opportunity.primaryContactId) return;
-                  const moved = next?.company && next.company.id !== opportunity.companyId ? { companyId: next.company.id } : {};
-                  commit({ primaryContactId: next?.id ?? null, ...moved });
+                  if (next === null && changing !== "contact") setChanging("contact");
+                  else chooseContact(next);
                 }}
               />
             </Field>
             <div className="col-span-2 flex flex-col gap-2 pt-1 md:col-span-1">
               {board ? (
-                <Button variant="secondary" size="sm" href={companyHref(opportunity.companyId)} className="hit">
+                <Button variant="secondary" size="sm" href={companyHref(company.id)} className="hit">
                   Open {company.name}
                 </Button>
               ) : (
@@ -429,14 +550,15 @@ function CardBody({
               hideLabel
               multiline
               value={opportunity.description ?? ""}
+              pending={textPending("description")}
               placeholder="Add a description"
-              onCommit={(description) => commit({ description: description || null })}
+              onCommit={(description) => commit({ description }, { description: description || null })}
             />
             <section className="flex flex-col gap-2" aria-labelledby={fieldId("tasks")}>
               <div className="flex items-center gap-2">
-                <h3 id={fieldId("tasks")} className="caption-style text-subtle font-normal">
+                <span id={fieldId("tasks")} className="caption-style text-subtle">
                   {tasks.length > 0 ? `Your open tasks · ${tasks.length}` : "Your open tasks"}
-                </h3>
+                </span>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -451,16 +573,27 @@ function CardBody({
               {addingTask && (
                 <TaskPad
                   clickup={null}
-                  company={{ id: opportunity.companyId, name: company.name }}
+                  company={{ id: company.id, name: company.name }}
                   placeholder={`Next thing to do with ${company.name}`}
                   members={members}
                   viewerId={viewer.id}
                   autoFocus
-                  onAdded={() => {
+                  onAdded={(result) => {
                     setAddingTask(false);
+                    setTaskNote(result.warning || result.reminderError ? result : null);
                     reload();
                   }}
                 />
+              )}
+              {taskNote?.reminderError && (
+                <p role="alert" className="caption-style text-danger">
+                  {taskNote.reminderError}
+                </p>
+              )}
+              {taskNote?.warning && (
+                <p role="status" className="caption-style text-subtle">
+                  {taskNote.warning}
+                </p>
               )}
               {context ? (
                 <RecordTasks
@@ -476,13 +609,11 @@ function CardBody({
               )}
             </section>
             <section className="flex flex-col gap-3" aria-labelledby={fieldId("activity")}>
-              <div className="flex items-center gap-2">
-                <h3 id={fieldId("activity")} className="caption-style text-subtle font-normal">
-                  Activity
-                </h3>
-              </div>
+              <span id={fieldId("activity")} className="caption-style text-subtle">
+                Activity
+              </span>
               <ActivityPad
-                fixedCompany={{ id: opportunity.companyId, name: company.name }}
+                fixedCompany={{ id: opportunity.companyId, name: serverCompany.name }}
                 onAdded={(activity) => setAdded((list) => [activity, ...list])}
               />
               {!context && added.length === 0 ? (
@@ -493,7 +624,7 @@ function CardBody({
                 <ul className="flex flex-col gap-2.5">
                   {feed.map((item) => (
                     <li key={item.key} className="flex items-baseline gap-3">
-                      <span className="min-w-0 flex-1 text-[13px] leading-5 break-words">{item.text}</span>
+                      <span className="ui-style min-w-0 flex-1 break-words">{item.text}</span>
                       <span className="caption-style text-faint shrink-0 whitespace-nowrap" title={formatWhen(item.at)}>
                         {relativeWhen(item.at, now)}
                       </span>
@@ -519,21 +650,6 @@ function CloseButton() {
   );
 }
 
-function SaveStatus({ state }: { state: SaveState }) {
-  if (state?.kind === "error") {
-    return (
-      <span role="alert" className="caption-style text-danger min-w-0 truncate" title={state.message}>
-        {state.message}
-      </span>
-    );
-  }
-  return (
-    <span role="status" className="caption-style text-subtle shrink-0">
-      {state?.kind === "saving" ? "Saving…" : state?.kind === "saved" ? "Saved" : ""}
-    </span>
-  );
-}
-
 function Field({ label, htmlFor, wide = false, children }: { label: string; htmlFor: string; wide?: boolean; children: ReactNode }) {
   return (
     <div className={cn("flex min-w-0 flex-col gap-1.5", wide && "col-span-2 md:col-span-1")}>
@@ -550,6 +666,7 @@ function TextField({
   label,
   hideLabel = false,
   value,
+  pending,
   multiline = false,
   required = false,
   placeholder,
@@ -561,6 +678,7 @@ function TextField({
   label: string;
   hideLabel?: boolean;
   value: string;
+  pending: { value: string; failed: boolean } | null;
   multiline?: boolean;
   required?: boolean;
   placeholder?: string;
@@ -569,23 +687,45 @@ function TextField({
   onCommit: (value: string) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  const shown = draft ?? value;
+  const draftRef = useRef<string | null>(null);
+  const finishRef = useRef<(next: string) => void>(() => undefined);
+  const base = pending?.value ?? value;
+  const shown = draft ?? base;
+
+  function change(next: string | null) {
+    draftRef.current = next;
+    setDraft(next);
+  }
 
   function finish(next: string) {
-    setDraft(null);
+    if (draftRef.current === null) return;
+    change(null);
     const cleaned = next.trim();
-    if (cleaned === value.trim()) return;
     if (required && !cleaned) return;
+    if (cleaned === base.trim() && !pending?.failed) return;
     onCommit(cleaned);
   }
+
+  useEffect(() => {
+    finishRef.current = finish;
+  });
+
+  useEffect(
+    () => () => {
+      const left = draftRef.current;
+      if (left !== null) finishRef.current(left);
+    },
+    [],
+  );
 
   const shared = {
     id,
     value: shown,
     placeholder,
     "aria-label": hideLabel ? label : undefined,
-    onFocus: () => setDraft(value),
-    onChange: (event: { target: { value: string } }) => setDraft(event.target.value),
+    "aria-invalid": pending?.failed ? true : undefined,
+    onFocus: () => change(base),
+    onChange: (event: { target: { value: string } }) => change(event.target.value),
     onBlur: (event: { target: { value: string } }) => finish(event.target.value),
   };
 
@@ -596,6 +736,7 @@ function TextField({
         rows={3}
         className={cn("min-h-20 resize-none [field-sizing:content]", className)}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.currentTarget.blur();
         }}
       />
@@ -607,6 +748,7 @@ function TextField({
       inputMode={inputMode}
       className={cn("h-9", className)}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
         if (event.key === "Enter") {
           event.preventDefault();
           event.currentTarget.blur();

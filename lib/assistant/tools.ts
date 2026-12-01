@@ -863,15 +863,26 @@ function shown(key: string, value: unknown) {
   if (key === "durationMinutes" && typeof value === "number") return durationLabel(value);
   if (key === "remindMinutes") return REMINDER_OPTIONS.find((option) => option.minutes === value)?.label ?? text;
   if (key === "value" && typeof value === "number") return value.toLocaleString("en-GB");
+  if (key === "description") return clipText(text.replace(/\s+/g, " ").trim(), DESCRIPTION_LINE_MAX);
   return text;
 }
 
+const DESCRIPTION_LINE_MAX = 160;
+const CLEARABLE_FIELDS = new Set(["description"]);
+
 const ID_FIELDS = new Set(["companyId", "contactId", "ownerId", "stageId", "primaryContactId", "taskId", "opportunityId", "boardId", "cardId", "workflowId"]);
+
+function cleared(value: unknown) {
+  return value === null || (typeof value === "string" && value.trim() === "");
+}
 
 function fieldLines(args: Args, labels: Record<string, string>, name?: Names) {
   return Object.entries(labels)
-    .filter(([key]) => args[key] !== undefined && args[key] !== null && args[key] !== "")
-    .map(([key, label]) => `${label}: ${name && ID_FIELDS.has(key) ? name(args[key]) : shown(key, args[key])}`);
+    .filter(([key]) => args[key] !== undefined && (CLEARABLE_FIELDS.has(key) || (args[key] !== null && args[key] !== "")))
+    .map(([key, label]) => {
+      if (CLEARABLE_FIELDS.has(key) && cleared(args[key])) return `${label}: cleared`;
+      return `${label}: ${name && ID_FIELDS.has(key) ? name(args[key]) : shown(key, args[key])}`;
+    });
 }
 
 function nameList(ids: string[], name: Names, noun: string) {
@@ -1576,7 +1587,7 @@ const OPPORTUNITY_FIELDS = {
   primaryContactId: { type: "string", description: "A contact who works at the company." },
   ownerId: { type: "string", description: "Team member id from list_team_members." },
   source: { type: "string", description: "Where the deal came from, for example \"Referral\" or \"Inbound\"." },
-  description: { type: "string", description: "What the deal is about, shown on its card. Plain text. An empty string clears it." },
+  description: { type: "string", description: "What the opportunity is about, shown on its card. Plain text. An empty string clears it." },
 };
 
 const BULK_COMPANY_KEYS = ["ownerId", "lifecycle", "industry", "sizeCategory", "source"];

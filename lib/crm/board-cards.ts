@@ -1,15 +1,16 @@
+import { z } from "zod";
 import { listActivities } from "@/lib/crm/activities";
 import { listMembers } from "@/lib/crm/companies";
 import { withActor } from "@/lib/crm/context";
-import { notFound } from "@/lib/crm/errors";
+import { CrmError, notFound } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { LastActivity, StageTotal } from "@/lib/crm/board-format";
-import { opportunityFilterSql, readOpportunityInDb } from "@/lib/crm/opportunities";
+import { opportunityFilterSql, readOpportunityInDb, updateOpportunity } from "@/lib/crm/opportunities";
 import { assertScope } from "@/lib/crm/scopes";
 import { directTaskSql } from "@/lib/crm/task-access";
 import { stageHistory, type StageStay } from "@/lib/crm/pipeline-history";
 import { listTasks, mineFilter } from "@/lib/crm/tasks";
-import type { Activity, Actor, ActivityType, Opportunity, OpportunityListQuery, PipelineStage, Task, UserActor } from "@/lib/crm/types";
+import type { Activity, Actor, ActivityType, Opportunity, OpportunityListQuery, OpportunityWrite, PipelineStage, Task, UserActor } from "@/lib/crm/types";
 
 function companyIdList(ids: (string | null | undefined)[]) {
   return [...new Set(ids.filter((id): id is string => typeof id === "string" && isUuid(id)))];
@@ -180,4 +181,40 @@ export async function boardCardContext(actor: UserActor, opportunityId: string):
     stays: history.stays,
     members: members.map((member) => ({ id: member.id, name: member.name })),
   };
+}
+
+const cardPatchSchema = z
+  .object({
+    companyId: z.uuid().optional(),
+    primaryContactId: z.uuid().nullable().optional(),
+    stageId: z.uuid().optional(),
+    name: z.string().max(10_000).optional(),
+    value: z.union([z.string().max(40), z.number()]).nullable().optional(),
+    currency: z.string().max(10).optional(),
+    expectedCloseDate: z.string().max(40).nullable().optional(),
+    ownerId: z.uuid().nullable().optional(),
+    description: z.string().max(20_000).nullable().optional(),
+  })
+  .strip();
+
+export type CardPatch = z.infer<typeof cardPatchSchema>;
+
+export function cardPatch(input: unknown): OpportunityWrite {
+  const parsed = cardPatchSchema.safeParse(input);
+  if (!parsed.success) throw new CrmError("invalid_input", "Couldn't save. Try again.", 400);
+  const write: OpportunityWrite = {};
+  for (const [key, value] of Object.entries(parsed.data)) {
+    if (value !== undefined) Object.assign(write, { [key]: value });
+  }
+  if (Object.keys(write).length === 0) throw new CrmError("invalid_input", "Couldn't save. Try again.", 400);
+  return write;
+}
+
+export async function saveBoardCard(actor: UserActor, id: string, input: unknown): Promise<Opportunity> {
+  const write = cardPatch(input);
+  const card = await loadBoardCard(actor, id);
+  if (!card) throw notFound("opportunity");
+  if (write.stageId && !card.stages.some((stage) => stage.id === write.stageId)) throw notFound("stage");
+  const result = await updateOpportunity(actor, id, write, { provenance: { operation: "update_opportunity", source: "web" } });
+  return result.body.opportunity;
 }

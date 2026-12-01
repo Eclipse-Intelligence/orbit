@@ -54,7 +54,7 @@ import KeyboardList from "@/components/shortcuts/keyboard-list";
 import ListSearch from "@/components/shortcuts/list-search";
 import { RecordList, RecordRow } from "@/components/crm/record-form";
 import type { Viewer } from "@/components/crm/viewer";
-import BoardCardDialog from "@/components/crm/board-card-dialog";
+import BoardCardDialog, { type KeptDrafts } from "@/components/crm/board-card-dialog";
 import OpportunityComposer from "@/components/crm/opportunity-composer";
 import BoardSettings from "@/components/crm/board-settings";
 import { boardChangesAction, updateBoardAction } from "@/app/(crm)/boards";
@@ -144,6 +144,19 @@ export default function OpportunitiesScreen({
   const cardId = searchParams.get("card");
   const pushedCard = useRef(false);
   const [cardBusy, setCardBusy] = useState(false);
+  const [keptDrafts, setKeptDrafts] = useState<Record<string, KeptDrafts>>({});
+  const keepDrafts = useCallback((id: string, drafts: KeptDrafts | null, message: string | null) => {
+    setKeptDrafts((current) => {
+      if (!drafts) {
+        if (!(id in current)) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      }
+      return { ...current, [id]: drafts };
+    });
+    if (message) setBoardError(message);
+  }, []);
   const livePaused = useRef(false);
   useEffect(() => {
     if (!cardId) pushedCard.current = false;
@@ -605,7 +618,7 @@ export default function OpportunitiesScreen({
         )}
         <p className="caption-style text-subtle ml-auto">{summary}</p>
       </div>
-      {boardError && view === "board" && (
+      {boardError && (
         <p role="alert" className="caption-style text-danger px-4 pb-2">
           {boardError}
         </p>
@@ -1012,6 +1025,8 @@ export default function OpportunitiesScreen({
         onSaved={cardSaved}
         onRemoved={cardRemoved}
         onBusyChange={setCardBusy}
+        kept={cardId ? (keptDrafts[cardId] ?? null) : null}
+        onKeep={keepDrafts}
       />
       {board && (
         <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
