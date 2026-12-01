@@ -289,6 +289,10 @@ export default function OpportunitiesScreen({
   }
 
   function stageAt(clientX: number, clientY: number) {
+    const area = boardRef.current?.getBoundingClientRect();
+    if (!area || clientX < area.left || clientX > area.right || clientY < area.top || clientY > area.bottom) {
+      return null;
+    }
     const nodes = [...document.querySelectorAll<HTMLElement>("[data-stage-drop]")];
     for (const node of nodes) {
       const rect = node.getBoundingClientRect();
