@@ -17,10 +17,12 @@ import { opportunityQueryFromSearchParams } from "@/lib/crm/validation";
 import { todayValue } from "@/lib/date-input";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { createCrmMcpServer } from "@/server/mcp/server";
+import { authenticatePersonal, createPersonalToken } from "@/lib/auth/personal";
 import { createAgent, createUser, resetDatabase, useServerlessPool } from "./helpers";
 
 let mark: UserActor;
 let sam: UserActor;
+let samHome: UserActor;
 let outsider: UserActor;
 let agent: AgentActor;
 let agentToken = "";
@@ -47,8 +49,8 @@ async function join(user: UserActor, role: WorkspaceRole): Promise<UserActor> {
   return { ...user, workspaceId: mark.workspaceId, workspaceName: mark.workspaceName, role, scopes: scopesForRole(role) };
 }
 
-function request(path: string) {
-  return new Request(`http://crm.test/api/v1${path}`, { headers: { authorization: `Bearer ${agentToken}` } });
+function request(path: string, token = agentToken) {
+  return new Request(`http://crm.test/api/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
 }
 
 async function deal(input: { companyId: string; name: string; stage: string; value?: string; currency?: string; ownerId?: string | null; close?: string | null }) {
@@ -83,7 +85,8 @@ function keysDeep(value: unknown, found = new Set<string>()) {
 before(async () => {
   await resetDatabase();
   mark = await createUser("mark@board-look.test", "Mark Ridgeon");
-  sam = await join(await createUser("sam@board-look.test", "Sam Member"), "member");
+  samHome = await createUser("sam@board-look.test", "Sam Member");
+  sam = await join(samHome, "member");
   outsider = await createUser("olly@elsewhere.test", "Olly Outside");
   const issued = await createAgent(mark.workspaceId, [...SCOPES].filter((scope) => scope !== "admin"), "Board agent");
   agent = issued.actor;
@@ -179,6 +182,22 @@ describe("board filters", () => {
     assert.deepEqual(names(body.data), ["Website rebuild"]);
     assert.deepEqual(body.data[0].companyTags, ["ecommerce", "retainer"]);
   });
+
+  it("reads owner=me as the person behind a personal token, and refuses an owner that isn't an id", async () => {
+    const token = (await createPersonalToken(sam, "Board check")).token;
+    const person = (await authenticatePersonal(token)).actor;
+    const fromAddress = opportunityQueryFromSearchParams(new URLSearchParams(`pipeline_id=${pipelineId}&owner=me`));
+    assert.deepEqual(names((await listOpportunities(person, fromAddress)).data), ["Content plan", "Local SEO"]);
+    const agentMine = await listOpportunitiesRoute(request(`/opportunities?pipeline_id=${pipelineId}&owner=me`));
+    assert.equal(agentMine.status, 200);
+    assert.equal(((await agentMine.json()) as { data: Opportunity[] }).data.length, 0);
+    assert.equal((await listOpportunitiesRoute(request(`/opportunities?owner=me`, token))).status, 401);
+    const garbage = await listOpportunitiesRoute(request(`/opportunities?pipeline_id=${pipelineId}&owner=garbage`));
+    assert.equal(garbage.status, 400);
+    const error = (await garbage.json()) as { error: { code: string; details: { field?: string } | null } };
+    assert.equal(error.error.code, "invalid_input");
+    assert.equal(error.error.details?.field, "owner_id");
+  });
 });
 
 describe("your open tasks on a card", () => {
@@ -201,6 +220,12 @@ describe("your open tasks on a card", () => {
     assert.deepEqual(await myOpenTaskCounts(mark, companies), { [northwind]: 2 });
     assert.deepEqual(await myOpenTaskCounts(sam, companies), { [northwind]: 1, [atlas]: 1, [lumen]: 2 });
     assert.deepEqual(await myOpenTaskCounts(outsider, companies), {});
+
+    const homeCompany = (await createCompany(samHome, { name: "Sam's own client", domain: "sams-own-look.test" })).body.company.id;
+    await createTask(samHome, { title: "Call my own client", companyId: homeCompany, ownerId: samHome.userId });
+    assert.deepEqual(await myOpenTaskCounts(samHome, [homeCompany]), { [homeCompany]: 1 });
+    assert.deepEqual(await myOpenTaskCounts(sam, [homeCompany, northwind]), { [northwind]: 1 });
+    assert.deepEqual(await myOpenTaskCounts(samHome, [northwind, atlas, lumen]), {});
     assert.deepEqual(await myOpenTaskCounts(mark, []), {});
     assert.deepEqual(await myOpenTaskCounts(mark, ["not-a-uuid"]), {});
   });

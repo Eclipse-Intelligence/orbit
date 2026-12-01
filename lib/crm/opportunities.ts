@@ -20,6 +20,7 @@ import {
 } from "@/lib/crm/mutate";
 import { cleanText, likePattern } from "@/lib/crm/normalize";
 import { todayValue } from "@/lib/date-input";
+import { OPPORTUNITY_CLOSING_DAYS } from "@/lib/crm/board-format";
 import { assertScope } from "@/lib/crm/scopes";
 import type {
   Actor,
@@ -595,8 +596,6 @@ export async function listPipeline(actor: Actor, pipelineId: string | null = nul
     };
   });
 }
-
-export const OPPORTUNITY_CLOSING_DAYS = 30;
 
 export function opportunityFilterSql(actor: Actor, query: OpportunityListQuery, today = todayValue()) {
   const values: unknown[] = [actor.workspaceId];

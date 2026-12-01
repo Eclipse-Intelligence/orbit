@@ -10,7 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import FilterMenu from "@/components/_common/filter-menu";
 import Button from "@/components/_ui/button";
 import { DatePicker } from "@/components/_ui/date-picker";
@@ -32,6 +32,7 @@ import {
   dueLabel,
   dueTone,
   mergeAmounts,
+  OPPORTUNITY_CLOSING_DAYS,
   wholeMoney,
   type DueTone,
   type LastActivity,
@@ -149,6 +150,15 @@ export default function OpportunitiesScreen({
   const shown = preview ?? ordered;
   const boardCards = cardPreview ?? placed;
   const replaceParams = useListParams();
+  const searchParams = useSearchParams();
+  const viewHref = (next: "list" | "board") => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("page");
+    if (next === "list") params.set("view", "list");
+    else params.delete("view");
+    const text = params.toString();
+    return text ? `${basePath}?${text}` : basePath;
+  };
   const wide = useWideBoard();
   const today = todayValue();
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -279,26 +289,18 @@ export default function OpportunitiesScreen({
   }
 
   function stageAt(clientX: number, clientY: number) {
-    const nodes = [...document.querySelectorAll<HTMLElement>("[data-stage-column]")];
+    const nodes = [...document.querySelectorAll<HTMLElement>("[data-stage-drop]")];
     for (const node of nodes) {
       const rect = node.getBoundingClientRect();
       const inside =
+        rect.width > 0 &&
         clientX >= rect.left &&
         clientX <= rect.right &&
         clientY >= rect.top &&
         clientY <= rect.bottom;
-      if (inside) return node.dataset.stageId ?? null;
+      if (inside) return node.dataset.stageDrop ?? null;
     }
-    let nearest: { id: string; distance: number } | null = null;
-    for (const node of nodes) {
-      const rect = node.getBoundingClientRect();
-      if (clientY < rect.top - 24 || clientY > rect.bottom + 24) continue;
-      const distance = Math.abs(clientX - (rect.left + rect.width / 2));
-      const id = node.dataset.stageId;
-      if (!id) continue;
-      if (!nearest || distance < nearest.distance) nearest = { id, distance };
-    }
-    return nearest?.id ?? null;
+    return null;
   }
 
   function beginCardDrag(event: ReactPointerEvent<HTMLElement>, opportunityId: string) {
@@ -310,7 +312,12 @@ export default function OpportunitiesScreen({
     function applyPoint(clientX: number, clientY: number) {
       const target = stageAt(clientX, clientY);
       setDropStageId(target);
-      if (!target) return;
+      if (!target) {
+        if (cardPreviewRef.current === placedRef.current) return;
+        cardPreviewRef.current = placedRef.current;
+        setCardPreview(placedRef.current);
+        return;
+      }
       const current = cardPreviewRef.current ?? placedRef.current;
       const next = placeOpportunity(current, orderedRef.current, opportunityId, target);
       if (!next || next === current) return;
@@ -344,7 +351,7 @@ export default function OpportunitiesScreen({
         if (opportunity) openCard(opportunity);
         return;
       }
-      if (result !== "drop") return;
+      if (result !== "drop" || !stageAt(lastX, lastY)) return;
       const moved = preview?.find((item) => item.id === opportunityId);
       const before = previous.find((item) => item.id === opportunityId);
       if (!moved?.stageId || !before || moved.stageId === before.stageId || !preview) return;
@@ -463,7 +470,13 @@ export default function OpportunitiesScreen({
   function startAdding() {
     if (view === "board") {
       const first = ordered.find((stage) => !stage.isWon && !stage.isLost) ?? ordered[0];
-      if (first) setComposerStage(first.id);
+      if (!wide && phoneStage && !phoneStage.isWon && !phoneStage.isLost) {
+        setComposerStage(phoneStage.id);
+        return;
+      }
+      if (!first) return;
+      if (!wide) setPhoneStageId(first.id);
+      setComposerStage(first.id);
       return;
     }
     const input = document.getElementById("list-add-company");
@@ -493,7 +506,7 @@ export default function OpportunitiesScreen({
             <Button
               variant={view === "list" ? "secondary" : "ghost"}
               size="sm"
-              href={`${basePath}?view=list`}
+              href={viewHref("list")}
               data-shortcut={view === "list" ? undefined : "toggle-view"}
               title="List (V)"
             >
@@ -502,7 +515,7 @@ export default function OpportunitiesScreen({
             <Button
               variant={view === "board" ? "secondary" : "ghost"}
               size="sm"
-              href={basePath}
+              href={viewHref("board")}
               data-shortcut={view === "board" ? undefined : "toggle-view"}
               title="Board (V)"
             >
@@ -527,20 +540,21 @@ export default function OpportunitiesScreen({
           </div>
         }
       />
-      <div className="flex flex-wrap items-center gap-2 px-4 py-4">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-4 [@media(pointer:coarse)]:gap-y-3">
         <ListSearch noun={board ? "companies" : "opportunities"} />
         <div className="flex items-center gap-1">
-          <FilterChip active={!filters.mine} aria-pressed={!filters.mine} onClick={() => replaceParams({ owner: null })}>
+          <FilterChip className="hit" active={!filters.mine} aria-pressed={!filters.mine} onClick={() => replaceParams({ owner: null })}>
             Everyone
           </FilterChip>
-          <FilterChip active={filters.mine} aria-pressed={filters.mine} onClick={() => replaceParams({ owner: "me" })}>
+          <FilterChip className="hit" active={filters.mine} aria-pressed={filters.mine} onClick={() => replaceParams({ owner: "me" })}>
             Mine
           </FilterChip>
           {!board && (
             <FilterChip
+              className="hit"
               active={filters.closing}
               aria-pressed={filters.closing}
-              title={`Open, closing within ${CLOSING_DAYS} days or overdue`}
+              title={`Open, closing within ${OPPORTUNITY_CLOSING_DAYS} days or overdue`}
               onClick={() => replaceParams({ closing: filters.closing ? null : "true" })}
             >
               Closing
@@ -565,7 +579,7 @@ export default function OpportunitiesScreen({
       {view === "board" ? (
         <>
         <div className="flex min-h-0 flex-1 flex-col md:hidden">
-          <div role="tablist" aria-label="Stages" className="flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain px-3 pb-2.5">
+          <div role="tablist" aria-label="Stages" className="flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain px-3 pt-1.5 pb-2.5">
             {shown.map((stage) => (
               <FilterChip
                 key={stage.id}
@@ -655,7 +669,11 @@ export default function OpportunitiesScreen({
             return (
               <div
                 key={stage.id}
-                className="flex shrink-0 items-start"
+                data-stage-drop={stage.id}
+                className={cn(
+                  "flex shrink-0 items-start rounded-xl transition-colors duration-150",
+                  cardDragId && dropStageId === stage.id && "bg-white/[0.03]",
+                )}
                 onMouseEnter={() => setHovered(index)}
               >
                 {index > 0 && (
@@ -1424,7 +1442,6 @@ type BoardFilters = { mine: boolean; tag: string; closing: boolean };
 
 type StageFigure = { count: number; amounts: StageAmount[] };
 
-const CLOSING_DAYS = 30;
 const WIDE_QUERY = "(min-width: 768px)";
 
 function subscribeWide(onChange: () => void) {
@@ -1520,7 +1537,7 @@ function BoardCard({
   const title = board ? (opportunity.companyName ?? opportunity.name) : opportunity.name;
   const value = wholeMoney(opportunity.value, opportunity.currency);
   const meta = board
-    ? opportunity.primaryContactName || "No contact"
+    ? opportunity.primaryContactName
     : [opportunity.companyName ?? "No company", value].filter(Boolean).join(" · ");
   const close = opportunity.expectedCloseDate;
   const tone: DueTone = close && opportunity.status === "open" ? dueTone(close, today) : "later";
@@ -1545,7 +1562,7 @@ function BoardCard({
         {opportunity.companyHealth && <HealthDot health={opportunity.companyHealth} className="mt-1.5" />}
         <span className="min-w-0 flex-1 text-[14px] leading-5 break-words">{title}</span>
       </span>
-      <span className="caption-style text-subtle truncate">{meta}</span>
+      {meta && <span className="caption-style text-subtle truncate">{meta}</span>}
       {shownTags.length > 0 && (
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           {shownTags.map((tag) => (

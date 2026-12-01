@@ -13,6 +13,8 @@ export type LastActivity = { type: ActivityType; occurredAt: string };
 const DAY_MS = 86_400_000;
 const SOON_DAYS = 7;
 
+export const OPPORTUNITY_CLOSING_DAYS = 30;
+
 const ACTIVITY_NAMES: Record<ActivityType, string> = {
   email: "Email",
   meeting: "Meeting",
