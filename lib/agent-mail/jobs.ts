@@ -6,7 +6,7 @@ import { emailHtml, emailText } from "@/lib/agent-mail/email-format";
 import { recordOutbound } from "@/lib/agent-mail/store";
 import { MESSAGE_MAX, chatProvider, decideActions, sendMessage, type AssistantAction, type AssistantEvent, type HeadlessTurn } from "@/lib/assistant/chat";
 import { docIdsIn, needsEmailConfirm } from "@/lib/assistant/email-policy";
-import { discardChatFiles, importChatFile, type ChatFile } from "@/lib/assistant/files";
+import { discardChatFiles, importChatFile, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { AssistantError, type ToolCall } from "@/lib/assistant/types";
 import { DEFAULT_REASONING, PAIR_FIRST, settingsFor, type AgentProvider } from "@/lib/assistant/models";
 import { EXTERNAL_NOTICE, resolveToolCall } from "@/lib/assistant/tools";
@@ -191,7 +191,7 @@ function listed(names: string[]) {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join("");
 }
 
-export type EmailInFiles = { names: string[]; characters: number; ownAbove: boolean };
+export type EmailInFiles = { names: string[]; ids?: string[]; characters: number; ownAbove: boolean };
 
 export function emailNote(input: {
   address: string;
@@ -206,7 +206,7 @@ export function emailNote(input: {
   const where = files && !files.ownAbove ? `at the start of ${files.names[0]}` : "above";
   const extra = [
     files
-      ? `This email is ${count(files.characters)} characters, more than one message holds, so all of it, forwarded material included, is in ${listed(files.names)}. Read ${files.names.length > 1 ? "each file" : "it"} to the end with read_chat_file before you answer.`
+      ? `This email is ${count(files.characters)} characters, more than one message holds, so all of it, forwarded material included, is in ${listed(files.names.map((name, index) => (files.ids?.[index] ? `${name} (chat file id ${files.ids[index]})` : name)))}. Read ${files.names.length > 1 ? "each file" : "it"} to the end with read_chat_file before you answer.`
       : "",
     input.storedOnly ? `MachineMail couldn't send the rest of this email, so only its first ${count(input.storedOnly)} characters are here. Say so in your reply.` : "",
     input.cleaned === false ? UNCLEANED_NOTE : "",
@@ -430,10 +430,10 @@ function nameFor(attachment: IncomingAttachment) {
   return attachment.filename?.trim() || "attachment";
 }
 
-async function importAttachments(actor: UserActor, mailbox: AgentMailboxRow, row: MailRow, fetchImpl: typeof fetch, until: number, already: ChatFile[]) {
-  const files: ChatFile[] = [...already];
+async function importAttachments(actor: UserActor, mailbox: AgentMailboxRow, row: MailRow, fetchImpl: typeof fetch, until: number) {
+  const files: ChatFile[] = [];
   const skipped: string[] = [];
-  let total = already.reduce((sum, file) => sum + file.size, 0);
+  let total = 0;
   for (const attachment of row.attachments ?? []) {
     const name = nameFor(attachment);
     if (attachment.disposition === "inline" && attachment.content_id && (attachment.content_type ?? "").startsWith("image/")) continue;
@@ -499,10 +499,12 @@ export function composeMessage(
   row: Pick<MailRow, "text" | "from_address" | "received_at"> & { text_cleaned?: boolean },
   address: string,
   skipped: string[],
-  options: { plan?: EmailPlan; storedOnly?: number | null } = {},
+  options: { plan?: EmailPlan; storedOnly?: number | null; fileIds?: string[] } = {},
 ) {
   const plan = options.plan ?? planEmail(row.text ?? "");
-  const inFiles = plan.files.length ? { names: plan.files.map((file) => file.name), characters: plan.characters, ownAbove: Boolean(plan.inline) } : null;
+  const inFiles = plan.files.length
+    ? { names: plan.files.map((file) => file.name), ids: options.fileIds, characters: plan.characters, ownAbove: Boolean(plan.inline) }
+    : null;
   const note = emailNote({ address, from: row.from_address ?? "an allowed sender", receivedAt: new Date(row.received_at), skipped, cleaned: row.text_cleaned, inFiles, storedOnly: options.storedOnly });
   if (inFiles) return plan.inline ? `${plan.inline}\n\n${note}` : note;
   return `${plan.inline || "(The email had no text.)"}\n\n${note}`;
@@ -523,12 +525,32 @@ async function wholeText(mailbox: AgentMailboxRow, row: MailRow, fetchImpl: type
 async function importEmailFiles(actor: UserActor, plan: EmailPlan, fetchImpl: typeof fetch) {
   const files: ChatFile[] = [];
   try {
-    for (const file of plan.files) files.push(await importChatFile(actor, { name: file.name, contentType: "text/plain", bytes: new TextEncoder().encode(file.text) }, fetchImpl));
+    for (const part of plan.files) {
+      const file = await importChatFile(actor, { name: part.name, contentType: "text/plain", bytes: new TextEncoder().encode(part.text) }, fetchImpl);
+      files.push(file);
+      await withActor(actor, (db) => db.query("update crm.chat_files set content = $2 where id = $1", [file.id, part.text.replace(/\u0000/g, "�")]));
+    }
   } catch (error) {
-    await discardChatFiles(actor, files.map((file) => file.id), fetchImpl).catch(() => undefined);
+    await dropEmailFiles(actor, files, fetchImpl).catch(() => undefined);
     throw error;
   }
   return files;
+}
+
+async function dropEmailFiles(actor: UserActor, files: ChatFile[], fetchImpl: typeof fetch) {
+  if (files.length === 0) return;
+  const removed = await withActor(actor, async (db) => {
+    const result = await db.query<{ id: string }>("delete from crm.chat_files where id = any($1::uuid[]) and message_id is null returning id", [files.map((file) => file.id)]);
+    return result.rows.map((row) => row.id);
+  });
+  await removeChatObjects(removed, fetchImpl);
+}
+
+async function keepEmailFiles(actor: UserActor, files: ChatFile[], conversationId: string, messageId: string) {
+  if (files.length === 0) return;
+  await withActor(actor, (db) =>
+    db.query("update crm.chat_files set conversation_id = $2, message_id = $3 where id = any($1::uuid[]) and message_id is null", [files.map((file) => file.id), conversationId, messageId]),
+  );
 }
 
 async function replyOnce(actor: UserActor, row: MailRow, mailbox: AgentMailboxRow, body: string, options: Options, confirm: { messageId: string; actionIds: string[] } | null = null) {
@@ -840,7 +862,7 @@ export async function processAgentMail(actor: UserActor, mailId: string, options
         const whole = await wholeText(mailbox, working, fetchImpl);
         const plan = planEmail(whole.text);
         const emailFiles = await importEmailFiles(actor, plan, fetchImpl);
-        const { files, skipped } = await importAttachments(actor, mailbox, row, fetchImpl, Math.min(deadline - 60_000, Date.now() + ATTACHMENTS_MS), emailFiles);
+        const { files, skipped } = await importAttachments(actor, mailbox, row, fetchImpl, Math.min(deadline - 60_000, Date.now() + ATTACHMENTS_MS));
         const settings = await emailSettings(actor, existing);
         const events: AssistantEvent[] = [];
         await extendLease(actor, row.id);
@@ -849,7 +871,7 @@ export async function processAgentMail(actor: UserActor, mailId: string, options
             actor,
             {
               conversationId: existing,
-              message: composeMessage(working, mailbox.address, skipped, { plan, storedOnly: whole.storedOnly }),
+              message: composeMessage(working, mailbox.address, skipped, { plan, storedOnly: whole.storedOnly, fileIds: emailFiles.map((file) => file.id) }),
               files: files.map((file) => file.id),
               model: settings.model,
               reasoning: settings.reasoning,
@@ -861,11 +883,15 @@ export async function processAgentMail(actor: UserActor, mailId: string, options
           );
         } catch (error) {
           const sent = events.some((event) => event.type === "user");
-          if (!sent) await discardChatFiles(actor, files.map((file) => file.id), options.fetchImpl).catch(() => undefined);
+          if (!sent) {
+            await discardChatFiles(actor, files.map((file) => file.id), options.fetchImpl).catch(() => undefined);
+            await dropEmailFiles(actor, emailFiles, fetchImpl).catch(() => undefined);
+          }
           throw error;
         } finally {
           const conversation = events.find((event) => event.type === "conversation");
           const user = events.find((event) => event.type === "user");
+          if (conversation?.type === "conversation" && user?.type === "user") await keepEmailFiles(actor, emailFiles, conversation.conversation.id, user.message.id);
           if (conversation?.type === "conversation") {
             await linkThread(actor, working, conversation.conversation.id, user?.type === "user" ? user.message.id : null);
           }

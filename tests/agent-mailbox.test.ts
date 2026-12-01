@@ -998,6 +998,27 @@ describe("email jobs on Orbit Agent", () => {
     mac = await pairMac(owner, "Mark's Mac mini");
   });
 
+  async function startRefetched(subject: string, full: string | null, stored: string, attachments: Record<string, unknown>[] = []) {
+    const received = await receiveOnly(services, inbox, { subject, text: "Read all of this.", attachments });
+    if (full === null) services.messages.delete(received.messageId);
+    else (services.messages.get(received.messageId)!.trust as { content: { text: string } }).content.text = full;
+    await getAdminPool().query("update crm.agent_mail_messages set text = $2 where message_id = $1", [received.messageId, stored]);
+    await startAgentMailJob(received.result.job!, { fetchImpl: services.fetchImpl });
+    const row = await mailRow(received.messageId);
+    return (await getConversation(owner, row.conversation_id!)).messages[0];
+  }
+
+  async function emailFiles(content: string, messageId: string) {
+    const ids = [...content.matchAll(/email(?:-\d+)?\.txt \(chat file id ([0-9a-f-]{36})\)/g)].map((match) => match[1]);
+    const rows = (await getAdminPool().query<{ id: string; name: string; message_id: string | null; conversation_id: string | null }>(
+      "select id, name, message_id, conversation_id from crm.chat_files where id = any($1::uuid[])",
+      [ids],
+    )).rows;
+    assert.equal(rows.length, ids.length);
+    assert.ok(rows.every((row) => row.message_id === messageId && row.conversation_id));
+    return ids.map((id) => rows.find((row) => row.id === id)!);
+  }
+
   it("starts a conversation for the member, imports the attachments and replies once when Orbit Agent finishes", async () => {
     services.attachments.set("att_notes", { bytes: new TextEncoder().encode("Q3 revenue was 1.2m."), type: "text/plain" });
     const email = await deliver(services, inbox, {
@@ -1452,7 +1473,8 @@ describe("email jobs on Orbit Agent", () => {
   });
 
   it("never cuts a long email: what doesn't fit in a message reaches Claude whole in email.txt", async () => {
-    const text = `Summarise the thread below.\n\n---------- Forwarded message ---------\nFrom: someone@else.test\n${threadLines(12_000)}\nTHE LAST LINE`;
+    const layout = "Totals:\n    indented  by four, two  spaces\n\tTabbed\tcells\t\there\n\n\n\nafter three blank lines   \n  \n";
+    const text = `Summarise the thread below.\n\n---------- Forwarded message ---------\nFrom: someone@else.test\n${layout}${threadLines(12_000)}\n${layout}THE LAST LINE`;
     assert.ok(text.length > MESSAGE_MAX);
     const email = await deliver(services, inbox, { subject: "Long thread", text });
     const row = await mailRow(email.messageId);
@@ -1460,11 +1482,17 @@ describe("email jobs on Orbit Agent", () => {
     assert.ok(user.content.length <= MESSAGE_MAX);
     assert.match(user.content, /^Summarise the thread below\.\n\n\[Orbit note:/);
     assert.match(user.content, /their own words above are the request/);
-    assert.match(user.content, /This email is [\d,]+ characters, more than one message holds, so all of it, forwarded material included, is in email\.txt\. Read it to the end with read_chat_file before you answer\./);
+    assert.match(
+      user.content,
+      /This email is [\d,]+ characters, more than one message holds, so all of it, forwarded material included, is in email\.txt \(chat file id [0-9a-f-]{36}\)\. Read it to the end with read_chat_file before you answer\./,
+    );
     assert.doesNotMatch(user.content, /Line 5 of the thread/);
-    assert.deepEqual(user.files.map((file) => file.name), ["email.txt"]);
-    const whole = await readWhole(owner, user.files[0].id);
+    assert.deepEqual(user.files, []);
+    const files = await emailFiles(user.content, user.id);
+    assert.deepEqual(files.map((file) => file.name), ["email.txt"]);
+    const whole = await readWhole(owner, files[0].id);
     assert.equal(whole, emailBody(text));
+    assert.ok(whole.includes(layout));
     assert.ok(whole.endsWith("THE LAST LINE\n[Forwarded material ends.]"));
     const run = await runOnMac(mac, services, answer("Here is the summary."));
     assert.match(run.input.messages[0].text, /is in email\.txt/);
@@ -1474,27 +1502,41 @@ describe("email jobs on Orbit Agent", () => {
   it("reads past what Orbit stores of a very long email, and says so when MachineMail can't send the rest", async () => {
     const text = `Read all of this.\n\n${threadLines(48_000)}\nTHE LAST LINE`;
     assert.ok(text.length > STORED_TEXT_MAX);
-    const startLong = async (subject: string, available: boolean) => {
-      const received = await receiveOnly(services, inbox, { subject, text: "Read all of this." });
-      if (available) (services.messages.get(received.messageId)!.trust as { content: { text: string } }).content.text = text;
-      else services.messages.delete(received.messageId);
-      await getAdminPool().query("update crm.agent_mail_messages set text = $2 where message_id = $1", [received.messageId, text.slice(0, STORED_TEXT_MAX)]);
-      await startAgentMailJob(received.result.job!, { fetchImpl: services.fetchImpl });
-      const row = await mailRow(received.messageId);
-      return (await getConversation(owner, row.conversation_id!)).messages[0];
-    };
+    const startLong = (subject: string, available: boolean) => startRefetched(subject, available ? text : null, text.slice(0, STORED_TEXT_MAX));
 
     const whole = await startLong("Very long", true);
-    assert.deepEqual(whole.files.map((file) => file.name), ["email.txt"]);
-    assert.equal(await readWhole(owner, whole.files[0].id), emailBody(text));
+    const files = await emailFiles(whole.content, whole.id);
+    assert.deepEqual(files.map((file) => file.name), ["email.txt"]);
+    assert.equal(await readWhole(owner, files[0].id), emailBody(text));
     assert.doesNotMatch(whole.content, /only its first/);
     assert.match(whole.content, /^\[Orbit note: .*their own words at the start of email\.txt are the request/);
     await runOnMac(mac, services, answer("Read it all."));
 
     const partial = await startLong("Very long again", false);
     assert.match(partial.content, /MachineMail couldn't send the rest of this email, so only its first 1,000,000 characters are here\. Say so in your reply\./);
-    assert.equal(await readWhole(owner, partial.files[0].id), emailBody(text.slice(0, STORED_TEXT_MAX)));
+    assert.equal(await readWhole(owner, (await emailFiles(partial.content, partial.id))[0].id), emailBody(text.slice(0, STORED_TEXT_MAX)));
     await runOnMac(mac, services, answer("I only got the first part."));
+  });
+
+  it("reads a huge email whole without it counting against the 10 files and 25 MB a message's attachments get", async () => {
+    const text = `Read every part.\n\n${threadLines(170_000)}\nTHE LAST LINE`;
+    assert.ok(text.length > CONTENT_LIMIT * 2);
+    const attachments = Array.from({ length: 10 }, (_, index) => {
+      const size = index === 0 ? 24 * 1024 * 1024 : 6;
+      services.attachments.set(`att_huge_mail_${index}`, { bytes: new Uint8Array(size).fill(65), type: "text/plain" });
+      return { attachment_id: `att_huge_mail_${index}`, filename: `part-${index}.txt`, size, content_type: "text/plain", content_disposition: "attachment" };
+    });
+    const user = await startRefetched("Huge", text, text.slice(0, STORED_TEXT_MAX), attachments);
+    assert.doesNotMatch(user.content, /Not attached|Attach up to/);
+    assert.equal(user.files.length, 10);
+    const files = await emailFiles(user.content, user.id);
+    assert.deepEqual(files.map((file) => file.name), ["email-1.txt", "email-2.txt", "email-3.txt"]);
+    assert.match(user.content, /is in email-1\.txt \(chat file id [0-9a-f-]{36}\), email-2\.txt \(chat file id [0-9a-f-]{36}\) and email-3\.txt \(chat file id [0-9a-f-]{36}\)\. Read each file to the end/);
+    let read = "";
+    for (const file of files) read += await readWhole(owner, file.id);
+    assert.equal(read, emailBody(text));
+    await runOnMac(mac, services, answer("Read all three parts."));
+    assert.match(String(services.requests.filter((request) => /\/reply$/.test(request.url)).at(-1)?.body?.text), /^Read all three parts\./);
   });
 
   it("asks for an OK without saying it got no answer when Claude asked before writing anything", async () => {
