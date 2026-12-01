@@ -130,13 +130,16 @@ export async function readObject(path: string, fetchImpl: typeof fetch = fetch, 
   return new Uint8Array(await response.arrayBuffer());
 }
 
-export async function removeObjects(paths: string[], fetchImpl: typeof fetch = fetch, bucket: Bucket = "attachments") {
+export const REMOVE_TIMEOUT_MS = 15_000;
+export const REMOVE_IN_TRANSACTION_MS = 4_000;
+
+export async function removeObjects(paths: string[], fetchImpl: typeof fetch = fetch, bucket: Bucket = "attachments", options: { timeoutMs?: number } = {}) {
   if (paths.length === 0) return;
   const response = await fetchImpl(endpoint(`/object/${BUCKETS[bucket].id}`), {
     method: "DELETE",
     headers: headers({ "content-type": "application/json" }),
     body: JSON.stringify({ prefixes: paths }),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(options.timeoutMs ?? REMOVE_TIMEOUT_MS),
   });
   if (!response.ok) throw await failure(response, "remove the attachments");
 }

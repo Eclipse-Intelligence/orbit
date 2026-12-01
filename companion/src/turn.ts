@@ -342,7 +342,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   let cutOff = false;
   let turnCut = false;
   let wrote = false;
-  const outputs: string[] = [];
+  let outputs = 0;
   let draft = "";
 
   const fold = (ids: string[]) => {
@@ -432,7 +432,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         failure = null;
         if (message.subtype !== "success") failure = message.errors.join(" ") || "Claude Code stopped before finishing.";
         else if (message.is_error && !cutOff) failure = message.result || "Claude Code couldn't answer.";
-        else if (!wrote && message.result) outputs.push(message.result);
+        else if (!wrote && message.result) outbox.push({ kind: "step", key: `output-${job.id}-${++outputs}`, text: message.result, calls: [] });
         wrote = false;
         const answered = echoedIds(message);
         if (answered.length === 0) {
@@ -455,5 +455,5 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   if (crashed && !abort.signal.aborted) throw crashed;
   if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.");
   if (failure) throw new Error(failure);
-  return { model, usage, sources: [...sources.values()], cutOff, reply: outputs.length > 0 ? outputs.join("\n\n") : null };
+  return { model, usage, sources: [...sources.values()], cutOff, reply: null };
 }

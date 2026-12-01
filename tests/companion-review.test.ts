@@ -255,13 +255,14 @@ describe("Orbit Agent's own plumbing", () => {
     assert.equal(stopped.killed(), true);
   });
 
-  it("saves a command's output when it is the last turn of the job, even after a turn that wrote text", async () => {
+  it("saves a command's output as a step where it was produced, so it reads in order with the text around it", async () => {
+    const texts = (posts: CompanionPost[]) => posts.flatMap((post) => (post.kind === "step" && post.text ? [post.text] : []));
     const sdk = fakeSdk(async function* () {
       yield frame({ type: "assistant", message: { id: "a1", model: "claude-opus-5-5", content: [{ type: "text", text: "Caught up." }] } });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Caught up.", usage: {} });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Total cost: $0.12", usage: {} });
     });
-    const { api } = fakeApi({
+    const first = fakeApi({
       messages: [
         { id: "m-1", text: "Earlier message", images: [], composed: true },
         { id: "m-2", text: "/cost", images: [], composed: false },
@@ -269,8 +270,9 @@ describe("Orbit Agent's own plumbing", () => {
       through: 3,
       fresh: true,
     });
-    const ending = await runSession(job(), { sdk, api, folder: tmpdir(), sessionExists: async () => false, env: {} });
-    assert.equal(ending.reply, "Total cost: $0.12");
+    const ending = await runSession(job(), { sdk, api: first.api, folder: tmpdir(), sessionExists: async () => false, env: {} });
+    assert.deepEqual(texts(first.posts), ["Caught up.", "Total cost: $0.12"]);
+    assert.equal(ending.reply, null);
 
     const wrote = fakeSdk(async function* () {
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Total cost: $0.12", usage: {} });
@@ -285,13 +287,19 @@ describe("Orbit Agent's own plumbing", () => {
       through: 3,
       fresh: true,
     });
-    assert.equal((await runSession(job(), { sdk: wrote, api: second.api, folder: tmpdir(), sessionExists: async () => false, env: {} })).reply, "Total cost: $0.12", "a steering turn that writes text afterwards keeps the command's output");
+    await runSession(job(), { sdk: wrote, api: second.api, folder: tmpdir(), sessionExists: async () => false, env: {} });
+    assert.deepEqual(texts(second.posts), ["Total cost: $0.12", "Answer."], "the command's output comes before the steer's answer");
+    const keys = second.posts.flatMap((post) => (post.kind === "step" ? [post.key] : []));
+    assert.equal(new Set(keys).size, keys.length);
+    assert.ok(keys[0].includes(job().id), "an output's step key belongs to its job, so another job's output never replaces it");
 
     const plain = fakeSdk(async function* () {
       yield frame({ type: "assistant", message: { id: "a3", model: "claude-opus-5-5", content: [{ type: "text", text: "Answer." }] } });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Answer.", usage: {} });
     });
-    assert.equal((await runSession(job(), { sdk: plain, api: fakeApi().api, folder: tmpdir(), sessionExists: async () => false, env: {} })).reply, null, "text already saved as a step isn't saved again");
+    const third = fakeApi();
+    await runSession(job(), { sdk: plain, api: third.api, folder: tmpdir(), sessionExists: async () => false, env: {} });
+    assert.deepEqual(texts(third.posts), ["Answer."], "text already saved as a step isn't saved again");
   });
 
   it("never converts an image over its own download, so a failed conversion leaves the original the note points to", async () => {

@@ -7,7 +7,7 @@ import { appTransaction } from "@/lib/db/pool";
 import { fileText, hasReadableText, isAudio } from "@/lib/knowledge/indexing";
 import { CONTENT_LIMIT } from "@/lib/knowledge/limits";
 import { addKnowledgeFile, READ_WINDOW, type KnowledgeTarget } from "@/lib/knowledge/store";
-import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, removeObjects, signedUploadUrl, storageConfigured } from "@/lib/storage";
+import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, REMOVE_IN_TRANSACTION_MS, removeObjects, signedUploadUrl, storageConfigured } from "@/lib/storage";
 
 const CHAT_FILES_MAX = 10;
 
@@ -117,7 +117,7 @@ export async function discardChatFiles(actor: UserActor, ids: unknown, fetchImpl
 export async function removeChatObjects(ids: string[], fetchImpl: typeof fetch = fetch) {
   if (ids.length === 0 || !storageConfigured()) return true;
   try {
-    await removeObjects(ids.map(chatFileKey), fetchImpl);
+    await removeObjects(ids.map(chatFileKey), fetchImpl, "attachments", { timeoutMs: REMOVE_IN_TRANSACTION_MS });
     return true;
   } catch (error) {
     console.error("Chat file cleanup failed", error);
@@ -224,7 +224,7 @@ export async function sweepChatFiles(fetchImpl: typeof fetch = fetch) {
   return appTransaction(async (db) => {
     const claimed = await db.query<{ id: string }>("select * from private.claim_stale_chat_files($1)", [200]);
     const ids = claimed.rows.map((row) => row.id);
-    await removeObjects(ids.map(chatFileKey), fetchImpl);
+    await removeObjects(ids.map(chatFileKey), fetchImpl, "attachments", { timeoutMs: REMOVE_IN_TRANSACTION_MS });
     return ids.length;
   });
 }
