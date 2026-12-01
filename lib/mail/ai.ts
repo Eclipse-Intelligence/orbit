@@ -143,7 +143,7 @@ export async function summariseThread(
   );
   const length = messages.reduce((sum, message) => sum + message.text.length, 0);
   if (messages.length === 1 && length < SHORT_THREAD && attachments.length === 0 && !known) return null;
-  if (unanswered && !(await mailWorthAi(actor, unanswered, { timeoutMs: SUMMARY_GATE_MS, fetchImpl: options.fetchImpl, purpose: "reply" }))) return null;
+  if (unanswered && !(await mailWorthAi((await threadWorkspace(actor, sourceId, tk)).actor, unanswered, { timeoutMs: SUMMARY_GATE_MS, fetchImpl: options.fetchImpl, purpose: "reply" }))) return null;
   const name = actor.fullName || actor.email;
   const result = await completeJson({
     system:

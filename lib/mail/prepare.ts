@@ -747,8 +747,6 @@ async function prepareReplies(
         const target = await threadWorkspace(actor, candidate.source_id, candidate.tk, actors);
         if (!candidate.known && !(await mailWorthAi(target.actor, candidate.id, { deadline: options.deadline, fetchImpl: options.fetchImpl, purpose: "reply" }))) {
           await noteNotWorthDrafting(target.actor, candidate);
-          finished += 1;
-          consecutive = 0;
           report.skipped += 1;
           continue;
         }

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { saveBrandProfile } from "@/lib/crm/brand";
 import { createContact } from "@/lib/crm/contacts";
+import { scopesForRole } from "@/lib/crm/scopes";
+import { createWorkspace } from "@/lib/crm/workspaces";
 import { saveMailbox } from "@/lib/crm/inbox";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
@@ -50,6 +52,7 @@ const FORM_REAL =
 function world(inbox: unknown[]) {
   const asked: { kind: "classify" | "reply" | "summary" | "other"; from: string | null; text: string }[] = [];
   const spam = (text: string) => /more information\. Please contact me|jackpot|Bitcoin/i.test(text);
+  const mode = { classifier: "up" as "up" | "down", drafts: "up" as "up" | "down" };
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
     if (url.startsWith(GRAPH)) {
@@ -70,15 +73,18 @@ function world(inbox: unknown[]) {
     const [system, user] = body.messages.map((item) => item.content);
     const answer = (content: unknown) => Response.json({ model: body.model, choices: [{ message: { content: JSON.stringify(content) }, finish_reason: "stop" }] });
     if (system.startsWith(CLASSIFIER)) {
+      if (mode.classifier === "down") return new Response("down", { status: 400 });
       const state = JSON.parse(user) as { email: { fromAddress: string; body?: string; snippet?: string } };
       const text = `${state.email.body ?? ""} ${state.email.snippet ?? ""}`;
       asked.push({ kind: "classify", from: state.email.fromAddress, text });
       if (/School/.test(text)) return answer({ category: "personal", confidence: 0.95, reason: "Test." });
       if (/Weekly deals/.test(text)) return answer({ category: "newsletter", confidence: 0.9, reason: "Test." });
+      if (/Member update/.test(text)) return answer({ category: "newsletter", confidence: 0.5, reason: "Test." });
       if (/more information\. Please contact me/.test(text)) return answer({ category: "spam", confidence: 0.5, reason: "Test." });
       return answer({ category: spam(text) ? "spam" : "business", confidence: 0.95, reason: "Test." });
     }
     if (system.startsWith("You prepare email replies")) {
+      if (mode.drafts === "down") return new Response("busy", { status: 500 });
       asked.push({ kind: "reply", from: null, text: user });
       return answer({ needsReply: true, body: "Hi, thanks for getting in touch.\n\nMark" });
     }
@@ -89,7 +95,7 @@ function world(inbox: unknown[]) {
     asked.push({ kind: "other", from: null, text: user });
     return answer({ title: "Reply to them", pitches: [], expectReply: [] });
   };
-  return { fetchImpl, asked };
+  return { fetchImpl, asked, mode };
 }
 
 describe("AI work on mail is judged one email at a time", () => {
@@ -208,5 +214,61 @@ describe("AI work on mail is judged one email at a time", () => {
     const before = env.asked.length;
     assert.deepEqual(await summariseThread(owner, await threadKeyOf("crm-1"), { fetchImpl: env.fetchImpl }), { summary: "They asked for help.", todo: "Reply to them" });
     assert.ok(!env.asked.slice(before).some((call) => call.kind === "classify"), "no judgement for someone in the CRM");
+  });
+  it("still drafts when the classifier is unsure an email is a newsletter", async () => {
+    inbox.push(message("unsure-1", "chair@club-gate.test", "Member update", "Member update: can you confirm you'll chair the session on the 12th?", 3));
+    await sync();
+    env.asked.length = 0;
+    await prepareMail(owner, { deadline: soon(), fetchImpl: env.fetchImpl });
+    assert.equal((await prepared("unsure-1"))?.state, "ready");
+  });
+
+  it("still drafts and summarises when the classifier is down", async () => {
+    inbox.push(message("down-1", "lee@acme-down-gate.test", "Pricing question", `${"We are comparing options for next year and would like to understand how your pricing works for a team of ten. ".repeat(3)}Could you send a quote?`, 2));
+    await sync();
+    env.mode.classifier = "down";
+    try {
+      env.asked.length = 0;
+      await prepareMail(owner, { deadline: soon(), fetchImpl: env.fetchImpl });
+      assert.equal((await prepared("down-1"))?.state, "ready");
+      await getAdminPool().query("delete from crm.mail_thread_relevance where thread_key = (select thread_key from crm.mail_messages where provider_message_id = 'down-1')");
+      assert.deepEqual(await summariseThread(owner, await threadKeyOf("down-1"), { fetchImpl: env.fetchImpl }), { summary: "They asked for help.", todo: "Reply to them" });
+    } finally {
+      env.mode.classifier = "up";
+    }
+  });
+
+  it("judges a summary in the thread's own workspace, whichever workspace the person is in", async () => {
+    const created = await createWorkspace(owner, { name: "Second Gate" });
+    const elsewhere: UserActor = { ...owner, workspaceId: created.id, workspaceName: "Second Gate", role: "owner", scopes: scopesForRole("owner") };
+    const key = await threadKeyOf("form-spam");
+    const row = async () => (await admin().query<{ workspace_id: string; category: string; decided_at: Date }>("select workspace_id, category, decided_at from crm.mail_thread_relevance where thread_key = $1", [key.split("|")[1]])).rows[0];
+    const before = await row();
+    assert.equal(before.workspace_id, owner.workspaceId);
+    env.asked.length = 0;
+    assert.equal(await summariseThread(elsewhere, key, { fetchImpl: env.fetchImpl }), null);
+    assert.equal(env.asked.length, 0, "Capture's decision is reused, with no classifier or summary call");
+    assert.deepEqual(await row(), before);
+  });
+
+  it("never lets a skipped email count as a working draft model during an outage", async () => {
+    inbox.push(
+      message("outage-real", "sam@outage-gate.test", "Budget question", "Could you tell me what a three month engagement would cost?", 2),
+      message("outage-spam", "promo@outage-gate.test", "Jackpot", "Your jackpot is waiting, claim it now.", 1),
+    );
+    await sync();
+    env.mode.drafts = "down";
+    try {
+      await prepareMail(owner, { deadline: soon(), fetchImpl: env.fetchImpl });
+    } finally {
+      env.mode.drafts = "up";
+    }
+    assert.deepEqual(await prepared("outage-spam"), { state: "skipped", body: null });
+    const failed = await admin().query(
+      "select 1 from crm.mail_prepared p join crm.mail_messages m on m.id = p.message_id where m.provider_message_id = 'outage-real' and p.kind = 'reply_failed'",
+    );
+    assert.equal(failed.rowCount, 0, "the real email is retried on the next run with no strike");
+    await prepareMail(owner, { deadline: soon(), fetchImpl: env.fetchImpl });
+    assert.equal((await prepared("outage-real"))?.state, "ready");
   });
 });
