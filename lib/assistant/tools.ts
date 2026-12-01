@@ -863,26 +863,26 @@ function shown(key: string, value: unknown) {
   if (key === "durationMinutes" && typeof value === "number") return durationLabel(value);
   if (key === "remindMinutes") return REMINDER_OPTIONS.find((option) => option.minutes === value)?.label ?? text;
   if (key === "value" && typeof value === "number") return value.toLocaleString("en-GB");
-  if (key === "description") return clipText(text.replace(/\s+/g, " ").trim(), DESCRIPTION_LINE_MAX);
   return text;
 }
 
 const DESCRIPTION_LINE_MAX = 160;
-const CLEARABLE_FIELDS = new Set(["description"]);
 
 const ID_FIELDS = new Set(["companyId", "contactId", "ownerId", "stageId", "primaryContactId", "taskId", "opportunityId", "boardId", "cardId", "workflowId"]);
 
-function cleared(value: unknown) {
-  return value === null || (typeof value === "string" && value.trim() === "");
-}
-
 function fieldLines(args: Args, labels: Record<string, string>, name?: Names) {
   return Object.entries(labels)
-    .filter(([key]) => args[key] !== undefined && (CLEARABLE_FIELDS.has(key) || (args[key] !== null && args[key] !== "")))
-    .map(([key, label]) => {
-      if (CLEARABLE_FIELDS.has(key) && cleared(args[key])) return `${label}: cleared`;
-      return `${label}: ${name && ID_FIELDS.has(key) ? name(args[key]) : shown(key, args[key])}`;
-    });
+    .filter(([key]) => args[key] !== undefined && args[key] !== null && args[key] !== "")
+    .map(([key, label]) => `${label}: ${name && ID_FIELDS.has(key) ? name(args[key]) : shown(key, args[key])}`);
+}
+
+function opportunityLines(args: Args, labels: Record<string, string>, name: Names, options: { update?: boolean } = {}) {
+  const { description, ...rest } = args;
+  const lines = fieldLines(rest, labels, name);
+  if (description === undefined) return lines;
+  const text = typeof description === "string" ? description.replace(/\s+/g, " ").trim() : "";
+  if (text) return [...lines, `Description: ${clipText(text, DESCRIPTION_LINE_MAX)}`];
+  return options.update && (description === null || typeof description === "string") ? [...lines, "Description: cleared"] : lines;
 }
 
 function nameList(ids: string[], name: Names, noun: string) {
@@ -4929,9 +4929,9 @@ const TOOL_LIST: AssistantTool[] = [
     },
     describe: (args, name) => ({
       title: `Create opportunity: ${str(args.name)}`,
-      lines: fieldLines(
+      lines: opportunityLines(
         args,
-        { companyId: "Company", value: "Value", currency: "Currency", stageId: "Stage", expectedCloseDate: "Expected close", probability: "Probability", ownerId: "Owner", description: "Description" },
+        { companyId: "Company", value: "Value", currency: "Currency", stageId: "Stage", expectedCloseDate: "Expected close", probability: "Probability", ownerId: "Owner" },
         name,
       ),
     }),
@@ -4965,7 +4965,7 @@ const TOOL_LIST: AssistantTool[] = [
     },
     describe: (args, name) => ({
       title: titled("Add to board", name(args.companyId)),
-      lines: fieldLines(args, { boardId: "Board", stageId: "Stage", primaryContactId: "Contact", expectedCloseDate: "Due", ownerId: "Owner", description: "Description" }, name),
+      lines: opportunityLines(args, { boardId: "Board", stageId: "Stage", primaryContactId: "Contact", expectedCloseDate: "Due", ownerId: "Owner" }, name),
     }),
     run: async (actor, args) => {
       const created = await createOpportunity(
@@ -5114,7 +5114,7 @@ const TOOL_LIST: AssistantTool[] = [
     },
     describe: (args, name) => ({
       title: titled("Move card", name(args.cardId)),
-      lines: fieldLines(args, { stageId: "Stage", expectedCloseDate: "Due", primaryContactId: "Contact", ownerId: "Owner", description: "Description" }, name),
+      lines: opportunityLines(args, { stageId: "Stage", expectedCloseDate: "Due", primaryContactId: "Contact", ownerId: "Owner" }, name, { update: true }),
     }),
     run: async (actor, args) => {
       const id = required(args.cardId, "A card id");
@@ -5302,10 +5302,11 @@ const TOOL_LIST: AssistantTool[] = [
     },
     describe: (args, name) => ({
       title: titled("Update opportunity", name(args.opportunityId)),
-      lines: fieldLines(
+      lines: opportunityLines(
         args,
-        { name: "Name", stageId: "Stage", status: "Status", value: "Value", expectedCloseDate: "Expected close", probability: "Probability", ownerId: "Owner", description: "Description" },
+        { name: "Name", stageId: "Stage", status: "Status", value: "Value", expectedCloseDate: "Expected close", probability: "Probability", ownerId: "Owner" },
         name,
+        { update: true },
       ),
     }),
     run: async (actor, args) => {

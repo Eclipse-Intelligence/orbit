@@ -143,12 +143,17 @@ describe("assistant record tools", () => {
     const args = { title: "Send the pilot plan", ownerId: samId, sendToClickUp: false };
     const card = describeAction("create_task", args, await recordNames(owner, [args]));
     assert.ok(card.lines.includes("Owner: Sam Taylor"));
+    const longDetail = `Agenda ${"and notes ".repeat(40)}`.trim();
+    assert.ok(describeAction("create_task", { ...args, description: longDetail }).lines.includes(`Detail: ${longDetail}`));
     const created = (await runTool(owner, "create_task", args)) as { task: { id: string; ownerId: string } };
     assert.equal(created.task.ownerId, samId);
     const mine = (await runTool(owner, "create_task", { title: "Book the kickoff", sendToClickUp: false })) as { task: { id: string; ownerId: string } };
     assert.equal(mine.task.ownerId, owner.userId);
     const update = { taskId: mine.task.id, ownerId: samId };
     assert.deepEqual(describeAction("update_task", update, await recordNames(owner, [update])), { title: "Update task: Book the kickoff", lines: ["Owner: Sam Taylor"] });
+    const clearedDetail = describeAction("update_task", { taskId: mine.task.id, description: null }).lines.filter((line) => line.startsWith("Detail:"));
+    assert.deepEqual(clearedDetail, ["Detail: none"]);
+    assert.ok(!describeAction("update_task", { taskId: mine.task.id, description: "" }).lines.some((line) => line.startsWith("Detail:")));
     const updated = (await runTool(owner, "update_task", update)) as { task: { ownerId: string } };
     assert.equal(updated.task.ownerId, samId);
 
@@ -207,6 +212,9 @@ describe("assistant record tools", () => {
     assert.match(tooMany.error, /Up to 100 records/);
     const one = { companyId: beta, sizeCategory: "11-50" };
     assert.deepEqual(describeAction("update_company", one, await recordNames(owner, [one])), { title: "Update company: Beta Tools", lines: ["Size: 11-50"] });
+    const about = `Makes tools ${"for builders ".repeat(30)}`.trim();
+    assert.ok(describeAction("update_company", { companyId: beta, description: about }).lines.includes(`About: ${about}`));
+    assert.deepEqual(describeAction("update_company", { companyId: beta, description: "" }).lines, []);
     assert.equal(describeAction("update_companies", many, await recordNames(owner, [many])).title, "Update 2 companies");
     assert.deepEqual(await runTool(owner, "update_companies", { companyIds: [alpha], lifecycle: "customer" }), { updated: 1, failed: [] });
     assert.equal((await getCompany(owner, alpha)).lifecycle, "customer");

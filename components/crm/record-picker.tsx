@@ -86,6 +86,7 @@ export default function RecordPicker({
   companyId,
   excludeId,
   removeLabel,
+  chipId,
   defaultOpen = false,
   onDismiss,
 }: {
@@ -98,6 +99,7 @@ export default function RecordPicker({
   companyId?: string | null;
   excludeId?: string;
   removeLabel?: string;
+  chipId?: string;
   defaultOpen?: boolean;
   onDismiss?: () => void;
 }) {
@@ -131,7 +133,7 @@ export default function RecordPicker({
   if (value) {
     return (
       <RecordChip
-        id={id}
+        id={chipId}
         name={value.name}
         removeLabel={removeLabel ?? `Remove ${value.name}`}
         onRemove={() => onChange(null)}

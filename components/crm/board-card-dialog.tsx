@@ -249,6 +249,7 @@ function CardBody({
     };
     pendingRef.current = mark(pendingRef.current);
     setPendingFields(mark);
+    if (!mounted.current) keepRef.current(id, failedDrafts(pendingRef.current), null);
     setInFlight((count) => count + 1);
     setSave({ kind: "saving" });
     const run = chain.current.then(async () => {
@@ -267,10 +268,9 @@ function CardBody({
       };
       pendingRef.current = settle(pendingRef.current);
       setPendingFields(settle);
+      if (!mounted.current) keepRef.current(id, failedDrafts(pendingRef.current), ok ? null : `Couldn't save ${title}. Try again.`);
       if (!ok || !result.opportunity) {
-        const message = result.error ?? SAVE_FAILED;
-        if (mounted.current) setSave({ kind: "error", message });
-        else keepRef.current(id, failedDrafts(pendingRef.current), `Couldn't save ${title}. Try again.`);
+        if (mounted.current) setSave({ kind: "error", message: result.error ?? SAVE_FAILED });
         return;
       }
       setSaved(result.opportunity);
@@ -495,6 +495,7 @@ function CardBody({
               <RecordPicker
                 key={changing === "company" ? "changing" : "chosen"}
                 id={fieldId("company")}
+                chipId={fieldId("company")}
                 kind="company"
                 value={changing === "company" ? null : company}
                 removeLabel={`Change company from ${company.name}`}
@@ -511,6 +512,7 @@ function CardBody({
               <RecordPicker
                 key={changing === "contact" ? "changing" : "chosen"}
                 id={fieldId("contact")}
+                chipId={fieldId("contact")}
                 kind="contact"
                 value={changing === "contact" ? null : contact}
                 removeLabel={contact ? `Change contact from ${contact.name}` : undefined}
@@ -736,7 +738,7 @@ function TextField({
         rows={3}
         className={cn("min-h-20 resize-none [field-sizing:content]", className)}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (composing(event)) return;
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.currentTarget.blur();
         }}
       />
@@ -748,7 +750,7 @@ function TextField({
       inputMode={inputMode}
       className={cn("h-9", className)}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (composing(event)) return;
         if (event.key === "Enter") {
           event.preventDefault();
           event.currentTarget.blur();
@@ -756,6 +758,10 @@ function TextField({
       }}
     />
   );
+}
+
+function composing(event: { nativeEvent: KeyboardEvent }) {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
 }
 
 type FeedItem = { key: string; at: string; text: ReactNode };
