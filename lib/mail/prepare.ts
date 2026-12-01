@@ -14,12 +14,13 @@ import { completeJson, failedOnTheInput, LlmError, windowShare } from "@/lib/llm
 import { clean, formatThread, recipientContext, threadText, today, voiceSamples } from "@/lib/mail/ai";
 import { attachmentNotes } from "@/lib/mail/attachment-context";
 import { DEFER_SCHEMA } from "@/lib/mail/deferral-dates";
+import { mailWorthAi } from "@/lib/mail/ai-gate";
 import { applyDeferral, checkDeferrals, DEFERRAL_RULES, deferralEligible } from "@/lib/mail/deferrals";
 import { stripQuoted } from "@/lib/mail/format";
 import { ownMailAddresses } from "@/lib/mail/follow-up-rules";
 import { workingDaysLater } from "@/lib/mail/later";
 import { offerTimes, refreshTimes, TIMES_MARK } from "@/lib/mail/scheduling";
-import { crmValues, replyableSplit, splitJoin } from "@/lib/mail/split";
+import { crmSender, crmValues, replyableSplit, splitJoin } from "@/lib/mail/split";
 import { checkCrmReplies } from "@/lib/mail/reply-checks";
 import { markColdPitch } from "@/lib/mail/subscriptions";
 import { parseThreadKey } from "@/lib/mail/threads";
@@ -204,6 +205,7 @@ type ReplyCandidate = {
   body_text: string | null;
   snippet: string | null;
   pitch: boolean;
+  known: boolean;
 };
 
 function pitchEligible(alias: string, userParam: string, workspacesParam: string) {
@@ -236,7 +238,8 @@ async function replyCandidates(db: Db, actor: UserActor, workspaceIds: string[],
   const crm = await crmValues(db, actor, workspaceIds);
   const result = await db.query<ReplyCandidate>(
     `select n.id, n.source_id, n.tk, n.provider_message_id, n.from_email, n.from_name, n.subject, n.body_text, n.snippet,
-       ($6 and ${pitchEligible("n", "$1", "$2")}) as pitch
+       ($6 and ${pitchEligible("n", "$1", "$2")}) as pitch,
+       ${crmSender("n", { workspaces: "$2", free: "$8", own: "$9" })} as known
      from (
        select m.id, m.source_id, m.thread_key as tk, m.subject, m.from_email, m.from_name, m.focused,
          m.provider_message_id, m.body_text, m.snippet,
@@ -476,6 +479,17 @@ async function prepareReply(
   );
   if (pitched) return pitchFailed ? ("skipped" as const) : ("pitch" as const);
   return body ? ("prepared" as const) : ("skipped" as const);
+}
+
+async function noteNotWorthDrafting(actor: UserActor, candidate: ReplyCandidate) {
+  await withActor(actor, (db) =>
+    db.query(
+      `insert into crm.mail_prepared (workspace_id, user_id, source_id, thread_key, message_id, kind, state)
+       values ($1, $2, $3, $4, $5, 'reply', 'skipped')
+       on conflict (message_id, kind) do nothing`,
+      [actor.workspaceId, actor.userId, candidate.source_id, candidate.tk, candidate.id],
+    ),
+  );
 }
 
 async function unreviewedContext(db: Db, actor: UserActor, sourceId: string, key: string): Promise<Awaited<ReturnType<typeof draftContext>>> {
@@ -731,6 +745,13 @@ async function prepareReplies(
       const timing: { left: number | null } = { left: null };
       try {
         const target = await threadWorkspace(actor, candidate.source_id, candidate.tk, actors);
+        if (!candidate.known && !(await mailWorthAi(target.actor, candidate.id, { deadline: options.deadline, fetchImpl: options.fetchImpl, purpose: "reply" }))) {
+          await noteNotWorthDrafting(target.actor, candidate);
+          finished += 1;
+          consecutive = 0;
+          report.skipped += 1;
+          continue;
+        }
         const outcome = await prepareReply(actor, target, candidate, options.deadline, settings.coldPitches, options.fetchImpl, timing);
         finished += 1;
         consecutive = 0;

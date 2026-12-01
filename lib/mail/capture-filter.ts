@@ -7,7 +7,6 @@ import { unknownMail, unknownMailOnce, type UnknownEmail } from "@/lib/mail/fili
 import { MODEL_WINDOW_CHARS } from "@/lib/llm";
 import { fetchMicrosoftHeaders } from "@/lib/mail/microsoft";
 import {
-  cacheSenderDecision,
   decideRelevance,
   decisionState,
   historyInDb,
@@ -18,7 +17,6 @@ import {
   RETRY_MS,
   emailBodyText,
   storeThreadDecision,
-  verdictFor,
   workspaceContext,
   type Decision,
   type History,
@@ -113,10 +111,7 @@ async function inParallel<T>(items: T[], limit: number, work: (item: T) => Promi
 }
 
 async function store(actor: UserActor, item: UnknownEmail, decision: Decision) {
-  await withActor(actor, async (db) => {
-    await storeThreadDecision(db, actor, item, decision);
-    await cacheSenderDecision(db, actor, item.workspaceId, item.email, decision);
-  });
+  await withActor(actor, (db) => storeThreadDecision(db, actor, item, decision));
 }
 
 async function storeFailed(actor: UserActor, item: UnknownEmail) {
@@ -182,7 +177,6 @@ export async function classifyItems(actor: UserActor, actors: UserActor[], work:
         for (const { item } of group) await keepFailed(item);
         continue;
       }
-      const shared = new Map<string, Promise<Decision>>();
       await inParallel(group, PARALLEL, async ({ item, hint }) => {
         if (Date.now() > options.deadline - STOP_MARGIN_MS) return;
         try {
@@ -205,18 +199,7 @@ export async function classifyItems(actor: UserActor, actors: UserActor[], work:
             const category = headers ? bulkHeaderCategory(headers) : null;
             if (category) decision = { category, engine: "headers", confidence: null, reason: null };
           }
-          if (!decision) {
-            const key = `${item.workspaceId}|${item.email}`;
-            const earlier = shared.get(key);
-            const reused = earlier ? await earlier : null;
-            if (reused && verdictFor(reused, reused.engine).state === "shown" && reused.engine !== "failed") {
-              decision = reused;
-            } else {
-              const own = decideRelevance(state, { deadline: options.deadline, fetchImpl: options.fetchImpl, ignoreHistory: options.ignoreHistory });
-              if (!earlier) shared.set(key, own);
-              decision = await own;
-            }
-          }
+          decision ??= await decideRelevance(state, { deadline: options.deadline, fetchImpl: options.fetchImpl, ignoreHistory: options.ignoreHistory });
           await keep(item, decision);
           if (decision.engine !== "failed") decided += 1;
         } catch (error) {

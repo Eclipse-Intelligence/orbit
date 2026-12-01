@@ -9,7 +9,9 @@ import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { completeJson, MODEL_WINDOW_CHARS, windowShare, withinWindow } from "@/lib/llm";
+import { mailWorthAi } from "@/lib/mail/ai-gate";
 import { attachmentNotes } from "@/lib/mail/attachment-context";
+import { ownMailAddresses } from "@/lib/mail/follow-up-rules";
 export { stripQuoted } from "@/lib/mail/format";
 import { mailFullWhen, personName, stripQuoted, stripSignature } from "@/lib/mail/format";
 import { addressHomesInDb } from "@/lib/mail/routing";
@@ -23,6 +25,7 @@ import { appTimeZone, zonedParts } from "@/lib/time";
 const THREAD_KEY = "m.thread_key";
 const THREAD_CHARS = (MODEL_WINDOW_CHARS * 2) / 3;
 const SHORT_THREAD = 280;
+const SUMMARY_GATE_MS = 6_000;
 
 type ThreadText = { id: string; from: MailAddress | null; to: MailAddress[]; cc: MailAddress[]; at: string | null; text: string };
 
@@ -108,7 +111,7 @@ export async function summariseThread(
 ): Promise<MailSummaryText | null> {
   const { sourceId, key: tk } = parseThreadKey(key);
   const workspaceIds = (await workspaceActors(actor).catch(() => [actor])).map((item) => item.workspaceId);
-  const { messages, subject, cached, known } = await withActor(actor, async (db) => {
+  const { messages, subject, cached, known, unanswered } = await withActor(actor, async (db) => {
     const text = await threadText(db, actor, sourceId, tk);
     const latest = text.messages[text.messages.length - 1];
     const only = text.messages.length === 1 ? text.messages[0] : null;
@@ -118,7 +121,17 @@ export async function summariseThread(
           [sourceId, tk, latest.id],
         )
       : null;
-    return { ...text, cached: stored?.rows[0] ?? null, known: only ? await isCrmSender(db, await crmValues(db, actor, workspaceIds), only.from?.address) : false };
+    const own = await db.query<{ email: string }>(`select email from ${ownMailAddresses("$1", "$2")} as own(email) where email is not null`, [actor.userId, actor.email]);
+    const mine = new Set(own.rows.map((row) => row.email));
+    const theirs = text.messages.filter((message) => message.from && !mine.has(message.from.address.toLowerCase()));
+    const crm = await crmValues(db, actor, workspaceIds);
+    const unanswered = theirs.length === text.messages.length ? theirs.at(-1) : undefined;
+    return {
+      ...text,
+      cached: stored?.rows[0] ?? null,
+      known: only ? await isCrmSender(db, crm, only.from?.address) : false,
+      unanswered: unanswered && !(await isCrmSender(db, crm, unanswered.from?.address)) ? unanswered.id : null,
+    };
   });
   if (cached) return cached.summary ? { summary: cached.summary, todo: cached.todo } : null;
   const latest = messages[messages.length - 1];
@@ -130,6 +143,7 @@ export async function summariseThread(
   );
   const length = messages.reduce((sum, message) => sum + message.text.length, 0);
   if (messages.length === 1 && length < SHORT_THREAD && attachments.length === 0 && !known) return null;
+  if (unanswered && !(await mailWorthAi(actor, unanswered, { timeoutMs: SUMMARY_GATE_MS, fetchImpl: options.fetchImpl, purpose: "reply" }))) return null;
   const name = actor.fullName || actor.email;
   const result = await completeJson({
     system:

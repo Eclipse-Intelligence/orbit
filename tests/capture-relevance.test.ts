@@ -346,20 +346,19 @@ describe("Capture relevance", () => {
     assert.equal((await capture(eclipse)).sorting, 0);
   });
 
-  it("shares and caches only a show decision for a sender, and judges each other email on its own", async () => {
+  it("judges every email on its own and never carries a sender's business verdict to their next email", async () => {
     process.env.LLM_API_KEY = "test-key";
-    const fake = gateway({ haiku: (state) => ({ category: state.email.subject?.startsWith("Spring sale") ? "newsletter" : "business" }) });
+    const fake = gateway({ haiku: (state) => ({ category: state.email.subject?.startsWith("Spring sale") ? "newsletter" : state.email.subject?.startsWith("Jackpot") ? "spam" : "business", confidence: 0.95 }) });
     for (const index of [1, 2, 3]) await addMessage(primary, { id: `burst-${index}`, from: "anya@burst.test", to: ["mark@geteclipse.co"], subject: `Proposal ${index}` });
     await classify(fake.fetchImpl);
-    assert.equal(fake.haiku.filter((call) => call.state.email.fromAddress === "anya@burst.test").length, 1);
-    await addMessage(primary, { id: "burst-4", from: "anya@burst.test", to: ["mark@geteclipse.co"], subject: "Proposal 4" });
+    assert.equal(fake.haiku.filter((call) => call.state.email.fromAddress === "anya@burst.test").length, 3);
+    await addMessage(primary, { id: "burst-4", from: "anya@burst.test", to: ["mark@geteclipse.co"], subject: "Jackpot waiting for you" });
     await classify(fake.fetchImpl);
-    assert.equal(fake.haiku.length, 1);
-    assert.equal((await threadRow(`${primary.sourceId}|burst-4`))?.engine, "cached");
-    await getAdminPool().query("update crm.mail_sender_relevance set decided_at = now() - interval '61 days' where sender = 'anya@burst.test'");
-    await addMessage(primary, { id: "burst-5", from: "anya@burst.test", to: ["mark@geteclipse.co"], subject: "Proposal 5" });
-    await classify(fake.fetchImpl);
-    assert.equal(fake.haiku.length, 2);
+    assert.equal(fake.haiku.length, 4);
+    assert.equal((await threadRow(`${primary.sourceId}|burst-4`))?.category, "spam");
+    assert.equal((await skipped(eclipse))["anya@burst.test"], "spam");
+    const kept = await getAdminPool().query("select 1 from crm.mail_sender_relevance where sender = 'anya@burst.test'");
+    assert.equal(kept.rowCount, 0);
 
     await addMessage(primary, { id: "mixed-1", from: "pat@mixed.test", to: ["mark@geteclipse.co"], subject: "Spring sale today", at: minutesAgo(1) });
     await addMessage(primary, { id: "mixed-2", from: "pat@mixed.test", to: ["mark@geteclipse.co"], subject: "Partnership proposal", at: minutesAgo(2) });
@@ -480,7 +479,7 @@ describe("Capture relevance", () => {
     assert.equal((await threadRow(`${primary.sourceId}|jev-slow`))?.engine, "haiku");
   });
 
-  it("judges the same sender with each workspace's own brand and person, caches per workspace, and keeps rules to one workspace", async () => {
+  it("judges the same sender with each workspace's own brand and person, and keeps rules to one workspace", async () => {
     process.env.LLM_API_KEY = "test-key";
     const fake = gateway({ haiku: (state) => ({ category: state.business.name === "Mark Ridgeon" ? "business" : "newsletter" }) });
     await addMessage(primary, { id: "lena-e", from: "lena@brightpath.test", to: ["mark@geteclipse.co"], subject: "Ops help" });
@@ -498,13 +497,8 @@ describe("Capture relevance", () => {
     assert.doesNotMatch(JSON.stringify(forEclipse.state), /Fractional|advise founders/);
     assert.ok((await shown(ridgeon)).includes("lena@brightpath.test"));
     assert.equal((await skipped(eclipse))["lena@brightpath.test"], "newsletter");
-    const cached = await getAdminPool().query<{ workspace_id: string; category: string }>(
-      "select workspace_id, category from crm.mail_sender_relevance where sender = 'lena@brightpath.test' order by category",
-    );
-    assert.deepEqual(cached.rows, [{ workspace_id: ridgeon.workspaceId, category: "business" }]);
 
     const both = gateway({ haiku: () => ({ category: "business" }) });
-    await runCaptureAction(ridgeon, readCaptureAction({ kind: "rule-remove", sender: "lena@brightpath.test" }));
     const inEclipse = await addMessage(primary, { id: "max-e", from: "max@dualco.test", to: ["mark@geteclipse.co"], subject: "Hello" });
     await addMessage(extra, { id: "max-r", from: "max@dualco.test", to: ["mark@markridgeon.com"], subject: "Hello" });
     await classify(both.fetchImpl);
@@ -1180,6 +1174,11 @@ describe("Capture relevance", () => {
 
   it("drops a workspace's decisions when its member leaves", async () => {
     const admin = getAdminPool();
+    await admin.query(
+      `insert into crm.mail_sender_relevance (workspace_id, user_id, sender, category, engine, rule) values ($1, $2, 'leaver@rules.test', 'muted', 'rule', true)
+       on conflict (user_id, workspace_id, sender) do nothing`,
+      [ridgeon.workspaceId, eclipse.userId],
+    );
     const before = await admin.query<{ total: number }>("select count(*)::int as total from crm.mail_sender_relevance where workspace_id = $1 and user_id = $2", [ridgeon.workspaceId, eclipse.userId]);
     assert.ok(before.rows[0].total > 0);
     const eclipseRows = await admin.query<{ total: number }>("select count(*)::int as total from crm.mail_sender_relevance where workspace_id = $1 and user_id = $2", [eclipse.workspaceId, eclipse.userId]);

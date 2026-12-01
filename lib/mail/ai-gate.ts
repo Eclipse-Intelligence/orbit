@@ -19,7 +19,9 @@ type MessageRow = {
   unsubscribed: boolean;
 };
 
-export type TaskGateOptions = { fetchImpl?: typeof fetch; deadline?: number; timeoutMs?: number; colleague?: boolean };
+export type AiGateOptions = { fetchImpl?: typeof fetch; deadline?: number; timeoutMs?: number; colleague?: boolean; purpose?: "task" | "reply" };
+
+const NEVER_ANSWERED = new Set(["spam", "newsletter", "service", "muted"]);
 
 export async function mirroredMessageId(actor: UserActor, connectionId: string, providerMessageId: string) {
   return withActor(actor, async (db) => {
@@ -33,14 +35,15 @@ export async function mirroredMessageId(actor: UserActor, connectionId: string, 
   });
 }
 
-function worthIt(judged: Judged<Candidate>) {
+function worthIt(judged: Judged<Candidate>, purpose: AiGateOptions["purpose"] = "task") {
   const { verdict } = judged;
-  if (verdict.state === "skipped") return false;
   if (verdict.state === "pending") return null;
+  if (purpose === "reply") return verdict.state === "skipped" ? !NEVER_ANSWERED.has(verdict.category) : verdict.category !== "spam";
+  if (verdict.state === "skipped") return false;
   return !verdict.category || verdict.category === "business";
 }
 
-export async function mailWorthATask(actor: UserActor, messageId: string, options: TaskGateOptions = {}) {
+export async function mailWorthAi(actor: UserActor, messageId: string, options: AiGateOptions = {}) {
   try {
     const row = await withActor(actor, async (db) => {
       const result = await db.query<MessageRow>(
@@ -76,7 +79,7 @@ export async function mailWorthATask(actor: UserActor, messageId: string, option
     };
     const judge = async () => (await withActor(actor, (db) => judgeInDb(db, actor, [item], Date.now(), { ignoreHistory: options.colleague })))[0];
     const first = await judge();
-    const decided = worthIt(first);
+    const decided = worthIt(first, options.purpose);
     if (decided !== null) return decided;
     const { classifyItems, sortingNow } = await import("@/lib/mail/capture-filter");
     const deadline = Math.min(options.deadline ?? Number.POSITIVE_INFINITY, Date.now() + Math.min(options.timeoutMs ?? CLASSIFY_MS, CLASSIFY_MS));
@@ -86,7 +89,7 @@ export async function mailWorthATask(actor: UserActor, messageId: string, option
       const expired = new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.max(0, deadline - Date.now()))));
       await Promise.race([running, expired]);
       clearTimeout(timer);
-      return worthIt(await judge()) ?? !options.colleague;
+      return worthIt(await judge(), options.purpose) ?? !options.colleague;
     }
     const decisions = new Map<string, Decision>();
     await classifyItems(actor, [actor], [{ item: { ...item, neverAsk: "" }, hint: first.hint }], {
@@ -111,16 +114,16 @@ export async function mailWorthATask(actor: UserActor, messageId: string, option
       );
       return worth;
     }
-    return worthIt(await judge()) ?? true;
+    return worthIt(await judge(), options.purpose) ?? true;
   } catch (error) {
-    console.error("Couldn't judge an email before suggesting a task", error instanceof Error ? error.message : error);
+    console.error("Couldn't judge an email before working on it", error instanceof Error ? error.message : error);
     return true;
   }
 }
 
 export type InboxEmail = { connectionId: string; threadKey: string | null; fromEmail: string | null; fromName: string | null; subject: string | null; text: string | null };
 
-export async function inboxMailWorthATask(actor: UserActor, email: InboxEmail, options: TaskGateOptions = {}) {
+export async function inboxMailWorthAi(actor: UserActor, email: InboxEmail, options: AiGateOptions = {}) {
   try {
     const sender = email.fromEmail?.toLowerCase();
     if (!sender || !email.threadKey) return true;
@@ -143,7 +146,7 @@ export async function inboxMailWorthATask(actor: UserActor, email: InboxEmail, o
       at: new Date().toISOString(),
     };
     const first = (await withActor(actor, (db) => judgeInDb(db, actor, [item])))[0];
-    const decided = worthIt(first);
+    const decided = worthIt(first, options.purpose);
     if (decided !== null) return decided;
     const deadline = Math.min(options.deadline ?? Number.POSITIVE_INFINITY, Date.now() + Math.min(options.timeoutMs ?? CLASSIFY_MS, CLASSIFY_MS));
     const [context, history] = await Promise.all([workspaceContext(actor), withActor(actor, (db) => historyInDb(db, actor, actor.workspaceId, [sender]))]);
