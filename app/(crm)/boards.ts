@@ -3,12 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getUserActor } from "@/lib/auth/user";
-import { listActivities } from "@/lib/crm/activities";
+import { boardCardContext, boardChangeMarker, EMPTY_CARD_CONTEXT, type CardContext } from "@/lib/crm/board-cards";
 import { archiveBoard, createBoard, updateBoard } from "@/lib/crm/boards";
 import { CrmError } from "@/lib/crm/errors";
-import { archiveOpportunity } from "@/lib/crm/opportunities";
-import { listTasks } from "@/lib/crm/tasks";
-import type { Activity, BoardSummary, Task } from "@/lib/crm/types";
+import { archiveOpportunity, updateOpportunity } from "@/lib/crm/opportunities";
+import type { BoardSummary, Opportunity, OpportunityWrite } from "@/lib/crm/types";
 
 async function requireUser() {
   const user = await getUserActor();
@@ -71,17 +70,52 @@ export async function removeCardAction(id: string): Promise<{ error?: string }> 
   }
 }
 
-export async function cardContextAction(
-  companyId: string,
-): Promise<{ activities: Activity[]; tasks: Task[]; error?: string }> {
+export async function cardContextAction(opportunityId: string): Promise<CardContext & { error?: string }> {
   const user = await requireUser();
   try {
-    const [activities, tasks] = await Promise.all([
-      listActivities(user, { companyId, limit: 5 }),
-      listTasks(user, { companyId, view: "all", limit: 5 }),
-    ]);
-    return { activities: activities.data, tasks: tasks.data };
+    return await boardCardContext(user, opportunityId);
   } catch (error) {
-    return { activities: [], tasks: [], ...failure(error, "Couldn't load this company. Try again.") };
+    return { ...EMPTY_CARD_CONTEXT, ...failure(error, "Couldn't open this card. Try again.") };
+  }
+}
+
+export type CardPatch = Pick<
+  OpportunityWrite,
+  "companyId" | "primaryContactId" | "stageId" | "name" | "value" | "currency" | "expectedCloseDate" | "ownerId" | "description"
+>;
+
+const CARD_FIELDS: (keyof CardPatch)[] = [
+  "companyId",
+  "primaryContactId",
+  "stageId",
+  "name",
+  "value",
+  "currency",
+  "expectedCloseDate",
+  "ownerId",
+  "description",
+];
+
+export async function saveCardAction(id: string, patch: CardPatch): Promise<{ opportunity?: Opportunity; error?: string }> {
+  const user = await requireUser();
+  const write: OpportunityWrite = {};
+  for (const key of CARD_FIELDS) {
+    if (patch[key] !== undefined) Object.assign(write, { [key]: patch[key] });
+  }
+  try {
+    const result = await updateOpportunity(user, id, write, { provenance: { operation: "update_opportunity", source: "web" } });
+    refresh();
+    return { opportunity: result.body.opportunity };
+  } catch (error) {
+    return failure(error, "Couldn't save. Try again.");
+  }
+}
+
+export async function boardChangesAction(pipelineId: string): Promise<{ marker?: string; error?: string }> {
+  const user = await requireUser();
+  try {
+    return { marker: await boardChangeMarker(user, pipelineId) };
+  } catch (error) {
+    return failure(error, "Couldn't check for changes.");
   }
 }

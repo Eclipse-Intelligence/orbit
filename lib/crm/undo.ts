@@ -124,6 +124,7 @@ const FIELDS: Record<EntityType, Record<string, string>> = {
     expectedCloseDate: "Close date",
     ownerId: "Owner",
     source: "Source",
+    description: "Description",
   },
   task: {
     title: "Title",

@@ -30,5 +30,6 @@ export function opportunityWriteFromForm(formData: FormData): OpportunityWrite {
     expectedCloseDate: shown(formData, "expectedCloseDate"),
     status: (text(formData, "status") || undefined) as OpportunityStatus | undefined,
     source: shown(formData, "source"),
+    description: shown(formData, "description"),
   };
 }

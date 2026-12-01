@@ -351,8 +351,8 @@ When a tool is removed with nothing to replace it, add it to `RETIRED_TOOLS` in 
 | --- | --- | --- | --- | --- |
 | `get_pipeline` | The sales pipeline: every stage with its deals, values, weighted values and totals, optionally only deals closing within N days. | No | No | Up to 2,000 deals; `closingWithinDays` up to 730. |
 | `list_opportunities` | Lists deals and board cards with search, company and status filters. Takes `workspace`. | No | No | `limit` up to 100 (default 50). |
-| `create_opportunity` | Adds a deal to the pipeline for a company. | Yes | No | |
-| `update_opportunity` | Moves a sales deal to another stage, marks it won or lost, or changes its value, close date, probability or owner. | Yes | No | Board cards use `move_card`. |
+| `create_opportunity` | Adds a deal to the pipeline for a company, with an optional description. | Yes | No | |
+| `update_opportunity` | Moves a sales deal to another stage, marks it won or lost, or changes its value, close date, probability, owner or description. | Yes | No | Board cards use `move_card`. |
 | `get_deal_history` | Every stage a deal or card has been in, oldest first, with days in each and who moved it. | No | No | |
 | `pipeline_report` | Conversion and time in stage per stage since a date, plus the overall win rate. | No | No | Default since 90 days ago; stalled means 7 days by default. |
 | `stalled_deals` | Open deals with nothing on them for N days since entering their stage, quietest first. | No | No | Default 7 days (up to 365); `limit` up to 100. Only counts tasks the user can see. |
@@ -363,12 +363,12 @@ When a tool is removed with nothing to replace it, add it to `RETIRED_TOOLS` in 
 | --- | --- | --- | --- | --- |
 | `list_boards` | The boards under Opportunities (for example Onboarding). | No | No | |
 | `get_board` | One board's stages in order and the company cards in each, with main contact and due date. | No | Yes | Up to 2,000 cards. |
-| `add_to_board` | Puts a company on a board, in the first stage unless a stage is given. | Yes | No | A company can be on a board once. |
+| `add_to_board` | Puts a company on a board, in the first stage unless a stage is given, with an optional description. | Yes | No | A company can be on a board once. |
 | `create_board` | Creates a board with its stages, optionally adding companies when an opportunity is won. | Yes | No | Default stages: To start, In progress, Done. |
 | `update_board` | Renames a board or turns adding companies on won deals on or off. | Yes | No | |
 | `set_board_stages` | Sets a board's full stage list in order (keep by id, add without, leave out to remove). Without `boardId`, sets the Opportunities stages. | Yes | No | A stage must have no cards to be removed; Opportunities needs one won and one lost stage. |
 | `delete_board` | Removes a board. The board and its cards are archived; the companies stay. | Yes | No | |
-| `move_card` | Moves a card to another stage on its board, and can change its due date, main contact or owner. | Yes | No | |
+| `move_card` | Moves a card to another stage on its board, and can change its due date, main contact, owner or description. | Yes | No | |
 | `remove_from_board` | Takes a company's card off a board. | Yes | No | Refuses sales deals. |
 
 ### Mail

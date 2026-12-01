@@ -299,6 +299,7 @@ export type Opportunity = {
   stageId: string | null;
   stageName: string | null;
   name: string;
+  description: string | null;
   value: string | null;
   currency: string;
   probability: number | null;
@@ -327,6 +328,7 @@ export type OpportunityWrite = {
   ownerId?: string | null;
   status?: OpportunityStatus;
   source?: string | null;
+  description?: string | null;
 };
 
 export type OpportunityListQuery = {
@@ -339,6 +341,7 @@ export type OpportunityListQuery = {
   tag?: string;
   closing?: boolean;
   includeArchived?: boolean;
+  order?: "recent" | "board";
   limit?: number;
   offset?: number;
 };

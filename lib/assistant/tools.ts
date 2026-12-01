@@ -1576,6 +1576,7 @@ const OPPORTUNITY_FIELDS = {
   primaryContactId: { type: "string", description: "A contact who works at the company." },
   ownerId: { type: "string", description: "Team member id from list_team_members." },
   source: { type: "string", description: "Where the deal came from, for example \"Referral\" or \"Inbound\"." },
+  description: { type: "string", description: "What the deal is about, shown on its card. Plain text. An empty string clears it." },
 };
 
 const BULK_COMPANY_KEYS = ["ownerId", "lifecycle", "industry", "sizeCategory", "source"];
@@ -4919,7 +4920,7 @@ const TOOL_LIST: AssistantTool[] = [
       title: `Create opportunity: ${str(args.name)}`,
       lines: fieldLines(
         args,
-        { companyId: "Company", value: "Value", currency: "Currency", stageId: "Stage", expectedCloseDate: "Expected close", probability: "Probability", ownerId: "Owner" },
+        { companyId: "Company", value: "Value", currency: "Currency", stageId: "Stage", expectedCloseDate: "Expected close", probability: "Probability", ownerId: "Owner", description: "Description" },
         name,
       ),
     }),
@@ -4947,18 +4948,19 @@ const TOOL_LIST: AssistantTool[] = [
         primaryContactId: { type: "string", description: "A contact who works at the company." },
         expectedCloseDate: { type: "string", description: "Due date, YYYY-MM-DD." },
         ownerId: { type: "string", description: "Team member id from list_team_members who owns the card." },
+        description: { type: "string", description: "What the card is about, shown on it. Plain text." },
       },
       required: ["boardId", "companyId"],
     },
     describe: (args, name) => ({
       title: titled("Add to board", name(args.companyId)),
-      lines: fieldLines(args, { boardId: "Board", stageId: "Stage", primaryContactId: "Contact", expectedCloseDate: "Due", ownerId: "Owner" }, name),
+      lines: fieldLines(args, { boardId: "Board", stageId: "Stage", primaryContactId: "Contact", expectedCloseDate: "Due", ownerId: "Owner", description: "Description" }, name),
     }),
     run: async (actor, args) => {
       const created = await createOpportunity(
         actor,
         {
-          ...pick(args, ["stageId", "primaryContactId", "expectedCloseDate", "ownerId"]),
+          ...pick(args, ["stageId", "primaryContactId", "expectedCloseDate", "ownerId", "description"]),
           pipelineId: required(args.boardId, "A board id"),
           companyId: required(args.companyId, "A company id"),
         },
@@ -5086,7 +5088,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "move_card",
     label: "Moving a card",
     write: true,
-    description: "Move a company's card to another stage on its board, and optionally change its due date, main contact or owner. cardId comes from get_board.",
+    description: "Move a company's card to another stage on its board, and optionally change its due date, main contact, owner or description. cardId comes from get_board.",
     parameters: {
       type: "object",
       properties: {
@@ -5095,16 +5097,17 @@ const TOOL_LIST: AssistantTool[] = [
         expectedCloseDate: { type: "string", description: "Due date, YYYY-MM-DD, or empty to clear." },
         primaryContactId: { type: "string", description: "A contact who works at the company." },
         ownerId: { type: "string", description: "Team member id from list_team_members who owns the card." },
+        description: { type: "string", description: "What the card is about, shown on it. Plain text. An empty string clears it." },
       },
       required: ["cardId"],
     },
     describe: (args, name) => ({
       title: titled("Move card", name(args.cardId)),
-      lines: fieldLines(args, { stageId: "Stage", expectedCloseDate: "Due", primaryContactId: "Contact", ownerId: "Owner" }, name),
+      lines: fieldLines(args, { stageId: "Stage", expectedCloseDate: "Due", primaryContactId: "Contact", ownerId: "Owner", description: "Description" }, name),
     }),
     run: async (actor, args) => {
       const id = required(args.cardId, "A card id");
-      const updated = await updateOpportunity(actor, id, pick(args, ["stageId", "expectedCloseDate", "primaryContactId", "ownerId"]), {
+      const updated = await updateOpportunity(actor, id, pick(args, ["stageId", "expectedCloseDate", "primaryContactId", "ownerId", "description"]), {
         provenance: { operation: "move_card", ...provenanceSource() },
       });
       return { card: withOpportunity(updated.body.opportunity) };
@@ -5280,7 +5283,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Updating an opportunity",
     write: true,
     description:
-      "Move a sales opportunity to another stage, mark it won or lost, or change its value, close date or probability. For a card on a board (Onboarding and the like) use move_card instead.",
+      "Move a sales opportunity to another stage, mark it won or lost, or change its value, close date, probability or description. For a card on a board (Onboarding and the like) use move_card instead.",
     parameters: {
       type: "object",
       properties: { opportunityId: idParam("Opportunity id."), ...OPPORTUNITY_FIELDS },
@@ -5290,7 +5293,7 @@ const TOOL_LIST: AssistantTool[] = [
       title: titled("Update opportunity", name(args.opportunityId)),
       lines: fieldLines(
         args,
-        { name: "Name", stageId: "Stage", status: "Status", value: "Value", expectedCloseDate: "Expected close", probability: "Probability", ownerId: "Owner" },
+        { name: "Name", stageId: "Stage", status: "Status", value: "Value", expectedCloseDate: "Expected close", probability: "Probability", ownerId: "Owner", description: "Description" },
         name,
       ),
     }),

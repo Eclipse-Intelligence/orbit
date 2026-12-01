@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  useActionState,
   useCallback,
   useEffect,
   useRef,
@@ -13,7 +12,6 @@ import {
 import { useRouter, useSearchParams } from "next/navigation";
 import FilterMenu from "@/components/_common/filter-menu";
 import Button from "@/components/_ui/button";
-import { DatePicker } from "@/components/_ui/date-picker";
 import FilterChip from "@/components/_ui/filter-chip";
 import { Input } from "@/components/_ui/input";
 import { cn } from "@/lib/utils";
@@ -45,7 +43,6 @@ import {
   SheetCloseButton,
   SheetContent,
   SheetDescription,
-  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from "@/components/_ui/sheet";
@@ -55,15 +52,13 @@ import RecordTransfer from "@/components/crm/record-transfer";
 import SectionHeader from "@/components/crm/section-header";
 import KeyboardList from "@/components/shortcuts/keyboard-list";
 import ListSearch from "@/components/shortcuts/list-search";
-import { RecordList, RecordRow, RecordSelect } from "@/components/crm/record-form";
+import { RecordList, RecordRow } from "@/components/crm/record-form";
 import type { Viewer } from "@/components/crm/viewer";
-import BoardCardContext from "@/components/crm/board-card-context";
-import CompanyContactFields from "@/components/crm/company-contact-fields";
+import BoardCardDialog from "@/components/crm/board-card-dialog";
 import OpportunityComposer from "@/components/crm/opportunity-composer";
-import type { PickedRecord } from "@/components/crm/record-picker";
 import BoardSettings from "@/components/crm/board-settings";
-import { removeCardAction, updateBoardAction } from "@/app/(crm)/boards";
-import { moveOpportunityStageAction, saveOpportunityAction, type RecordActionState } from "@/app/(crm)/records";
+import { boardChangesAction, updateBoardAction } from "@/app/(crm)/boards";
+import { moveOpportunityStageAction } from "@/app/(crm)/records";
 import { saveStagesAction } from "@/app/(crm)/settings/actions";
 import type { StageDraft } from "@/lib/crm/pipeline";
 import { formatMoney } from "@/lib/companies";
@@ -74,7 +69,6 @@ import type { Board, Opportunity, OpportunityStatus, PipelineStage, TagCount } f
 import Link from "next/link";
 import { statusTag } from "@/components/proposals/status";
 import type { DealProposal } from "@/lib/proposals/documents";
-import HoldButton from "@/components/_ui/hold-button";
 
 export default function OpportunitiesScreen({
   viewer,
@@ -110,10 +104,6 @@ export default function OpportunitiesScreen({
   const router = useRouter();
   const basePath = board ? `/boards/${board.id}` : "/opportunities";
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState<Opportunity | null>(null);
-  const [session, setSession] = useState(0);
-  const close = useCallback(() => setOpen(false), []);
   const [boardError, setBoardError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [composerStage, setComposerStage] = useState<string | null>(null);
@@ -151,9 +141,21 @@ export default function OpportunitiesScreen({
   const boardCards = cardPreview ?? placed;
   const replaceParams = useListParams();
   const searchParams = useSearchParams();
+  const cardId = searchParams.get("card");
+  const pushedCard = useRef(false);
+  const [cardBusy, setCardBusy] = useState(false);
+  const livePaused = useRef(false);
+  useEffect(() => {
+    if (!cardId) pushedCard.current = false;
+  }, [cardId]);
+  useEffect(() => {
+    livePaused.current = cardBusy || dragId !== null || cardDragId !== null || namingId !== null || composerStage !== null || adding;
+  }, [cardBusy, dragId, cardDragId, namingId, composerStage, adding]);
+  useBoardLive(board?.id ?? stages[0]?.pipelineId ?? null, livePaused);
   const viewHref = (next: "list" | "board") => {
     const params = new URLSearchParams(searchParams.toString());
     params.delete("page");
+    params.delete("card");
     if (next === "list") params.set("view", "list");
     else params.delete("view");
     const text = params.toString();
@@ -488,15 +490,43 @@ export default function OpportunitiesScreen({
     input?.focus();
   }
 
-  function edit(opportunity: Opportunity) {
-    setEditing(opportunity);
-    setSession((current) => current + 1);
-    setOpen(true);
+  function cardHref(id: string | null) {
+    const params = new URLSearchParams(window.location.search);
+    if (id) params.set("card", id);
+    else params.delete("card");
+    const text = params.toString();
+    return `${window.location.pathname}${text ? `?${text}` : ""}${window.location.hash}`;
   }
 
   function openCard(opportunity: Opportunity) {
-    if (board) edit(opportunity);
-    else router.push(dealHref(opportunity.id));
+    if (cardId === opportunity.id) return;
+    if (cardId) window.history.replaceState(null, "", cardHref(opportunity.id));
+    else {
+      pushedCard.current = true;
+      window.history.pushState(null, "", cardHref(opportunity.id));
+    }
+  }
+
+  function closeCard() {
+    if (pushedCard.current) {
+      pushedCard.current = false;
+      window.history.back();
+      return;
+    }
+    window.history.replaceState(null, "", cardHref(null));
+  }
+
+  function cardSaved(opportunity: Opportunity) {
+    const merge = (list: Opportunity[]) => list.map((item) => (item.id === opportunity.id ? { ...item, ...opportunity } : item));
+    placedRef.current = merge(placedRef.current);
+    setPlaced(placedRef.current);
+  }
+
+  function cardRemoved(id: string) {
+    placedRef.current = placedRef.current.filter((item) => item.id !== id);
+    setPlaced(placedRef.current);
+    closeCard();
+    router.refresh();
   }
 
   return (
@@ -900,7 +930,7 @@ export default function OpportunitiesScreen({
               mark={<Monogram name={opportunity.companyName || opportunity.name} />}
               title={opportunity.companyName ?? opportunity.name}
               meta={[opportunity.stageName ?? "No stage", cardMeta(opportunity)].filter(Boolean).join(" · ")}
-              onClick={() => edit(opportunity)}
+              onClick={() => openCard(opportunity)}
               action={opportunity.companyHealth ? <HealthMark health={opportunity.companyHealth} /> : undefined}
             />
           ) : (
@@ -973,33 +1003,16 @@ export default function OpportunitiesScreen({
           </div>
         </SheetContent>
       </Sheet>
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent side="right" className="sm:w-[480px] sm:max-w-[480px]">
-          <SheetHeader>
-            <SheetTitle>
-              {board ? (editing?.companyName ?? editing?.name) : "Edit opportunity"}
-            </SheetTitle>
-            <SheetDescription className="sr-only">{board ? "Card details" : "Opportunity details"}</SheetDescription>
-            <SheetCloseButton />
-          </SheetHeader>
-          {board ? (
-            <BoardCardEditor
-              key={`${editing?.id ?? "new"}-${session}`}
-              board={board}
-              editing={editing}
-              stages={ordered}
-              onClose={close}
-            />
-          ) : (
-            <OpportunityEditor
-              key={`${editing?.id ?? "new"}-${session}`}
-              editing={editing}
-              stages={ordered}
-              onClose={close}
-            />
-          )}
-        </SheetContent>
-      </Sheet>
+      <BoardCardDialog
+        cardId={cardId}
+        listed={cardId ? (placed.find((item) => item.id === cardId) ?? null) : null}
+        stages={ordered}
+        viewer={viewer}
+        onClose={closeCard}
+        onSaved={cardSaved}
+        onRemoved={cardRemoved}
+        onBusyChange={setCardBusy}
+      />
       {board && (
         <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
           <SheetContent side="right" className="sm:w-[480px] sm:max-w-[480px]">
@@ -1019,108 +1032,6 @@ export default function OpportunitiesScreen({
         </Sheet>
       )}
     </section>
-  );
-}
-
-function pickedCompany(editing: Opportunity | null): PickedRecord | null {
-  return editing?.companyId ? { id: editing.companyId, name: editing.companyName ?? editing.name } : null;
-}
-
-function pickedContact(editing: Opportunity | null): PickedRecord | null {
-  if (!editing?.primaryContactId) return null;
-  return { id: editing.primaryContactId, name: editing.primaryContactName ?? "Current contact", company: pickedCompany(editing) };
-}
-
-function OpportunityEditor({
-  editing,
-  stages,
-  onClose,
-}: {
-  editing: Opportunity | null;
-  stages: PipelineStage[];
-  onClose: () => void;
-}) {
-  const [state, action, pending] = useActionState(saveOpportunityAction, {} as RecordActionState);
-  const [hasCompany, setHasCompany] = useState(Boolean(editing?.companyId));
-  useEffect(() => {
-    if (state.ok) onClose();
-  }, [state, onClose]);
-
-  return (
-    <form action={action} className="flex min-h-0 flex-1 flex-col">
-      <input type="hidden" name="id" value={editing?.id ?? ""} />
-      <div className="flex flex-col gap-4 overflow-auto p-5">
-        {state.error && !state.ok && (
-          <p role="alert" className="caption-style text-danger">
-            {state.error}
-          </p>
-        )}
-        <label className="flex flex-col gap-2" htmlFor="opp-name">
-          <span className="caption-style text-subtle">Name</span>
-          <Input id="opp-name" name="name" required defaultValue={editing?.name ?? ""} />
-        </label>
-        <CompanyContactFields
-          idPrefix="opp"
-          initialCompany={pickedCompany(editing)}
-          initialContact={pickedContact(editing)}
-          contactLabel="Contact"
-          onCompanyChange={(company) => setHasCompany(Boolean(company))}
-        >
-          <RecordSelect
-            id="opp-stage"
-            name="stageId"
-            label="Stage"
-            defaultValue={editing?.stageId ?? stages[0]?.id ?? "none"}
-          >
-            <option value="none">Default stage</option>
-            {stages.map((stage) => (
-              <option key={stage.id} value={stage.id}>
-                {stage.name}
-              </option>
-            ))}
-          </RecordSelect>
-        </CompanyContactFields>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="flex flex-col gap-2" htmlFor="opp-value">
-            <span className="caption-style text-subtle">Value</span>
-            <Input id="opp-value" name="value" inputMode="decimal" defaultValue={editing?.value ?? ""} />
-          </label>
-          <label className="flex flex-col gap-2" htmlFor="opp-currency">
-            <span className="caption-style text-subtle">Currency</span>
-            <Input id="opp-currency" name="currency" defaultValue={editing?.currency ?? "GBP"} maxLength={3} />
-          </label>
-        </div>
-        <div className="flex min-w-0 flex-col gap-2">
-          <label className="caption-style text-subtle" htmlFor="opp-close">
-            Close date
-          </label>
-          <DatePicker
-            id="opp-close"
-            name="expectedCloseDate"
-            defaultValue={editing?.expectedCloseDate ?? ""}
-          />
-        </div>
-        <label className="flex flex-col gap-2" htmlFor="opp-source">
-          <span className="caption-style text-subtle">Source</span>
-          <Input id="opp-source" name="source" defaultValue={editing?.source ?? ""} />
-        </label>
-      </div>
-      <SheetFooter>
-        <Button variant="subtle" size="sm" type="button" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          type="submit"
-          disabled={pending || !hasCompany}
-          data-shortcut="save"
-          title="Save (⌘S)"
-        >
-          {pending ? "Saving…" : "Save"}
-        </Button>
-      </SheetFooter>
-    </form>
   );
 }
 
@@ -1341,105 +1252,63 @@ function BoardTitle({ board }: { board: Board }) {
   );
 }
 
-function BoardCardEditor({
-  board,
-  editing,
-  stages,
-  onClose,
-}: {
-  board: Board;
-  editing: Opportunity | null;
-  stages: PipelineStage[];
-  onClose: () => void;
-}) {
+const LIVE_ACTIVE_MS = 15_000;
+const LIVE_IDLE_MS = 60_000;
+const LIVE_IDLE_AFTER_MS = 120_000;
+
+function useBoardLive(pipelineId: string | null, paused: { current: boolean }) {
   const router = useRouter();
-  const [state, action, pending] = useActionState(saveOpportunityAction, {} as RecordActionState);
-  const [removeError, setRemoveError] = useState<string | null>(null);
-  const [removing, setRemoving] = useState(false);
   useEffect(() => {
-    if (state.ok) onClose();
-  }, [state, onClose]);
+    if (!pipelineId) return;
+    let stopped = false;
+    let running = false;
+    let marker: string | null = null;
+    let checkedAt = 0;
+    let inputAt = Date.now();
 
-  const [hasCompany, setHasCompany] = useState(Boolean(editing?.companyId));
-  const formId = `board-card-${editing?.id ?? "new"}`;
-  const error = removeError ?? (state.error && !state.ok ? state.error : null);
-
-  async function remove() {
-    if (!editing) return;
-    setRemoving(true);
-    const result = await removeCardAction(editing.id);
-    setRemoving(false);
-    if (result.error) {
-      setRemoveError(result.error);
-      return;
-    }
-    onClose();
-    router.refresh();
-  }
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-col gap-6 overflow-auto p-5">
-        <form id={formId} action={action} className="flex flex-col gap-4">
-          <input type="hidden" name="id" value={editing?.id ?? ""} />
-          <input type="hidden" name="pipelineId" value={board.id} />
-          {editing && <input type="hidden" name="name" value={editing.name} />}
-          {error && (
-            <p role="alert" className="caption-style text-danger">
-              {error}
-            </p>
-          )}
-          <CompanyContactFields
-            idPrefix="card"
-            initialCompany={pickedCompany(editing)}
-            initialContact={pickedContact(editing)}
-            contactLabel="Contact"
-            onCompanyChange={(company) => setHasCompany(Boolean(company))}
-          >
-            <RecordSelect id="card-stage" name="stageId" label="Stage" defaultValue={editing?.stageId ?? stages[0]?.id ?? ""}>
-              {stages.map((stage) => (
-                <option key={stage.id} value={stage.id}>
-                  {stage.name}
-                </option>
-              ))}
-            </RecordSelect>
-          </CompanyContactFields>
-          <div className="flex min-w-0 flex-col gap-2">
-            <label className="caption-style text-subtle" htmlFor="card-due">
-              Due
-            </label>
-            <DatePicker id="card-due" name="expectedCloseDate" defaultValue={editing?.expectedCloseDate ?? ""} />
-          </div>
-        </form>
-        {editing && <BoardCardContext companyId={editing.companyId} companyName={editing.companyName ?? editing.name} />}
-      </div>
-      <SheetFooter>
-        {editing ? (
-          <HoldButton disabled={removing} onConfirm={() => void remove()}>
-            Hold to remove from board
-          </HoldButton>
-        ) : (
-          <span />
-        )}
-        <span className="flex items-center gap-2">
-          <Button variant="subtle" size="sm" type="button" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            type="submit"
-            form={formId}
-            disabled={pending || !hasCompany}
-            data-shortcut="save"
-            title="Save (⌘S)"
-          >
-            {pending ? "Saving…" : "Save"}
-          </Button>
-        </span>
-      </SheetFooter>
-    </div>
-  );
+    const check = () => {
+      if (stopped || running || document.hidden) return;
+      running = true;
+      checkedAt = Date.now();
+      void boardChangesAction(pipelineId)
+        .then((result) => {
+          if (stopped || !result.marker) return;
+          if (marker === null) {
+            marker = result.marker;
+            return;
+          }
+          if (result.marker === marker || paused.current || document.hidden) return;
+          marker = result.marker;
+          router.refresh();
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          running = false;
+        });
+    };
+    const idle = () => !document.hasFocus() || Date.now() - inputAt > LIVE_IDLE_AFTER_MS;
+    const timer = window.setInterval(() => {
+      if (paused.current) return;
+      if (Date.now() - checkedAt >= (idle() ? LIVE_IDLE_MS : LIVE_ACTIVE_MS)) check();
+    }, LIVE_ACTIVE_MS);
+    const touched = () => {
+      inputAt = Date.now();
+    };
+    const visible = () => {
+      if (!document.hidden && !paused.current && Date.now() - checkedAt >= LIVE_ACTIVE_MS) check();
+    };
+    window.addEventListener("pointerdown", touched, { passive: true });
+    window.addEventListener("keydown", touched, { passive: true });
+    document.addEventListener("visibilitychange", visible);
+    check();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener("pointerdown", touched);
+      window.removeEventListener("keydown", touched);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [pipelineId, router, paused]);
 }
 
 type BoardFilters = { mine: boolean; tag: string; closing: boolean };

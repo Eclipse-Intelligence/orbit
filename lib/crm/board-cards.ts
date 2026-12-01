@@ -1,11 +1,15 @@
+import { listActivities } from "@/lib/crm/activities";
+import { listMembers } from "@/lib/crm/companies";
 import { withActor } from "@/lib/crm/context";
+import { notFound } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { LastActivity, StageTotal } from "@/lib/crm/board-format";
-import { opportunityFilterSql } from "@/lib/crm/opportunities";
+import { opportunityFilterSql, readOpportunityInDb } from "@/lib/crm/opportunities";
 import { assertScope } from "@/lib/crm/scopes";
 import { directTaskSql } from "@/lib/crm/task-access";
-import { mineFilter } from "@/lib/crm/tasks";
-import type { Actor, ActivityType, OpportunityListQuery, UserActor } from "@/lib/crm/types";
+import { stageHistory, type StageStay } from "@/lib/crm/pipeline-history";
+import { listTasks, mineFilter } from "@/lib/crm/tasks";
+import type { Activity, Actor, ActivityType, Opportunity, OpportunityListQuery, PipelineStage, Task, UserActor } from "@/lib/crm/types";
 
 function companyIdList(ids: (string | null | undefined)[]) {
   return [...new Set(ids.filter((id): id is string => typeof id === "string" && isUuid(id)))];
@@ -83,4 +87,97 @@ export async function lastCompanyActivities(actor: Actor, companyIds: (string | 
     }
     return latest;
   });
+}
+
+export type BoardCard = { opportunity: Opportunity; stages: PipelineStage[]; boardName: string | null };
+
+export async function loadBoardCard(actor: Actor, id: string): Promise<BoardCard | null> {
+  assertScope(actor.scopes, "crm:read");
+  if (!isUuid(id)) return null;
+  return withActor(actor, async (db) => {
+    const opportunity = await readOpportunityInDb(db, id);
+    if (!opportunity || opportunity.workspaceId !== actor.workspaceId) return null;
+    if (!opportunity.pipelineId) return { opportunity, stages: [], boardName: opportunity.pipelineName };
+    const stages = await db.query<{ id: string; pipeline_id: string; name: string; position: number; probability: number; is_won: boolean; is_lost: boolean }>(
+      `select s.id, s.pipeline_id, s.name, s.position, s.probability, s.is_won, s.is_lost
+       from crm.pipeline_stages s
+       join crm.pipelines p on p.id = s.pipeline_id
+       where s.pipeline_id = $1 and s.workspace_id = $2 and p.archived_at is null
+       order by s.position asc`,
+      [opportunity.pipelineId, actor.workspaceId],
+    );
+    return {
+      opportunity,
+      boardName: opportunity.pipelineName,
+      stages: stages.rows.map((row) => ({
+        id: row.id,
+        pipelineId: row.pipeline_id,
+        name: row.name,
+        position: row.position,
+        probability: row.probability,
+        isWon: row.is_won,
+        isLost: row.is_lost,
+      })),
+    };
+  });
+}
+
+export async function boardChangeMarker(actor: Actor, pipelineId: string) {
+  assertScope(actor.scopes, "crm:read");
+  if (!isUuid(pipelineId)) throw notFound("board");
+  return withActor(actor, async (db) => {
+    const result = await db.query<{ marker: string | null }>(
+      `with board as (
+         select p.id, p.is_default, p.updated_at from crm.pipelines p
+         where p.id = $2 and p.workspace_id = $1
+       ),
+       cards as (
+         select o.updated_at, o.company_id from crm.opportunities o, board b
+         where o.workspace_id = $1 and (o.pipeline_id = b.id or (o.pipeline_id is null and b.is_default))
+       )
+       select concat_ws('|',
+         (select b.updated_at::text from board b),
+         (select count(*)::text from cards),
+         (select max(c.updated_at)::text from cards c),
+         (select max(co.updated_at)::text from crm.companies co where co.id in (select c.company_id from cards c)),
+         (select count(*)::text || ':' || coalesce(max(s.updated_at)::text, '') from crm.pipeline_stages s where s.pipeline_id = $2 and s.workspace_id = $1)
+       ) as marker
+       where exists (select 1 from board)`,
+      [actor.workspaceId, pipelineId],
+    );
+    const marker = result.rows[0]?.marker;
+    if (!marker) throw notFound("board");
+    return marker;
+  });
+}
+
+export type CardContext = {
+  card: BoardCard | null;
+  activities: Activity[];
+  tasks: Task[];
+  stays: StageStay[];
+  members: { id: string; name: string }[];
+};
+
+export const EMPTY_CARD_CONTEXT: CardContext = { card: null, activities: [], tasks: [], stays: [], members: [] };
+
+export const CARD_TASK_LIMIT = 20;
+
+export async function boardCardContext(actor: UserActor, opportunityId: string): Promise<CardContext> {
+  const card = await loadBoardCard(actor, opportunityId);
+  if (!card) return EMPTY_CARD_CONTEXT;
+  const companyId = card.opportunity.companyId;
+  const [activities, tasks, history, members] = await Promise.all([
+    listActivities(actor, { companyId, limit: 5 }),
+    listTasks(actor, { companyId, mine: true, limit: CARD_TASK_LIMIT }),
+    stageHistory(actor, opportunityId),
+    listMembers(actor),
+  ]);
+  return {
+    card,
+    activities: activities.data,
+    tasks: tasks.data,
+    stays: history.stays,
+    members: members.map((member) => ({ id: member.id, name: member.name })),
+  };
 }

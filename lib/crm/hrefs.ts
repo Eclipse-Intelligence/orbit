@@ -22,7 +22,7 @@ export function contactHref(id: string) {
 
 export function opportunityHref(opportunity: { id: string; name: string; companyName?: string | null; pipelineId: string | null; pipelineKind: string | null }) {
   if (opportunity.pipelineKind === "board" && opportunity.pipelineId) {
-    return `/boards/${encodeURIComponent(opportunity.pipelineId)}?view=list&q=${encodeURIComponent(opportunity.companyName ?? opportunity.name)}`;
+    return `/boards/${encodeURIComponent(opportunity.pipelineId)}?card=${encodeURIComponent(opportunity.id)}`;
   }
   return dealHref(opportunity.id);
 }

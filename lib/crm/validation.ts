@@ -273,6 +273,7 @@ const opportunityWriteSchema = z
     ownerId: z.uuid().nullable().optional(),
     status: z.enum(OPPORTUNITY_STATUSES).optional(),
     source: nullableText,
+    description: nullableText,
   })
   .strict();
 
