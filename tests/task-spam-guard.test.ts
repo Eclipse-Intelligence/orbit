@@ -417,7 +417,7 @@ describe("tasks suggested from mail are gated on relevance", () => {
     }
   });
 
-  it("asks the classifier for a colleague after Capture has copied a cached verdict onto the thread", async () => {
+  it("judges a colleague's next email on its own after an earlier one was judged business", async () => {
     const admin = getAdminPool();
     await admin.query("update crm.profiles set other_emails = array_append(other_emails, 'sam.copy@personal-guard.test') where id = $1", [sam.userId]);
     process.env.LLM_API_KEY = "test-key";
@@ -431,11 +431,9 @@ describe("tasks suggested from mail are gated on relevance", () => {
       answer = "personal";
       const second = await deliver(owner, box, "sam.copy@personal-guard.test", "Lunch Thursday?");
       await classifyCapture(owner, { fetchImpl: model.fetchImpl });
-      const copied = await admin.query("select engine from crm.mail_thread_relevance where user_id = $1 and thread_key = $2", [owner.userId, second.split("|")[1]]);
-      assert.equal(copied.rows[0]?.engine, "cached");
-      const before = model.asked.length;
+      const judged = await admin.query("select engine, category from crm.mail_thread_relevance where user_id = $1 and thread_key = $2", [owner.userId, second.split("|")[1]]);
+      assert.deepEqual(judged.rows[0], { engine: "haiku", category: "personal" });
       await fileMailOnTimeline(owner, { fetchImpl: model.fetchImpl });
-      assert.ok(model.asked.length > before);
       assert.equal((await admin.query("select 1 from crm.tasks where mail_thread_key = $1", [second])).rowCount, 0);
     } finally {
       delete process.env.LLM_API_KEY;
@@ -453,9 +451,13 @@ describe("tasks suggested from mail are gated on relevance", () => {
       await fileMailOnTimeline(owner, { fetchImpl: model.fetchImpl });
       assert.equal((await admin.query("select 1 from crm.tasks where mail_thread_key = $1", [first])).rowCount, 1);
       await classifyCapture(owner, { fetchImpl: model.fetchImpl });
-      answer = "personal";
+      await admin.query(
+        "insert into crm.mail_known_addresses (user_id, address, domain, sent_count, sent_first, sent_last) values ($1, 'sam.shown@personal-guard.test', 'personal-guard.test', 1, now(), now()) on conflict do nothing",
+        [owner.userId],
+      );
       const second = await deliver(owner, box, "sam.shown@personal-guard.test", "Lunch Thursday?");
       await classifyCapture(owner, { fetchImpl: model.fetchImpl });
+      answer = "personal";
       const stored = async () =>
         (await admin.query("select category, engine, decided_at from crm.mail_thread_relevance where user_id = $1 and thread_key = $2", [owner.userId, second.split("|")[1]])).rows[0];
       const sender = async () => (await admin.query("select category, engine, decided_at from crm.mail_sender_relevance where user_id = $1 and sender = 'sam.shown@personal-guard.test'", [owner.userId])).rows;

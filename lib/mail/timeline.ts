@@ -13,7 +13,7 @@ import type { UserActor } from "@/lib/crm/types";
 import { workspaceActors } from "@/lib/crm/workspaces";
 import type { Db } from "@/lib/db/pool";
 import { stripQuoted } from "@/lib/mail/format";
-import { mailWorthATask } from "@/lib/mail/task-gate";
+import { mailWorthAi } from "@/lib/mail/ai-gate";
 import { addressHomesInDb, captureWorkspaces, contactElsewhere, ensureContactInDb, NOT_AUTOMATED, routedParams, routedSql } from "@/lib/mail/routing";
 
 const WINDOW_DAYS = 60;
@@ -313,7 +313,7 @@ async function suggestForOwnDomainsAndColleagues(
     if (!target || !hasScope(target.scopes, "tasks:write") || !isRecent(new Date(row.at).toISOString())) continue;
     try {
       const gate = { fetchImpl: options.fetchImpl, deadline: options.deadline, timeoutMs: options.titleTimeoutMs, colleague: row.colleague };
-      if (!(await mailWorthATask(target, row.id, gate))) continue;
+      if (!(await mailWorthAi(target, row.id, gate))) continue;
       const title = await followUpTitle(
         { who: row.from_name?.trim() || row.address, subject: row.subject, text: bodyOf({ body_text: row.body_text, snippet: row.snippet }) },
         { fetchImpl: options.fetchImpl, deadline: options.deadline, timeoutMs: options.titleTimeoutMs },
@@ -458,7 +458,7 @@ export async function fileMailOnTimeline(
       if (!outcome.created) continue;
       filed += 1;
       if (outcome.who === null) continue;
-      if (!(await mailWorthATask(target, row.message_id, { fetchImpl: options.fetchImpl, deadline: options.deadline, timeoutMs: options.titleTimeoutMs }))) continue;
+      if (!(await mailWorthAi(target, row.message_id, { fetchImpl: options.fetchImpl, deadline: options.deadline, timeoutMs: options.titleTimeoutMs }))) continue;
       const title = await followUpTitle(
         { who: outcome.who, subject: row.subject, text: bodyOf(row) },
         { fetchImpl: options.fetchImpl, deadline: options.deadline, timeoutMs: options.titleTimeoutMs },

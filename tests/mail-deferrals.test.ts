@@ -73,6 +73,9 @@ function model(replies: unknown[], byPrompt?: (user: string) => unknown) {
   const prompts: { system: string; user: string }[] = [];
   const fetchImpl: typeof fetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+    if (body.messages[0].content.startsWith("You decide whether an email belongs in a CRM")) {
+      return Response.json({ model: "test-model", choices: [{ message: { content: JSON.stringify({ category: "business", confidence: 0.9, reason: "Test." }) }, finish_reason: "stop" }] });
+    }
     prompts.push({ system: body.messages[0].content, user: body.messages[1].content });
     const reply = byPrompt ? byPrompt(body.messages[1].content) : replies.shift();
     return Response.json({ model: "test-model", choices: [{ message: { content: JSON.stringify(reply) }, finish_reason: "stop" }] });

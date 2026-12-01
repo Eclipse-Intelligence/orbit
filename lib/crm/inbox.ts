@@ -24,7 +24,7 @@ import { composeEmailHtml, trackingPixelUrl } from "@/lib/mail/html";
 import { appNeedsAttention, reconnectProblem } from "@/lib/mail/microsoft";
 import { mailOrigin } from "@/lib/mail/origin";
 import { routedAway } from "@/lib/mail/routing";
-import { inboxMailWorthATask, mailWorthATask, mirroredMessageId } from "@/lib/mail/task-gate";
+import { inboxMailWorthAi, mailWorthAi, mirroredMessageId } from "@/lib/mail/ai-gate";
 import { ownDomainsInDb } from "@/lib/crm/own-domains";
 import { readStatusesOn } from "@/lib/mail/tracking";
 import {
@@ -813,8 +813,8 @@ async function suggestFollowUps(actor: UserActor, candidates: FollowUpCandidate[
       const gate = { fetchImpl: options.fetchImpl, deadline: options.deadline, timeoutMs: options.titleTimeoutMs };
       const mirrored = await mirroredMessageId(actor, candidate.connectionId, candidate.providerMessageId);
       const worth = mirrored
-        ? await mailWorthATask(actor, mirrored, gate)
-        : await inboxMailWorthATask(actor, { connectionId: candidate.connectionId, threadKey: candidate.threadKey, fromEmail: candidate.fromEmail, fromName: candidate.fromName, subject: candidate.subject, text: candidate.text }, gate);
+        ? await mailWorthAi(actor, mirrored, gate)
+        : await inboxMailWorthAi(actor, { connectionId: candidate.connectionId, threadKey: candidate.threadKey, fromEmail: candidate.fromEmail, fromName: candidate.fromName, subject: candidate.subject, text: candidate.text }, gate);
       if (!worth) continue;
       checked.add(candidate.companyId);
       const due = await scheduleTaskDue(actor, { days: 2 });
