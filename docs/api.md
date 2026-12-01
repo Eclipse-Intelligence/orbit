@@ -178,7 +178,7 @@ Contact fields: `companyId`, `firstName`, `lastName`, `email`, `phone`, `jobTitl
 
 ## Opportunities
 
-`GET /api/v1/opportunities` with `q`, `company_id`, `pipeline_id` (a board id, or the default pipeline's id), `status` (`open`, `won`, `lost`), `limit`, `offset`, `include_archived=true`. Without `pipeline_id` it returns opportunities and board cards together; each row has `pipelineId`, `pipelineName` and `pipelineKind` (`sales` or `board`).
+`GET /api/v1/opportunities` with `q`, `company_id`, `pipeline_id` (a board id, or the default pipeline's id), `status` (`open`, `won`, `lost`), `owner` (a member id, `unassigned`, or `me` for a personal token's own person; an agent token matches nothing with `me`), `tag` (a company tag), `closing=true` (open, with a close date in the next 30 days or already past, in London time), `limit`, `offset`, `include_archived=true`. Without `pipeline_id` it returns opportunities and board cards together; each row has `pipelineId`, `pipelineName` and `pipelineKind` (`sales` or `board`), and `companyTags`, the company's tags.
 
 Opportunity fields: `companyId`, `pipelineId`, `name`, `stageId`, `status`, `value` (a number or a numeric string), `currency`, `probability`, `expectedCloseDate` (YYYY-MM-DD), `primaryContactId`, `ownerId`, `source`.
 

@@ -84,6 +84,23 @@ export function HealthMark({ health }: { health: AccountHealth }) {
   return <RecordTag label={HEALTH_LABELS[health]} base={HEALTH_BASE[health]} />;
 }
 
+const HEALTH_DOT: Record<AccountHealth, string> = {
+  healthy: "bg-success",
+  watch: "bg-warning",
+  at_risk: "bg-danger",
+};
+
+export function HealthDot({ health, className }: { health: AccountHealth; className?: string }) {
+  return (
+    <span
+      role="img"
+      aria-label={`Health: ${HEALTH_LABELS[health]}`}
+      title={HEALTH_LABELS[health]}
+      className={cn("inline-block size-2 shrink-0 rounded-full", HEALTH_DOT[health], className)}
+    />
+  );
+}
+
 export function lifecycleTagBase(lifecycle: Lifecycle) {
   return LIFECYCLE_BASE[lifecycle as BuiltInLifecycle] ?? tagBase(lifecycle);
 }

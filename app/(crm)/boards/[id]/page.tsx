@@ -4,9 +4,11 @@ import { cache } from "react";
 import OpportunitiesScreen from "@/components/crm/opportunities-screen";
 import { PAGE_SIZE, pageFromParams, pageOffset } from "@/components/crm/paging";
 import { getUserActor } from "@/lib/auth/user";
+import { lastCompanyActivities, myOpenTaskCounts, opportunityStageTotals } from "@/lib/crm/board-cards";
 import { getBoard } from "@/lib/crm/boards";
 import { CrmError } from "@/lib/crm/errors";
 import { listOpportunities } from "@/lib/crm/opportunities";
+import { listTags } from "@/lib/crm/tags";
 import { opportunityQueryFromSearchParams } from "@/lib/crm/validation";
 
 export const dynamic = "force-dynamic";
@@ -44,11 +46,22 @@ export default async function BoardPage({
     if (typeof value === "string") query.set(key, value);
   }
   const filters = opportunityQueryFromSearchParams(query);
+  filters.closing = undefined;
   const page = pageFromParams(query);
   filters.pipelineId = board.id;
   filters.limit = PAGE_SIZE;
   filters.offset = pageOffset(page);
-  const listed = await listOpportunities(user, filters);
+  const view = query.get("view") === "list" ? "list" : "board";
+  const [listed, totals, tags] = await Promise.all([
+    listOpportunities(user, filters),
+    view === "board" ? opportunityStageTotals(user, filters) : Promise.resolve([]),
+    listTags(user),
+  ]);
+  const companyIds = listed.data.map((item) => item.companyId);
+  const [taskCounts, lastActivities] =
+    view === "board"
+      ? await Promise.all([myOpenTaskCounts(user, companyIds), lastCompanyActivities(user, companyIds)])
+      : [{}, {}];
 
   return (
     <OpportunitiesScreen
@@ -60,11 +73,16 @@ export default async function BoardPage({
         workspaceName: user.workspaceName,
       }}
       opportunities={listed.data}
+      totals={totals}
+      taskCounts={taskCounts}
+      lastActivities={lastActivities}
+      tags={tags}
+      filters={{ mine: Boolean(filters.mine), tag: filters.tag ?? "", closing: false }}
       total={listed.total}
       page={page}
       query={filters.query ?? ""}
       stages={board.stages}
-      view={query.get("view") === "list" ? "list" : "board"}
+      view={view}
       board={board}
     />
   );
