@@ -957,14 +957,15 @@ type TurnOptions = { deadline: number; fetchImpl?: typeof fetch; signal?: AbortS
 
 async function turnMarker(actor: UserActor, conversationId: string) {
   return withActor(actor, async (db) => {
-    const result = await db.query<{ stopped_at: Date | null; last_user: string | null }>(
+    const result = await db.query<{ stopped_at: Date | null; last_user: string | null; stopped: boolean }>(
       `select c.stopped_at,
-         (select m.id from crm.assistant_messages m where m.conversation_id = c.id and m.role = 'user' and m.steering is null order by m.seq desc limit 1) as last_user
+         (select m.id from crm.assistant_messages m where m.conversation_id = c.id and m.role = 'user' and m.steering is null order by m.seq desc limit 1) as last_user,
+         coalesce(c.stopped_at >= (select max(m.created_at) from crm.assistant_messages m where m.conversation_id = c.id and m.role = 'user' and m.steering is null), false) as stopped
        from crm.assistant_conversations c where c.id = $1`,
       [conversationId],
     );
     const row = result.rows[0];
-    return row ? `${row.stopped_at ? new Date(row.stopped_at).toISOString() : ""}|${row.last_user ?? ""}` : "";
+    return { marker: row ? `${row.stopped_at ? new Date(row.stopped_at).toISOString() : ""}|${row.last_user ?? ""}` : "", stopped: row?.stopped === true };
   });
 }
 
@@ -1013,14 +1014,15 @@ export async function stopConversation(actor: UserActor, id: string) {
 
 async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Emit, options: TurnOptions) {
   const baseline = await turnMarker(actor, conversation.id).catch(() => null);
+  if (baseline?.stopped) return false;
   const stop = new AbortController();
   const watch =
     baseline === null
       ? null
       : setInterval(() => {
           void turnMarker(actor, conversation.id).then(
-            (marker) => {
-              if (marker !== baseline) stop.abort();
+            (latest) => {
+              if (latest.marker !== baseline.marker) stop.abort();
             },
             () => undefined,
           );

@@ -485,6 +485,36 @@ describe("Orbit Agent jobs and chats on the server", () => {
     await work.complete();
   });
 
+  it("runs no turn for a message Stop already covered, however fast Stop came, and still answers the next one", async () => {
+    const conversationId = await chat("Fast stop");
+    await say(conversationId, "user", "Stop me straight away");
+    await stopConversation(owner, conversationId);
+    const events: AssistantEvent[] = [];
+    await sendMessage(owner, { conversationId, message: "Carried in", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false, steer: true }, (event) => events.push(event), {
+      deadline: Date.now() + 60_000,
+      detach: true,
+    });
+    const before = await getAdminPool().query("select 1 from crm.ai_companion_jobs where conversation_id = $1", [conversationId]);
+    assert.equal(before.rowCount, 0, "a steer saved after Stop starts nothing");
+
+    await getAdminPool().query("update crm.assistant_conversations set stopped_at = now() + interval '1 second' where id = $1", [conversationId]);
+    await sendMessage(owner, { conversationId, message: "Stopped in the gap", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, () => undefined, {
+      deadline: Date.now() + 60_000,
+      detach: true,
+    });
+    const gap = await getAdminPool().query("select 1 from crm.ai_companion_jobs where conversation_id = $1", [conversationId]);
+    assert.equal(gap.rowCount, 0, "a Stop that lands after the message is saved and before the turn starts is honoured");
+
+    await getAdminPool().query("update crm.assistant_conversations set stopped_at = now() - interval '1 minute' where id = $1", [conversationId]);
+    await sendMessage(owner, { conversationId, message: "Next one", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, () => undefined, {
+      deadline: Date.now() + 60_000,
+      detach: true,
+    });
+    const work = await claimJob(auth);
+    assert.equal(work.job.conversationId, conversationId);
+    await work.complete();
+  });
+
   it("never places a card or runs a change on a job that was cancelled while Orbit was deciding", async () => {
     const conversationId = await chat("Cancelled");
     const work = await runningJob(auth, conversationId);
