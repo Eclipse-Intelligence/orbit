@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import HoldButton from "@/components/_ui/hold-button";
 import { SettingsCard } from "@/components/crm/settings-ui";
 import { createPairingCodeAction, listCompanionsAction, removeAgentRuleAction, revokeCompanionAction } from "@/app/(crm)/settings/ai-accounts";
 import type { CompanionSummary } from "@/lib/companion/pairing";
@@ -12,6 +13,11 @@ import { agentPackageUrl } from "@/companion/src/release";
 
 const PRODUCTION_URL = "https://orbit.geteclipse.co";
 const PAIR_POLL_MS = 3_000;
+const STATUS_POLL_MS = 15_000;
+
+function statusKey(companions: CompanionSummary[]) {
+  return JSON.stringify(companions.map((companion) => [companion.id, companion.name, companion.online, companion.outdated, companion.accounts, companion.rules, companion.rulesOmitted]));
+}
 
 function Status({ on, children }: { on: boolean; children: string }) {
   return (
@@ -174,39 +180,70 @@ function ChatGptRow({ companions }: { companions: CompanionSummary[] }) {
 
 function AgentRow({ companions }: { companions: CompanionSummary[] }) {
   const router = useRouter();
-  const [pairing, setPairing] = useState<{ code: string; origin: string; known: number } | null>(null);
+  const [pairing, setPairing] = useState<{ code: string; origin: string; known: string[]; expiresAt: number } | null>(null);
+  const [expired, setExpired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [origin, setOrigin] = useState(PRODUCTION_URL);
+  const shown = useRef(statusKey(companions));
   const online = companions.find((companion) => companion.online);
 
   useEffect(() => {
+    shown.current = statusKey(companions);
+  }, [companions]);
+
+  useEffect(() => {
     if (!pairing) return;
+    const known = new Set(pairing.known);
     let live = true;
-    const timer = window.setInterval(async () => {
+    async function paired() {
       const latest = await listCompanionsAction().catch(() => null);
-      if (!live || !latest) return;
-      if (latest.length > pairing.known) {
+      if (!live || !latest || !latest.some((companion) => !known.has(companion.id))) return false;
+      setPairing(null);
+      router.refresh();
+      return true;
+    }
+    const timer = window.setInterval(() => void paired(), PAIR_POLL_MS);
+    const expiry = window.setTimeout(
+      async () => {
+        window.clearInterval(timer);
+        if ((await paired()) || !live) return;
         setPairing(null);
-        router.refresh();
-      }
-    }, PAIR_POLL_MS);
+        setExpired(true);
+      },
+      Math.max(0, pairing.expiresAt - Date.now()),
+    );
     return () => {
       live = false;
       window.clearInterval(timer);
+      window.clearTimeout(expiry);
     };
   }, [pairing, router]);
 
   useEffect(() => {
-    if (!online) {
-      const timer = window.setInterval(() => router.refresh(), 15_000);
-      return () => window.clearInterval(timer);
+    let live = true;
+    async function check() {
+      if (document.hidden) return;
+      const latest = await listCompanionsAction().catch(() => null);
+      if (live && latest && statusKey(latest) !== shown.current) router.refresh();
     }
-  }, [online, router]);
+    const timer = window.setInterval(() => void check(), STATUS_POLL_MS);
+    const onVisible = () => {
+      if (!document.hidden) void check();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [router]);
 
   async function start() {
     setBusy(true);
     setError(null);
+    setExpired(false);
+    const known = await listCompanionsAction().catch(() => companions);
     const result = await createPairingCodeAction().catch(() => ({ error: GENERIC_ERROR }));
     setBusy(false);
     if ("error" in result) {
@@ -214,11 +251,12 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
       return;
     }
     setOrigin(window.location.origin);
-    setPairing({ code: result.code, origin: window.location.origin, known: companions.length });
+    setPairing({ code: result.code, origin: window.location.origin, known: known.map((companion) => companion.id), expiresAt: Date.parse(result.expiresAt) });
   }
 
   async function remove(id: string) {
     setBusy(true);
+    setError(null);
     const result = await revokeCompanionAction(id).catch(() => ({ error: GENERIC_ERROR }));
     setBusy(false);
     if (result.error) setError(result.error);
@@ -242,7 +280,14 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
       detail="Through Claude Code on your Mac"
       action={
         pairing ? (
-          <Button variant="ghost" size="sm" onClick={() => setPairing(null)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setPairing(null);
+              setExpired(false);
+            }}
+          >
             Cancel
           </Button>
         ) : (
@@ -276,9 +321,9 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
                   {companion.online ? (companion.outdated ? "Running, needs updating" : "Running") : companion.lastSeenAt ? `Last seen ${formatWhen(companion.lastSeenAt)}` : "Not seen yet"}
                 </Status>
               </div>
-              <Button variant="ghost" size="sm" disabled={busy} onClick={() => remove(companion.id)}>
-                Remove
-              </Button>
+              <HoldButton disabled={busy} onConfirm={() => void remove(companion.id)} className="shrink-0 pointer-coarse:h-11 pointer-coarse:px-4">
+                Hold to remove<span className="sr-only"> {companion.name}</span>
+              </HoldButton>
             </li>
           ))}
         </ul>
@@ -297,7 +342,16 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
           <CopyLine text={agentCommand(origin)} />
         </div>
       )}
-      {error && <p className="caption-style text-danger leading-[1.4]">{error}</p>}
+      {expired && !pairing && (
+        <p role="status" className="caption-style text-subtle leading-[1.4]">
+          That code expired.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="caption-style text-danger leading-[1.4]">
+          {error}
+        </p>
+      )}
     </Row>
   );
 }

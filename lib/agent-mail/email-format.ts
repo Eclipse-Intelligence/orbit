@@ -1,10 +1,9 @@
-import { isInternalHref, parseBlocks } from "@/components/assistant/markdown";
+import { INLINE, isInternalHref, nestedRuns, parseBlocks, type ListItem } from "@/components/assistant/markdown";
 import { siteOrigin } from "@/lib/site-url";
 
-const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|\*[^*\s][^*]*\*|_[^_\s][^_]*_)/g;
-const BARE_URL = /https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]']/g;
 const LEAD_IN = /(:|^\*\*[^*]+\*\*)$/;
 const CELL = 'style="padding:4px 10px;border-bottom:1px solid #e5e5e5;text-align:left;vertical-align:top"';
+const NESTED_INDENT = "  ";
 
 function escapeHtml(text: string) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -21,27 +20,28 @@ function linkParts(token: string) {
   return { label: token.slice(1, close), href: token.slice(close + 2, -1) };
 }
 
-function plainSegment(text: string) {
-  return escapeHtml(text).replace(BARE_URL, (url) => `<a href="${url}">${url}</a>`);
+function isBareUrl(token: string) {
+  return /^https?:\/\//.test(token);
 }
 
-function inlineHtml(text: string, origin: string | null): string {
+function inlineHtml(text: string, origin: string | null, inLink = false): string {
   let out = "";
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
     const token = match[0];
     const start = match.index ?? 0;
-    out += plainSegment(text.slice(last, start));
-    if (token.startsWith("**")) out += `<strong>${inlineHtml(token.slice(2, -2), origin)}</strong>`;
+    out += escapeHtml(text.slice(last, start));
+    if (token.startsWith("**")) out += `<strong>${inlineHtml(token.slice(2, -2), origin, inLink)}</strong>`;
     else if (token.startsWith("`")) out += `<code>${escapeHtml(token.slice(1, -1))}</code>`;
     else if (token.startsWith("[")) {
       const { label, href } = linkParts(token);
       const url = absoluteHref(href, origin);
-      out += url ? `<a href="${escapeHtml(url)}">${inlineHtml(label, origin)}</a>` : inlineHtml(label, origin);
-    } else out += `<em>${inlineHtml(token.slice(1, -1), origin)}</em>`;
+      out += url ? `<a href="${escapeHtml(url)}">${inlineHtml(label, origin, true)}</a>` : inlineHtml(label, origin, inLink);
+    } else if (isBareUrl(token)) out += inLink ? escapeHtml(token) : `<a href="${escapeHtml(token)}">${escapeHtml(token)}</a>`;
+    else out += `<em>${inlineHtml(token.slice(1, -1), origin, inLink)}</em>`;
     last = start + token.length;
   }
-  return out + plainSegment(text.slice(last));
+  return out + escapeHtml(text.slice(last));
 }
 
 function inlineText(text: string, origin: string | null): string {
@@ -54,8 +54,43 @@ function inlineText(text: string, origin: string | null): string {
       const plainLabel = inlineText(label, origin);
       return url && url !== plainLabel ? `${plainLabel} (${url})` : plainLabel;
     }
+    if (isBareUrl(token)) return token;
     return inlineText(token.slice(1, -1), origin);
   });
+}
+
+function linesHtml(text: string, origin: string | null) {
+  return text
+    .split("\n")
+    .map((line) => inlineHtml(line, origin))
+    .join("<br>");
+}
+
+function listHtml(ordered: boolean, start: number, items: string[]) {
+  const tag = ordered ? "ol" : "ul";
+  const from = ordered && start !== 1 ? ` start="${start}"` : "";
+  return `<${tag}${from}>${items.map((item) => `<li>${item}</li>`).join("")}</${tag}>`;
+}
+
+function nestedHtml(ordered: boolean, start: number, items: ListItem[], origin: string | null) {
+  return listHtml(
+    ordered,
+    start,
+    nestedRuns(items).map(({ item, children }) => `${linesHtml(item.text, origin)}${children.map((run) => listHtml(run[0].ordered, 1, run.map((child) => linesHtml(child.text, origin)))).join("")}`),
+  );
+}
+
+function itemText(marker: string, text: string, indent: string, origin: string | null) {
+  return `${indent}${marker} ${inlineText(text, origin).split("\n").join(`\n${indent}${" ".repeat(marker.length + 1)}`)}`;
+}
+
+function nestedText(ordered: boolean, start: number, items: ListItem[], origin: string | null) {
+  return nestedRuns(items)
+    .flatMap(({ item, children }, index) => [
+      itemText(ordered ? `${start + index}.` : "-", item.text, "", origin),
+      ...children.flatMap((run) => run.map((child, childIndex) => itemText(child.ordered ? `${childIndex + 1}.` : "-", child.text, NESTED_INDENT, origin))),
+    ])
+    .join("\n");
 }
 
 export function emailHtml(markdown: string, origin: string | null = siteOrigin()) {
@@ -68,15 +103,8 @@ export function emailHtml(markdown: string, origin: string | null = siteOrigin()
       const rows = block.rows.map((row) => `<tr>${row.map((cell) => `<td ${CELL}>${inlineHtml(cell, origin)}</td>`).join("")}</tr>`).join("");
       return `<table style="border-collapse:collapse"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>`;
     }
-    if (block.kind === "list") {
-      const tag = block.ordered ? "ol" : "ul";
-      const items = block.items.map((item) => `<li${item.depth > 0 ? ' style="margin-left:16px"' : ""}>${inlineHtml(item.text, origin)}</li>`).join("");
-      return `<${tag}>${items}</${tag}>`;
-    }
-    return `<p>${block.text
-      .split("\n")
-      .map((line) => inlineHtml(line, origin))
-      .join("<br>")}</p>`;
+    if (block.kind === "list") return nestedHtml(block.ordered, block.start, block.items, origin);
+    return `<p>${linesHtml(block.text, origin)}</p>`;
   });
   return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5">${blocks.join("\n")}</div>`;
 }
@@ -88,9 +116,7 @@ export function emailText(markdown: string, origin: string | null = siteOrigin()
     if (block.kind === "rule") return "***";
     if (block.kind === "code") return block.text;
     if (block.kind === "table") return [block.head, ...block.rows].map((row) => row.map((cell) => inlineText(cell, origin)).join(" | ")).join("\n");
-    if (block.kind === "list") {
-      return block.items.map((item, index) => `${item.depth > 0 ? "  " : ""}${block.ordered ? `${index + 1}.` : "-"} ${inlineText(item.text, origin)}`).join("\n");
-    }
+    if (block.kind === "list") return nestedText(block.ordered, block.start, block.items, origin);
     return block.text
       .split("\n")
       .map((line) => inlineText(line, origin))

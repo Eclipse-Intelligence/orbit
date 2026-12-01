@@ -5,6 +5,7 @@ import WorkspaceTile from "@/components/workspaces/workspace-tile";
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import HoldButton from "@/components/_ui/hold-button";
 import { Kbd } from "@/components/_ui/command";
 import { Checkbox } from "@/components/_ui/checkbox";
 import { Input } from "@/components/_ui/input";
@@ -64,7 +65,6 @@ import CheckIcon from "@/public/assets/images/assistant/check.svg";
 import CopyIcon from "@/public/assets/images/assistant/copy.svg";
 import GlobeIcon from "@/public/assets/images/assistant/globe.svg";
 import StopIcon from "@/public/assets/images/assistant/stop.svg";
-import TrashIcon from "@/public/assets/images/assistant/trash.svg";
 import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 import PaperclipIcon from "@/public/assets/images/_common/paperclip.svg";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
@@ -88,7 +88,7 @@ type Unsent = { typed: string; mentions: Mention[]; files: DisplayMessage["files
 const STARTERS: { match: RegExp; prompts: string[] }[] = [
   { match: /^\/mail/, prompts: ["What needs a reply from me today?", "Summarise what customers emailed this week", "Draft a follow-up to anyone who hasn't replied"] },
   { match: /^\/companies\/|^\/contacts\//, prompts: ["Summarise where we are with them", "What should my next step be?", "Draft a check-in email"] },
-  { match: /^\/opportunities/, prompts: ["Which deals need attention this week?", "What's likely to close this month?", "Which deals have gone quiet?"] },
+  { match: /^\/opportunities/, prompts: ["Which opportunities need attention this week?", "What's likely to close this month?", "Which opportunities have gone quiet?"] },
   { match: /^\/tasks/, prompts: ["What's overdue, and what should I do first?", "Plan my day from my tasks and meetings", "Which tasks can wait?"] },
   { match: /^\/calendar/, prompts: ["Prepare me for my next meeting", "Who am I meeting this week, and what do I need to know?", "Find time for a call next week"] },
   { match: /.*/, prompts: ["What should I focus on today?", "Which relationships are cooling?", "Summarise this morning's brief"] },
@@ -96,8 +96,24 @@ const STARTERS: { match: RegExp; prompts: string[] }[] = [
 
 const CHAT_UPLOADS = { prepare: prepareChatFileAction, discard: discardChatFilesAction };
 
-const FOLLOW_MS = 30 * 60_000;
+const FOLLOW_SLOW_AFTER_MS = 30 * 60_000;
 const FOLLOW_EVERY_MS = 5_000;
+const FOLLOW_SLOW_EVERY_MS = 30_000;
+const NOT_SENT = "That message wasn't sent. It's back in the message box.";
+const CONNECTION_LOST = "Connection lost.";
+const MENU_LAYER = "z-[70]";
+
+type StreamOutcome = { echoed: boolean; failure: string | null; following: Promise<DisplayMessage[] | null> | null; unsavedAfterStop: boolean };
+
+type Opened = NonNullable<Awaited<ReturnType<typeof getConversationAction>>>;
+
+function placeholder(where: Working["where"]): Working {
+  return { where, steps: 0, current: null, since: new Date().toISOString() };
+}
+
+function savedCopies(list: DisplayMessage[], message: string) {
+  return list.filter((item) => item.role === "user" && !item.id.startsWith("local-") && item.content === message).length;
+}
 
 function workingText(working: Working) {
   const steps = working.steps === 1 ? "1 step" : `${working.steps} steps`;
@@ -264,7 +280,7 @@ function ruleOf(granted: GrantedPermission[] | undefined) {
 }
 
 function agentStatus(action: AssistantAction) {
-  if (action.status === "declined") return action.agent?.kind === "plan" ? "Kept planning" : "Declined";
+  if (action.status === "declined") return action.agent?.kind === "plan" ? "Kept planning" : action.agent?.kind === "orbit" ? ACTION_STATUS.declined : "Declined";
   if (action.status === "done" && action.agent?.kind === "question") return "Answered";
   if (action.status === "done" && action.agent?.kind === "plan") return "Approved";
   if (action.status === "done" && action.agent?.kind === "tool") {
@@ -308,11 +324,11 @@ function QuestionFields({ questions, picks, onChange, disabled }: { questions: A
               const id = `${base}-${index}-${position}`;
               const on = pick.picked.includes(option.label);
               return (
-                <label key={option.label} htmlFor={id} className="hit flex cursor-pointer items-start gap-2.5 text-[13px] leading-5">
+                <label key={option.label} htmlFor={id} className="flex cursor-pointer items-start gap-2.5 text-[13px] leading-5 pointer-coarse:min-h-11 pointer-coarse:items-center">
                   {question.multiSelect ? (
-                    <Checkbox id={id} checked={on} onCheckedChange={(value) => choose(option.label, value === true)} className="mt-0.5" />
+                    <Checkbox id={id} checked={on} onCheckedChange={(value) => choose(option.label, value === true)} className="mt-0.5 pointer-coarse:mt-0" />
                   ) : (
-                    <Radio id={id} name={`${base}-${index}`} checked={on} onChange={() => choose(option.label, true)} className="mt-0.5" />
+                    <Radio id={id} name={`${base}-${index}`} checked={on} onChange={() => choose(option.label, true)} className="mt-0.5 pointer-coarse:mt-0" />
                   )}
                   <span className="flex min-w-0 flex-col">
                     <span className="text-foreground">{option.label}</span>
@@ -765,6 +781,11 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const steerEpoch = useRef(0);
   const steerCount = useRef(0);
   const unsent = useRef(new Map<string, Unsent>());
+  const restoreTried = useRef(false);
+  const stopOnSave = useRef(new Map<AbortController, { id: string | null; view: number }>());
+  const unsavedRuns = useRef(new Set<AbortController>());
+  const opening = useRef(0);
+  const wake = useRef(new Set<() => void>());
   const [connected, setConnected] = useState<ModelSource[] | null>(null);
   const [paired, setPaired] = useState<boolean | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -786,20 +807,34 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     async (id: string): Promise<DisplayMessage[] | null> => {
       const token = ++recovering.current;
       const started = Date.now();
-      while (Date.now() - started < FOLLOW_MS) {
-        await new Promise((resolve) => window.setTimeout(resolve, FOLLOW_EVERY_MS));
+      for (;;) {
+        const every = Date.now() - started < FOLLOW_SLOW_AFTER_MS ? FOLLOW_EVERY_MS : FOLLOW_SLOW_EVERY_MS;
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            window.clearTimeout(timer);
+            wake.current.delete(done);
+            resolve();
+          };
+          const timer = window.setTimeout(done, every);
+          wake.current.add(done);
+        });
         if (conversationId.current !== id || recovering.current !== token) return null;
-        const result = await getConversationAction(id).catch(() => null);
-        if (!result || conversationId.current !== id || recovering.current !== token) continue;
+        const result = await getConversationAction(id).catch(() => undefined);
+        if (conversationId.current !== id || recovering.current !== token) return null;
+        if (result === undefined) continue;
+        if (result === null) {
+          setWorking(null);
+          setNotice(null);
+          return null;
+        }
         setMessages(result.messages);
         setWorking(result.working);
+        setNotice(null);
         if (!result.working) {
-          setNotice(null);
           router.refresh();
           return result.messages;
         }
       }
-      return null;
     },
     [router],
   );
@@ -814,6 +849,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   useEffect(() => {
     conversationId.current = conversation?.id ?? null;
     agentChat.current = agentProvider(conversation?.model) !== null;
+    if (!restoreTried.current) return;
     try {
       if (conversation) sessionStorage.setItem(CONVERSATION_KEY, conversation.id);
       else sessionStorage.removeItem(CONVERSATION_KEY);
@@ -823,6 +859,33 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   useEffect(() => {
     shownMessages.current = messages;
   }, [messages]);
+
+  useEffect(() => {
+    const sleepers = wake.current;
+    const followers = recovering;
+    function wakeFollowers() {
+      if (document.hidden) return;
+      for (const done of [...sleepers]) done();
+    }
+    document.addEventListener("visibilitychange", wakeFollowers);
+    window.addEventListener("focus", wakeFollowers);
+    return () => {
+      document.removeEventListener("visibilitychange", wakeFollowers);
+      window.removeEventListener("focus", wakeFollowers);
+      followers.current += 1;
+      for (const done of [...sleepers]) done();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || !settingsRead.current) return;
+    void applyDefaults();
+    const refresh = () => {
+      if (!document.hidden) void applyDefaults();
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [open, pathname, applyDefaults]);
 
   useEffect(() => {
     const node = scroller.current;
@@ -983,21 +1046,49 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     void run({ conversationId: id, resume: true });
   }
 
-  async function stream(body: Record<string, unknown>, mine: number, kind: "run" | "steer", onSaved?: (saved: boolean, reason?: string) => void) {
+  async function stream(
+    body: Record<string, unknown>,
+    mine: number,
+    kind: "run" | "steer",
+    { onSaved, held = Boolean(onSaved) }: { onSaved?: (saved: boolean, reason?: string) => void; held?: boolean } = {},
+  ): Promise<StreamOutcome> {
     const current = () => view.current === mine;
     const controller = new AbortController();
     streams.current.add(controller);
+    if (kind === "run" && held) unsavedRuns.current.add(controller);
     setBusy(true);
     let clean = true;
     let echoed = false;
     let reason: string | undefined;
+    let following: Promise<DisplayMessage[] | null> | null = null;
+    let unsavedAfterStop = false;
     try {
       await streamAssistant(
         body,
         (event) => {
+          if (event.type === "user") unsavedRuns.current.delete(controller);
+          const stopping = stopOnSave.current.get(controller);
+          if (stopping) {
+            if (event.type === "conversation") {
+              stopping.id = event.conversation.id;
+              if (view.current === stopping.view && conversationId.current !== event.conversation.id) {
+                conversationId.current = event.conversation.id;
+                agentChat.current = agentProvider(event.conversation.model) !== null;
+                setConversation(event.conversation);
+              }
+            }
+            if (event.type === "user" && stopping.id) {
+              echoed = true;
+              stopOnSave.current.delete(controller);
+              controller.abort();
+              const movedOn = view.current !== stopping.view && conversationId.current === stopping.id;
+              if (!movedOn) void finishStop(stopping.id, stopping.view);
+            }
+            return;
+          }
           if (!current()) return;
           if (event.type === "error") clean = false;
-          if (event.type === "error" && kind === "steer" && !echoed) {
+          if (event.type === "error" && held && !echoed) {
             reason = event.message;
             return;
           }
@@ -1011,18 +1102,26 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       );
     } catch (caught) {
       clean = false;
-      if (kind === "steer" && !(caught instanceof TypeError) && caught instanceof Error && caught.name !== "AbortError") reason = caught.message;
-      if (current() && kind === "run" && !(caught instanceof Error && caught.name === "AbortError")) {
-        const dropped = caught instanceof TypeError;
+      const aborted = caught instanceof Error && caught.name === "AbortError";
+      const dropped = caught instanceof TypeError;
+      const message = caught instanceof Error ? caught.message : "The assistant is unavailable right now.";
+      if (held && !echoed && !aborted && !dropped) reason = message;
+      if (current() && kind === "run" && !aborted) {
         if (dropped && conversationId.current) {
           setNotice("Connection lost. Still working.");
+          setWorking((value) => value ?? placeholder("orbit"));
           const id = conversationId.current;
-          void follow(id).then((list) => list && resumeWaiting(list, id));
-        } else {
-          setError(caught instanceof Error ? caught.message : "The assistant is unavailable right now.");
+          following = follow(id);
+          void following.then((list) => list && resumeWaiting(list, id));
+        } else if (dropped && held && !echoed) {
+          reason = CONNECTION_LOST;
+        } else if (!held || echoed) {
+          setError(dropped ? `${CONNECTION_LOST} Try again.` : message);
         }
       }
     } finally {
+      unsavedAfterStop = stopOnSave.current.delete(controller);
+      unsavedRuns.current.delete(controller);
       onSaved?.(false, reason);
       streams.current.delete(controller);
       if (!clean && body.resume) resumedFor.current = null;
@@ -1034,6 +1133,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       }
       if (current() && last && kind === "run" && waiting.current && conversationId.current) {
         waiting.current = false;
+        setWorking((value) => value ?? placeholder("mac"));
         const id = conversationId.current;
         void follow(id).then((list) => list && resumeWaiting(list, id));
       } else if (current() && last && kind === "run" && clean) {
@@ -1044,9 +1144,10 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
         router.refresh();
       }
     }
+    return { echoed, failure: reason ?? null, following, unsavedAfterStop };
   }
 
-  async function run(body: Record<string, unknown>) {
+  async function run(body: Record<string, unknown>, held = false) {
     const mine = ++view.current;
     setBusy(true);
     recovering.current += 1;
@@ -1055,7 +1156,36 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     setNotice(null);
     setLive([]);
     setStreamed(null);
-    await stream(body, mine, "run");
+    return stream(body, mine, "run", { held });
+  }
+
+  function giveBack(local: string, entry: Unsent, reason: string | null) {
+    setMessages((current) => current.filter((item) => item.id !== local));
+    putBack([entry]);
+    setError(`${reason ? `${reason} ` : ""}${NOT_SENT}`);
+  }
+
+  function runMessage(entry: Unsent, message: string, body: Record<string, unknown>) {
+    opening.current += 1;
+    const local = `local-${Date.now()}`;
+    const before = savedCopies(shownMessages.current, message);
+    setMessages((current) => [
+      ...current,
+      { id: local, role: "user", content: message, tools: [], actions: [], sources: [], files: entry.files, createdAt: new Date().toISOString() },
+    ]);
+    void run(body, true).then(async (outcome) => {
+      if (outcome.echoed) return;
+      if (outcome.unsavedAfterStop) {
+        giveBack(local, entry, null);
+        return;
+      }
+      if (outcome.following) {
+        const list = await outcome.following;
+        if (list && savedCopies(list, message) <= before) giveBack(local, entry, CONNECTION_LOST);
+        return;
+      }
+      if (outcome.failure !== null) giveBack(local, entry, outcome.failure);
+    });
   }
 
   function putBack(entries: Unsent[]) {
@@ -1087,22 +1217,24 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
             return;
           }
           let settled = false;
-          void stream(body, mine, "steer", (saved, reason) => {
-            if (settled) return;
-            settled = true;
-            const held = unsent.current.get(local);
-            unsent.current.delete(local);
-            if (saved) {
-              setMessages((current) => {
-                const index = current.findIndex((item) => item.id === local);
-                return index < 0 ? current : current.filter((_, position) => position !== index);
-              });
-            } else if (view.current === mine && steerEpoch.current === epoch && held) {
-              dropLocal();
-              putBack([held]);
-              setError(`${reason ? `${reason} ` : ""}That message wasn't sent. It's back in the message box.`);
-            }
-            resolve();
+          void stream(body, mine, "steer", {
+            onSaved: (saved, reason) => {
+              if (settled) return;
+              settled = true;
+              const held = unsent.current.get(local);
+              unsent.current.delete(local);
+              if (saved) {
+                setMessages((current) => {
+                  const index = current.findIndex((item) => item.id === local);
+                  return index < 0 ? current : current.filter((_, position) => position !== index);
+                });
+              } else if (view.current === mine && steerEpoch.current === epoch && held) {
+                dropLocal();
+                putBack([held]);
+                setError(`${reason ? `${reason} ` : ""}${NOT_SENT}`);
+              }
+              resolve();
+            },
           });
         }),
     );
@@ -1123,11 +1255,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       steer({ typed, mentions: liveMentions(typed, mentions), files: attached }, message);
       return;
     }
-    setMessages((current) => [
-      ...current,
-      { id: `local-${Date.now()}`, role: "user", content: message, tools: [], actions: [], sources: [], files: attached, createdAt: new Date().toISOString() },
-    ]);
-    void run({
+    runMessage({ typed, mentions: liveMentions(typed, mentions), files: attached }, message, {
       conversationId: conversation?.id ?? null,
       message,
       model: active.model,
@@ -1141,11 +1269,15 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   function sendPrompt(text: string) {
     if (busy || working) return;
     pinned.current = true;
-    setMessages((current) => [
-      ...current,
-      { id: `local-${Date.now()}`, role: "user", content: text, tools: [], actions: [], sources: [], files: [], createdAt: new Date().toISOString() },
-    ]);
-    void run({ conversationId: conversation?.id ?? null, message: text, model: active.model, reasoning: active.reasoning, webSearch, files: [], page: pageSnapshot() });
+    runMessage({ typed: text, mentions: [], files: [] }, text, {
+      conversationId: conversation?.id ?? null,
+      message: text,
+      model: active.model,
+      reasoning: active.reasoning,
+      webSearch,
+      files: [],
+      page: pageSnapshot(),
+    });
   }
 
   const resumeOnLoad = useEffectEvent((list: DisplayMessage[], id: string) => resumeWaiting(list, id));
@@ -1165,7 +1297,12 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       }
       if (linked) modelChosen.current = true;
       void applyDefaults();
-      const last = linked ?? sessionStorage.getItem(CONVERSATION_KEY);
+      let stored: string | null = null;
+      try {
+        stored = sessionStorage.getItem(CONVERSATION_KEY);
+      } catch {}
+      restoreTried.current = true;
+      const last = linked ?? stored;
       if (last) {
         const mine = view.current;
         void getConversationAction(last).then((result) => {
@@ -1174,6 +1311,10 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
             if (linked) {
               setOpen(true);
               setError("That chat couldn't be opened.");
+            } else {
+              try {
+                sessionStorage.removeItem(CONVERSATION_KEY);
+              } catch {}
             }
             return;
           }
@@ -1196,7 +1337,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
             setOpen(true);
           }
           if (result.working) void follow(result.conversation.id).then((list) => list && resumeOnLoad(list, result.conversation.id));
-        });
+        }, () => undefined);
       }
     }, 0);
     return () => window.clearTimeout(timer);
@@ -1252,9 +1393,38 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     }
   }
 
+  async function finishStop(id: string, mine: number | null) {
+    const result = await stopConversationAction(id).catch(() => ({ error: "Couldn't stop that answer. Try again." }));
+    const latest = await getConversationAction(id).catch(() => undefined);
+    const shown = mine === null ? conversationId.current === id : view.current === mine;
+    if (!shown) return;
+    if (result.error) setError(result.error);
+    if (latest) {
+      if (mine !== null) setConversation(latest.conversation);
+      setMessages(latest.messages);
+    }
+    if (!result.error || latest === null) return;
+    const stillWorking = latest === undefined ? placeholder("orbit") : latest.working;
+    if (!stillWorking) return;
+    setWorking(stillWorking);
+    void follow(id).then((list) => list && resumeWaiting(list, id));
+  }
+
   function stopTurn() {
     steerEpoch.current += 1;
     steerQueue.current = Promise.resolve();
+    const stopped = conversationId.current;
+    const unsaved = [...streams.current].filter((controller) => unsavedRuns.current.has(controller));
+    if (unsaved.length > 0) {
+      const mine = ++view.current;
+      for (const controller of unsaved) {
+        stopOnSave.current.set(controller, { id: stopped, view: mine });
+        streams.current.delete(controller);
+      }
+      setBusy(false);
+      setLive([]);
+      setStreamed(null);
+    }
     abortStreams();
     recovering.current += 1;
     waiting.current = false;
@@ -1266,17 +1436,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     setMessages((current) =>
       current.filter((message) => !(message.waiting && message.id.startsWith("local-"))).map((message) => (message.waiting ? { ...message, waiting: false } : message)),
     );
-    const stopped = conversationId.current;
-    if (stopped) {
-      void stopConversationAction(stopped)
-        .then(() => getConversationAction(stopped))
-        .then((latest) => {
-          if (!latest || conversationId.current !== stopped) return;
-          setMessages(latest.messages);
-          setWorking(latest.working);
-        })
-        .catch(() => undefined);
-    }
+    if (stopped && unsaved.length === 0) void finishStop(stopped, null);
   }
 
   function submit(event: FormEvent) {
@@ -1285,6 +1445,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   }
 
   function newChat() {
+    opening.current += 1;
     detach();
     if (conversation) {
       modelChosen.current = false;
@@ -1305,31 +1466,37 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     if (next) setHistory(await listConversationsAction());
   }
 
-  async function load(id: string) {
-    setHistoryOpen(false);
+  function attach(opened: Opened) {
     pinned.current = true;
-    const mine = detach();
-    const result = await getConversationAction(id);
-    if (view.current !== mine) return;
-    if (!result) {
-      setError("That chat couldn't be opened.");
-      return;
-    }
-    setConversation(result.conversation);
-    setMessages(result.messages);
-    setWorking(result.working);
-    if (result.working) void follow(result.conversation.id).then((list) => list && resumeWaiting(list, result.conversation.id));
+    detach();
+    const id = opened.conversation.id;
+    setConversation(opened.conversation);
+    setMessages(opened.messages);
+    setWorking(opened.working);
+    if (opened.working) void follow(id).then((list) => list && resumeWaiting(list, id));
     else {
       recovering.current += 1;
-      resumeWaiting(result.messages, result.conversation.id);
+      resumeWaiting(opened.messages, id);
     }
-    const settings = settingsFor(result.conversation.model, result.conversation.reasoning, undefined, sourceOf(result.conversation.agentProvider ?? agentProvider(result.conversation.model)));
+    const settings = settingsFor(opened.conversation.model, opened.conversation.reasoning, undefined, sourceOf(opened.conversation.agentProvider ?? agentProvider(opened.conversation.model)));
     modelChosen.current = true;
     setModel(settings.model);
     setReasoning(settings.reasoning);
-    setWebSearch(result.conversation.webSearch);
+    setWebSearch(opened.conversation.webSearch);
     setError(null);
     setNotice(null);
+  }
+
+  async function load(id: string) {
+    setHistoryOpen(false);
+    const mine = ++opening.current;
+    const result = await getConversationAction(id).catch(() => undefined);
+    if (opening.current !== mine) return;
+    if (!result) {
+      setError(result === null ? "That chat couldn't be opened." : "Couldn't open that chat. Try again.");
+      return;
+    }
+    attach(result);
   }
 
   const pendingBrief = unhandledBrief(brief, handledBrief);
@@ -1344,33 +1511,26 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   async function showBrief(next: UnreadBrief) {
     setHandledBrief(briefKey(next));
     setHistoryOpen(false);
-    pinned.current = true;
-    const mine = detach();
+    const mine = ++opening.current;
     const chosen = defaultsLoaded.current || modelChosen.current ? { model: active.model, reasoning: active.reasoning } : {};
-    const result = await openBriefAction(next.id, { ...chosen, webSearch });
-    if (view.current !== mine) return;
+    const result: { opened?: Opened; error?: string } = await openBriefAction(next.id, { ...chosen, webSearch }).catch(() => ({ error: "Couldn't open your brief. Try again." }));
+    if (opening.current !== mine) {
+      setHandledBrief((current) => (current === briefKey(next) ? null : current));
+      return;
+    }
     if (!result.opened) {
       setHandledBrief(null);
       setError(result.error ?? "Couldn't open your brief. Try again.");
       return;
     }
-    const settings = settingsFor(result.opened.conversation.model, result.opened.conversation.reasoning);
-    modelChosen.current = true;
-    setModel(settings.model);
-    setReasoning(settings.reasoning);
-    setConversation(result.opened.conversation);
-    setMessages(result.opened.messages);
-    setWorking(null);
-    recovering.current += 1;
-    setError(null);
-    setNotice(null);
+    attach(result.opened);
     window.requestAnimationFrame(() => input.current?.focus());
   }
 
   useShortcut("assistant", () => expand());
 
   async function remove(id: string) {
-    const result = await deleteConversationAction(id);
+    const result = await deleteConversationAction(id).catch(() => ({ error: "Couldn't delete that chat. Try again." }));
     if (result.error) {
       setError(result.error);
       return;
@@ -1387,6 +1547,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     (group) => group.models.length > 0,
   );
   const noAgent = connected !== null && connected.length === 0;
+  const statusLine = error ? null : (notice ?? (working && !busy ? workingText(working) : null));
   const signedOut = !noAgent && connected !== null && chatSource !== null && !connected.includes(chatSource) ? signInLine(chatSource) : null;
   const position = {
     "--assistant-lift": `${lift}px`,
@@ -1469,7 +1630,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                 <ClockIcon aria-hidden className="size-3.5" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-[min(22rem,calc(100vw-2rem))] p-1.5">
+            <PopoverContent align="end" className={cn(MENU_LAYER, "w-[min(22rem,calc(100vw-2rem))] p-1.5")}>
               {history === null ? (
                 <p className="caption-style text-subtle px-2.5 py-3">Loading…</p>
               ) : history.length === 0 ? (
@@ -1494,15 +1655,12 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                           {relativeWhen(item.updatedAt)}
                         </span>
                       </button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Delete ${item.title}`}
-                        className="opacity-0 group-hover/item:opacity-100 focus-visible:opacity-100"
-                        onClick={() => void remove(item.id)}
+                      <HoldButton
+                        onConfirm={() => void remove(item.id)}
+                        className="shrink-0 px-2.5 py-1.5 focus-visible:opacity-100 pointer-coarse:h-11 pointer-fine:opacity-0 pointer-fine:group-hover/item:opacity-100"
                       >
-                        <TrashIcon aria-hidden className="size-3.5" />
-                      </Button>
+                        Hold to delete<span className="sr-only"> {item.title}</span>
+                      </HoldButton>
                     </li>
                   ))}
                 </ul>
@@ -1607,17 +1765,10 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
               {error}
             </p>
           )}
-          {working && !busy && !error ? (
+          {statusLine && (
             <p role="status" className="caption-style text-soft pt-3">
-              {workingText(working)}
+              {statusLine}
             </p>
-          ) : (
-            notice &&
-            !error && (
-              <p role="status" className="caption-style text-soft pt-3">
-                {notice}
-              </p>
-            )
           )}
           <div aria-hidden className="pointer-events-none sticky bottom-0 z-10 -mx-5 h-5 shrink-0 bg-gradient-to-t from-[#1c1c1c] to-transparent" />
         </div>
@@ -1662,7 +1813,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                         <span className="text-subtle"> · {chosen.source === "claude" ? "Claude" : "ChatGPT"}</span>
                       </SelectValue>
                     </SelectTrigger>
-                    <SelectContent side="top" align="start">
+                    <SelectContent side="top" align="start" className={MENU_LAYER}>
                       {groups.map((group) => (
                         <SelectGroup key={group.id}>
                           <SelectLabel>{group.label}</SelectLabel>
@@ -1685,7 +1836,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                     <SelectTrigger aria-label="Reasoning" className="h-7 w-auto min-w-0 gap-1.5 rounded-full border-transparent bg-transparent px-2.5 text-[12.5px] whitespace-nowrap hover:bg-white/5">
                       <SelectValue className="min-w-0 truncate">{REASONING_LABELS[active.reasoning]}</SelectValue>
                     </SelectTrigger>
-                    <SelectContent side="top" align="start">
+                    <SelectContent side="top" align="start" className={MENU_LAYER}>
                       {chosen.reasoning.map((level) => (
                         <SelectItem key={level} value={level}>
                           {REASONING_LABELS[level]} reasoning
