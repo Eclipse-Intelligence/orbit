@@ -170,6 +170,13 @@ describe("assistant markdown inline", () => {
     assert.doesNotMatch(out, /<em/);
   });
 
+  it("never nests a link inside a link whose label is a URL", () => {
+    const out = html("[https://example.com/docs](https://example.com/docs) and [**https://x.test/a**](/companies)");
+    assert.equal((out.match(/<a /g) ?? []).length, 2);
+    assert.doesNotMatch(out, /<a [^>]*>[^<]*<a /);
+    assert.doesNotMatch(out, /<a [^>]*><strong[^>]*><a /);
+  });
+
   it("keeps markdown links and code spans ahead of bare URLs", () => {
     assert.match(html("[Docs](https://example.com/x_y)"), /<a href="https:\/\/example\.com\/x_y"[^>]*>Docs<\/a>/);
     assert.match(html("`https://example.com/_a_`"), /<code[^>]*>https:\/\/example\.com\/_a_<\/code>/);

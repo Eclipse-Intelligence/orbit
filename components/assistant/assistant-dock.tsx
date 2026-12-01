@@ -783,6 +783,8 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const unsent = useRef(new Map<string, Unsent>());
   const restoreTried = useRef(false);
   const stopOnSave = useRef(new Map<AbortController, { id: string | null; view: number }>());
+  const unsavedRuns = useRef(new Set<AbortController>());
+  const opening = useRef(0);
   const wake = useRef(new Set<() => void>());
   const [connected, setConnected] = useState<ModelSource[] | null>(null);
   const [paired, setPaired] = useState<boolean | null>(null);
@@ -817,8 +819,14 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
           wake.current.add(done);
         });
         if (conversationId.current !== id || recovering.current !== token) return null;
-        const result = await getConversationAction(id).catch(() => null);
-        if (!result || conversationId.current !== id || recovering.current !== token) continue;
+        const result = await getConversationAction(id).catch(() => undefined);
+        if (conversationId.current !== id || recovering.current !== token) return null;
+        if (result === undefined) continue;
+        if (result === null) {
+          setWorking(null);
+          setNotice(null);
+          return null;
+        }
         setMessages(result.messages);
         setWorking(result.working);
         setNotice(null);
@@ -853,15 +861,19 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   }, [messages]);
 
   useEffect(() => {
+    const sleepers = wake.current;
+    const followers = recovering;
     function wakeFollowers() {
       if (document.hidden) return;
-      for (const done of [...wake.current]) done();
+      for (const done of [...sleepers]) done();
     }
     document.addEventListener("visibilitychange", wakeFollowers);
     window.addEventListener("focus", wakeFollowers);
     return () => {
       document.removeEventListener("visibilitychange", wakeFollowers);
       window.removeEventListener("focus", wakeFollowers);
+      followers.current += 1;
+      for (const done of [...sleepers]) done();
     };
   }, []);
 
@@ -1043,6 +1055,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     const current = () => view.current === mine;
     const controller = new AbortController();
     streams.current.add(controller);
+    if (kind === "run" && held) unsavedRuns.current.add(controller);
     setBusy(true);
     let clean = true;
     let echoed = false;
@@ -1053,14 +1066,23 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       await streamAssistant(
         body,
         (event) => {
+          if (event.type === "user") unsavedRuns.current.delete(controller);
           const stopping = stopOnSave.current.get(controller);
           if (stopping) {
-            if (event.type === "conversation") stopping.id = event.conversation.id;
+            if (event.type === "conversation") {
+              stopping.id = event.conversation.id;
+              if (view.current === stopping.view && conversationId.current !== event.conversation.id) {
+                conversationId.current = event.conversation.id;
+                agentChat.current = agentProvider(event.conversation.model) !== null;
+                setConversation(event.conversation);
+              }
+            }
             if (event.type === "user" && stopping.id) {
               echoed = true;
               stopOnSave.current.delete(controller);
               controller.abort();
-              void finishStop(stopping.id, stopping.view);
+              const movedOn = view.current !== stopping.view && conversationId.current === stopping.id;
+              if (!movedOn) void finishStop(stopping.id, stopping.view);
             }
             return;
           }
@@ -1099,6 +1121,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       }
     } finally {
       unsavedAfterStop = stopOnSave.current.delete(controller);
+      unsavedRuns.current.delete(controller);
       onSaved?.(false, reason);
       streams.current.delete(controller);
       if (!clean && body.resume) resumedFor.current = null;
@@ -1143,6 +1166,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   }
 
   function runMessage(entry: Unsent, message: string, body: Record<string, unknown>) {
+    opening.current += 1;
     const local = `local-${Date.now()}`;
     const before = savedCopies(shownMessages.current, message);
     setMessages((current) => [
@@ -1371,32 +1395,37 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
   async function finishStop(id: string, mine: number | null) {
     const result = await stopConversationAction(id).catch(() => ({ error: "Couldn't stop that answer. Try again." }));
-    const latest = await getConversationAction(id).catch(() => null);
+    const latest = await getConversationAction(id).catch(() => undefined);
     const shown = mine === null ? conversationId.current === id : view.current === mine;
     if (!shown) return;
     if (result.error) setError(result.error);
-    if (!latest) return;
-    if (mine !== null) setConversation(latest.conversation);
-    setMessages(latest.messages);
-    if (result.error && latest.working) {
-      setWorking(latest.working);
-      void follow(id).then((list) => list && resumeWaiting(list, id));
+    if (latest) {
+      if (mine !== null) setConversation(latest.conversation);
+      setMessages(latest.messages);
     }
+    if (!result.error || latest === null) return;
+    const stillWorking = latest === undefined ? placeholder("orbit") : latest.working;
+    if (!stillWorking) return;
+    setWorking(stillWorking);
+    void follow(id).then((list) => list && resumeWaiting(list, id));
   }
 
   function stopTurn() {
     steerEpoch.current += 1;
     steerQueue.current = Promise.resolve();
     const stopped = conversationId.current;
-    if (stopped) abortStreams();
-    else {
+    const unsaved = [...streams.current].filter((controller) => unsavedRuns.current.has(controller));
+    if (unsaved.length > 0) {
       const mine = ++view.current;
-      for (const controller of streams.current) stopOnSave.current.set(controller, { id: null, view: mine });
-      streams.current.clear();
+      for (const controller of unsaved) {
+        stopOnSave.current.set(controller, { id: stopped, view: mine });
+        streams.current.delete(controller);
+      }
       setBusy(false);
       setLive([]);
       setStreamed(null);
     }
+    abortStreams();
     recovering.current += 1;
     waiting.current = false;
     setWorking(null);
@@ -1407,7 +1436,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     setMessages((current) =>
       current.filter((message) => !(message.waiting && message.id.startsWith("local-"))).map((message) => (message.waiting ? { ...message, waiting: false } : message)),
     );
-    if (stopped) void finishStop(stopped, null);
+    if (stopped && unsaved.length === 0) void finishStop(stopped, null);
   }
 
   function submit(event: FormEvent) {
@@ -1416,6 +1445,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   }
 
   function newChat() {
+    opening.current += 1;
     detach();
     if (conversation) {
       modelChosen.current = false;
@@ -1459,9 +1489,9 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
   async function load(id: string) {
     setHistoryOpen(false);
-    const mine = view.current;
+    const mine = ++opening.current;
     const result = await getConversationAction(id).catch(() => undefined);
-    if (view.current !== mine) return;
+    if (opening.current !== mine) return;
     if (!result) {
       setError(result === null ? "That chat couldn't be opened." : "Couldn't open that chat. Try again.");
       return;
@@ -1481,10 +1511,13 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   async function showBrief(next: UnreadBrief) {
     setHandledBrief(briefKey(next));
     setHistoryOpen(false);
-    const mine = view.current;
+    const mine = ++opening.current;
     const chosen = defaultsLoaded.current || modelChosen.current ? { model: active.model, reasoning: active.reasoning } : {};
     const result: { opened?: Opened; error?: string } = await openBriefAction(next.id, { ...chosen, webSearch }).catch(() => ({ error: "Couldn't open your brief. Try again." }));
-    if (view.current !== mine) return;
+    if (opening.current !== mine) {
+      setHandledBrief((current) => (current === briefKey(next) ? null : current));
+      return;
+    }
     if (!result.opened) {
       setHandledBrief(null);
       setError(result.error ?? "Couldn't open your brief. Try again.");

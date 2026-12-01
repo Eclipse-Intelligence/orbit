@@ -12,7 +12,7 @@ export const INLINE =
 
 const LINK_CLASS = "text-foreground underline decoration-white/30 underline-offset-2 hover:decoration-white";
 
-function inline(text: string, key: string): ReactNode[] {
+function inline(text: string, key: string, inLink = false): ReactNode[] {
   const parts: ReactNode[] = [];
   let last = 0;
   let index = 0;
@@ -24,7 +24,7 @@ function inline(text: string, key: string): ReactNode[] {
     if (token.startsWith("**")) {
       parts.push(
         <strong key={id} className="text-foreground font-medium">
-          {inline(token.slice(2, -2), id)}
+          {inline(token.slice(2, -2), id, inLink)}
         </strong>,
       );
     } else if (token.startsWith("`")) {
@@ -40,13 +40,13 @@ function inline(text: string, key: string): ReactNode[] {
       if (isInternalHref(href)) {
         parts.push(
           <Link key={id} href={href} className={LINK_CLASS}>
-            {inline(label, id)}
+            {inline(label, id, true)}
           </Link>,
         );
       } else if (/^https?:\/\//.test(href)) {
         parts.push(
           <a key={id} href={href} target="_blank" rel="noreferrer" className={LINK_CLASS}>
-            {inline(label, id)}
+            {inline(label, id, true)}
           </a>,
         );
       } else {
@@ -54,14 +54,18 @@ function inline(text: string, key: string): ReactNode[] {
       }
     } else if (/^https?:\/\//.test(token)) {
       parts.push(
-        <a key={id} href={token} target="_blank" rel="noreferrer" className={LINK_CLASS}>
-          {token}
-        </a>,
+        inLink ? (
+          token
+        ) : (
+          <a key={id} href={token} target="_blank" rel="noreferrer" className={LINK_CLASS}>
+            {token}
+          </a>
+        ),
       );
     } else {
       parts.push(
         <em key={id} className="italic">
-          {inline(token.slice(1, -1), id)}
+          {inline(token.slice(1, -1), id, inLink)}
         </em>,
       );
     }
