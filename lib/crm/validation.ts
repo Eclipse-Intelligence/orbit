@@ -495,6 +495,14 @@ export function opportunityQueryFromSearchParams(params: URLSearchParams): Oppor
   if (status && (OPPORTUNITY_STATUSES as readonly string[]).includes(status)) {
     query.status = status as OpportunityListQuery["status"];
   }
+  if (params.get("owner") === "me" || params.get("owner_id") === "me") query.mine = true;
+  else {
+    const owner = ownerParam(params);
+    if (owner) query.ownerId = owner;
+  }
+  const tag = tagParam(params);
+  if (tag) query.tag = tag;
+  if (params.get("closing") === "true") query.closing = true;
   if (params.get("include_archived") === "true") query.includeArchived = true;
   return { ...query, ...paging(params) };
 }

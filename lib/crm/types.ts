@@ -290,6 +290,7 @@ export type Opportunity = {
   companyId: string;
   companyName: string | null;
   companyHealth: AccountHealth | null;
+  companyTags: string[];
   primaryContactId: string | null;
   primaryContactName: string | null;
   pipelineId: string | null;
@@ -333,6 +334,10 @@ export type OpportunityListQuery = {
   companyId?: string;
   pipelineId?: string;
   status?: OpportunityStatus;
+  ownerId?: string;
+  mine?: boolean;
+  tag?: string;
+  closing?: boolean;
   includeArchived?: boolean;
   limit?: number;
   offset?: number;

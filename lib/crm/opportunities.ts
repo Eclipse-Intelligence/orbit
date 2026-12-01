@@ -19,6 +19,8 @@ import {
   type MutationOutcome,
 } from "@/lib/crm/mutate";
 import { cleanText, likePattern } from "@/lib/crm/normalize";
+import { todayValue } from "@/lib/date-input";
+import { OPPORTUNITY_CLOSING_DAYS } from "@/lib/crm/board-format";
 import { assertScope } from "@/lib/crm/scopes";
 import type {
   Actor,
@@ -39,6 +41,7 @@ const OPPORTUNITY_SQL = `
     o.company_id,
     co.name as company_name,
     co.health as company_health,
+    co.tags as company_tags,
     o.primary_contact_id,
     coalesce(
       nullif(trim(concat_ws(' ', ct.first_name, ct.last_name)), ''),
@@ -78,6 +81,7 @@ type OpportunityRow = {
   company_id: string;
   company_name: string | null;
   company_health: AccountHealth | null;
+  company_tags: string[] | null;
   primary_contact_id: string | null;
   primary_contact_name: string | null;
   pipeline_id: string | null;
@@ -146,6 +150,7 @@ function mapOpportunity(row: OpportunityRow): Opportunity {
     companyId: row.company_id,
     companyName: row.company_name,
     companyHealth: row.company_health,
+    companyTags: row.company_tags ?? [],
     primaryContactId: row.primary_contact_id,
     primaryContactName: row.primary_contact_name,
     pipelineId: row.pipeline_id,
@@ -592,39 +597,62 @@ export async function listPipeline(actor: Actor, pipelineId: string | null = nul
   });
 }
 
+export function opportunityFilterSql(actor: Actor, query: OpportunityListQuery, today = todayValue()) {
+  const values: unknown[] = [actor.workspaceId];
+  const where = ["o.workspace_id = $1"];
+  if (!query.includeArchived) where.push("o.archived_at is null");
+  if (query.companyId) {
+    values.push(query.companyId);
+    where.push(`o.company_id = $${values.length}`);
+  }
+  if (query.pipelineId) {
+    values.push(query.pipelineId);
+    const ref = `$${values.length}`;
+    where.push(`(o.pipeline_id = ${ref}::uuid or (o.pipeline_id is null and exists (
+      select 1 from crm.pipelines d where d.id = ${ref}::uuid and d.is_default
+    )))`);
+  }
+  if (query.status) {
+    values.push(query.status);
+    where.push(`o.status = $${values.length}`);
+  }
+  if (query.mine) {
+    if (actor.type === "user") {
+      values.push(actor.userId);
+      where.push(`o.owner_id = $${values.length}`);
+    } else where.push("false");
+  } else if (query.ownerId === "unassigned") where.push("o.owner_id is null");
+  else if (query.ownerId) {
+    values.push(query.ownerId);
+    where.push(`o.owner_id = $${values.length}::uuid`);
+  }
+  if (query.tag) {
+    values.push(query.tag);
+    where.push(`co.tags @> array[$${values.length}::text]`);
+  }
+  if (query.closing) {
+    values.push(today, OPPORTUNITY_CLOSING_DAYS);
+    where.push(`(o.status = 'open' and o.expected_close_date is not null
+      and o.expected_close_date <= $${values.length - 1}::date + $${values.length}::int)`);
+  }
+  const text = query.query?.trim();
+  if (text) {
+    values.push(likePattern(text.slice(0, 200)));
+    const ref = `$${values.length}`;
+    where.push(`(
+      o.name ilike ${ref} escape '\\'
+      or coalesce(co.name, '') ilike ${ref} escape '\\'
+      or coalesce(s.name, '') ilike ${ref} escape '\\'
+    )`);
+  }
+  return { values, whereSql: where.join(" and ") };
+}
+
 export async function listOpportunities(actor: Actor, query: OpportunityListQuery = {}) {
   assertScope(actor.scopes, "crm:read");
   const page = pageWindow(query.limit, query.offset);
   return withActor(actor, async (db) => {
-    const values: unknown[] = [actor.workspaceId];
-    const where = ["o.workspace_id = $1"];
-    if (!query.includeArchived) where.push("o.archived_at is null");
-    if (query.companyId) {
-      values.push(query.companyId);
-      where.push(`o.company_id = $${values.length}`);
-    }
-    if (query.pipelineId) {
-      values.push(query.pipelineId);
-      const ref = `$${values.length}`;
-      where.push(`(o.pipeline_id = ${ref}::uuid or (o.pipeline_id is null and exists (
-        select 1 from crm.pipelines d where d.id = ${ref}::uuid and d.is_default
-      )))`);
-    }
-    if (query.status) {
-      values.push(query.status);
-      where.push(`o.status = $${values.length}`);
-    }
-    const text = query.query?.trim();
-    if (text) {
-      values.push(likePattern(text.slice(0, 200)));
-      const ref = `$${values.length}`;
-      where.push(`(
-        o.name ilike ${ref} escape '\\'
-        or coalesce(co.name, '') ilike ${ref} escape '\\'
-        or coalesce(s.name, '') ilike ${ref} escape '\\'
-      )`);
-    }
-    const whereSql = where.join(" and ");
+    const { values, whereSql } = opportunityFilterSql(actor, query);
     const count = await db.query<{ total: number }>(
       `select count(*)::int as total
        from crm.opportunities o

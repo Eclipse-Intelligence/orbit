@@ -6,15 +6,40 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import FilterMenu from "@/components/_common/filter-menu";
 import Button from "@/components/_ui/button";
 import { DatePicker } from "@/components/_ui/date-picker";
+import FilterChip from "@/components/_ui/filter-chip";
 import { Input } from "@/components/_ui/input";
 import { cn } from "@/lib/utils";
+import ChevronRightIcon from "@/public/assets/images/_common/chevron-right.svg";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
+import TaskIcon from "@/public/assets/images/docs/check-square.svg";
+import ProposalIcon from "@/public/assets/images/docs/doc.svg";
 import Tag from "@/components/_ui/tag";
+import { MemberAvatar } from "@/components/crm/assignee-picker";
+import { useListParams } from "@/components/crm/list-controls";
+import { ANY_TAG, TagChip, tagFilterOptions } from "@/components/crm/tags";
+import {
+  activityAgo,
+  addAmount,
+  amountsLabel,
+  dueLabel,
+  dueTone,
+  mergeAmounts,
+  OPPORTUNITY_CLOSING_DAYS,
+  wholeMoney,
+  type DueTone,
+  type LastActivity,
+  type StageAmount,
+  type StageTotal,
+} from "@/lib/crm/board-format";
+import { todayValue } from "@/lib/date-input";
 import {
   Sheet,
   SheetCloseButton,
@@ -24,7 +49,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/_ui/sheet";
-import { EntityChip, HealthMark, Monogram } from "@/components/beautifui/record-marks";
+import { EntityChip, HealthDot, HealthMark, Monogram } from "@/components/beautifui/record-marks";
 import Pager from "@/components/crm/pager";
 import RecordTransfer from "@/components/crm/record-transfer";
 import SectionHeader from "@/components/crm/section-header";
@@ -45,7 +70,7 @@ import { formatMoney } from "@/lib/companies";
 import { formatDateLabel } from "@/lib/date-input";
 import { startPointerGesture, type GestureResult } from "@/lib/pointer-gesture";
 import { companyHref, dealHref } from "@/lib/crm/hrefs";
-import type { Board, Opportunity, OpportunityStatus, PipelineStage } from "@/lib/crm/types";
+import type { Board, Opportunity, OpportunityStatus, PipelineStage, TagCount } from "@/lib/crm/types";
 import Link from "next/link";
 import { statusTag } from "@/components/proposals/status";
 import type { DealProposal } from "@/lib/proposals/documents";
@@ -61,9 +86,19 @@ export default function OpportunitiesScreen({
   view,
   board,
   proposals = {},
+  totals = [],
+  taskCounts = {},
+  lastActivities = {},
+  tags = [],
+  filters = { mine: false, tag: "", closing: false },
 }: {
   viewer: Viewer;
   proposals?: Record<string, DealProposal>;
+  totals?: StageTotal[];
+  taskCounts?: Record<string, number>;
+  lastActivities?: Record<string, LastActivity>;
+  tags?: TagCount[];
+  filters?: BoardFilters;
   opportunities: Opportunity[];
   total: number;
   page: number;
@@ -114,6 +149,26 @@ export default function OpportunitiesScreen({
   }
   const shown = preview ?? ordered;
   const boardCards = cardPreview ?? placed;
+  const replaceParams = useListParams();
+  const searchParams = useSearchParams();
+  const viewHref = (next: "list" | "board") => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("page");
+    if (next === "list") params.set("view", "list");
+    else params.delete("view");
+    const text = params.toString();
+    return text ? `${basePath}?${text}` : basePath;
+  };
+  const wide = useWideBoard();
+  const today = todayValue();
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const [phoneStageId, setPhoneStageId] = useState<string | null>(null);
+  const [moving, setMoving] = useState<Opportunity | null>(null);
+  const phoneStage = shown.find((stage) => stage.id === phoneStageId) ?? shown.find((stage) => !stage.isWon && !stage.isLost) ?? shown[0];
+  const figures = stageFigures(totals, opportunities, boardCards);
+  const figureFor = (stageId: string) => figures.get(stageId) ?? { count: 0, amounts: [] };
+  const tagOptions = tagFilterOptions(tags, "company", filters.tag || undefined);
+  const summary = listSummary(view, board, total, shown, figureFor);
 
   useEffect(() => {
     if (!dragRef.current) orderedRef.current = ordered;
@@ -234,26 +289,22 @@ export default function OpportunitiesScreen({
   }
 
   function stageAt(clientX: number, clientY: number) {
-    const nodes = [...document.querySelectorAll<HTMLElement>("[data-stage-column]")];
+    const area = boardRef.current?.getBoundingClientRect();
+    if (!area || clientX < area.left || clientX > area.right || clientY < area.top || clientY > area.bottom) {
+      return null;
+    }
+    const nodes = [...document.querySelectorAll<HTMLElement>("[data-stage-drop]")];
     for (const node of nodes) {
       const rect = node.getBoundingClientRect();
       const inside =
+        rect.width > 0 &&
         clientX >= rect.left &&
         clientX <= rect.right &&
         clientY >= rect.top &&
         clientY <= rect.bottom;
-      if (inside) return node.dataset.stageId ?? null;
+      if (inside) return node.dataset.stageDrop ?? null;
     }
-    let nearest: { id: string; distance: number } | null = null;
-    for (const node of nodes) {
-      const rect = node.getBoundingClientRect();
-      if (clientY < rect.top - 24 || clientY > rect.bottom + 24) continue;
-      const distance = Math.abs(clientX - (rect.left + rect.width / 2));
-      const id = node.dataset.stageId;
-      if (!id) continue;
-      if (!nearest || distance < nearest.distance) nearest = { id, distance };
-    }
-    return nearest?.id ?? null;
+    return null;
   }
 
   function beginCardDrag(event: ReactPointerEvent<HTMLElement>, opportunityId: string) {
@@ -265,7 +316,12 @@ export default function OpportunitiesScreen({
     function applyPoint(clientX: number, clientY: number) {
       const target = stageAt(clientX, clientY);
       setDropStageId(target);
-      if (!target) return;
+      if (!target) {
+        if (cardPreviewRef.current === placedRef.current) return;
+        cardPreviewRef.current = placedRef.current;
+        setCardPreview(placedRef.current);
+        return;
+      }
       const current = cardPreviewRef.current ?? placedRef.current;
       const next = placeOpportunity(current, orderedRef.current, opportunityId, target);
       if (!next || next === current) return;
@@ -299,7 +355,7 @@ export default function OpportunitiesScreen({
         if (opportunity) openCard(opportunity);
         return;
       }
-      if (result !== "drop") return;
+      if (result !== "drop" || !stageAt(lastX, lastY)) return;
       const moved = preview?.find((item) => item.id === opportunityId);
       const before = previous.find((item) => item.id === opportunityId);
       if (!moved?.stageId || !before || moved.stageId === before.stageId || !preview) return;
@@ -334,19 +390,41 @@ export default function OpportunitiesScreen({
   }
 
   function moveCard(opportunityId: string, direction: -1 | 1) {
-    if (dragRef.current || cardDragRef.current) return;
-    const current = placedRef.current;
-    const opportunity = current.find((item) => item.id === opportunityId);
+    const opportunity = placedRef.current.find((item) => item.id === opportunityId);
     if (!opportunity) return;
     const index = orderedRef.current.findIndex((stage) => stage.id === opportunity.stageId);
     const target = orderedRef.current[index + direction];
-    if (!target) return;
-    const next = placeOpportunity(current, orderedRef.current, opportunityId, target.id);
+    if (target) moveCardTo(opportunityId, target.id);
+  }
+
+  function pressPhoneCard(event: ReactPointerEvent<HTMLElement>, opportunity: Opportunity) {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    let held = false;
+    startPointerGesture(
+      event,
+      {
+        start() {
+          held = true;
+          setMoving(opportunity);
+        },
+        move() {},
+        end(result) {
+          if (result === "tap" && !held) openCard(opportunity);
+        },
+      },
+      { touchTarget: event.target },
+    );
+  }
+
+  function moveCardTo(opportunityId: string, stageId: string) {
+    if (dragRef.current || cardDragRef.current) return;
+    const current = placedRef.current;
+    const next = placeOpportunity(current, orderedRef.current, opportunityId, stageId);
     if (!next || next === current) return;
     placedRef.current = next;
     setPlaced(next);
     setBoardError(null);
-    void moveOpportunityStageAction(opportunityId, target.id).then((result) => {
+    void moveOpportunityStageAction(opportunityId, stageId).then((result) => {
       if (!result.error) {
         router.refresh();
         return;
@@ -396,7 +474,13 @@ export default function OpportunitiesScreen({
   function startAdding() {
     if (view === "board") {
       const first = ordered.find((stage) => !stage.isWon && !stage.isLost) ?? ordered[0];
-      if (first) setComposerStage(first.id);
+      if (!wide && phoneStage && !phoneStage.isWon && !phoneStage.isLost) {
+        setComposerStage(phoneStage.id);
+        return;
+      }
+      if (!first) return;
+      if (!wide) setPhoneStageId(first.id);
+      setComposerStage(first.id);
       return;
     }
     const input = document.getElementById("list-add-company");
@@ -426,7 +510,7 @@ export default function OpportunitiesScreen({
             <Button
               variant={view === "list" ? "secondary" : "ghost"}
               size="sm"
-              href={`${basePath}?view=list`}
+              href={viewHref("list")}
               data-shortcut={view === "list" ? undefined : "toggle-view"}
               title="List (V)"
             >
@@ -435,7 +519,7 @@ export default function OpportunitiesScreen({
             <Button
               variant={view === "board" ? "secondary" : "ghost"}
               size="sm"
-              href={basePath}
+              href={viewHref("board")}
               data-shortcut={view === "board" ? undefined : "toggle-view"}
               title="Board (V)"
             >
@@ -460,29 +544,140 @@ export default function OpportunitiesScreen({
           </div>
         }
       />
-      <div className="flex items-center gap-2 px-4 py-4">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-4 [@media(pointer:coarse)]:gap-y-3">
         <ListSearch noun={board ? "companies" : "opportunities"} />
+        <div className="flex items-center gap-1">
+          <FilterChip className="hit" active={!filters.mine} aria-pressed={!filters.mine} onClick={() => replaceParams({ owner: null })}>
+            Everyone
+          </FilterChip>
+          <FilterChip className="hit" active={filters.mine} aria-pressed={filters.mine} onClick={() => replaceParams({ owner: "me" })}>
+            Mine
+          </FilterChip>
+          {!board && (
+            <FilterChip
+              className="hit"
+              active={filters.closing}
+              aria-pressed={filters.closing}
+              title={`Open, closing within ${OPPORTUNITY_CLOSING_DAYS} days or overdue`}
+              onClick={() => replaceParams({ closing: filters.closing ? null : "true" })}
+            >
+              Closing
+            </FilterChip>
+          )}
+        </div>
+        {tagOptions.length > 1 && (
+          <FilterMenu
+            label="Tag"
+            value={filters.tag || ANY_TAG}
+            options={tagOptions}
+            onChange={(value) => replaceParams({ tag: value === ANY_TAG ? null : value })}
+          />
+        )}
+        <p className="caption-style text-subtle ml-auto">{summary}</p>
       </div>
-      <p className="caption-style text-subtle px-4 pb-2">
-        {total} {board ? (total === 1 ? "company" : "companies") : total === 1 ? "opportunity" : "opportunities"}
-      </p>
       {boardError && view === "board" && (
         <p role="alert" className="caption-style text-danger px-4 pb-2">
           {boardError}
         </p>
       )}
       {view === "board" ? (
+        <>
+        <div className="flex min-h-0 flex-1 flex-col md:hidden">
+          <div role="tablist" aria-label="Stages" className="flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain px-3 pt-1.5 pb-2.5">
+            {shown.map((stage) => (
+              <FilterChip
+                key={stage.id}
+                role="tab"
+                aria-selected={stage.id === phoneStage?.id}
+                active={stage.id === phoneStage?.id}
+                count={figureFor(stage.id).count}
+                onClick={() => setPhoneStageId(stage.id)}
+                className="hit max-w-none shrink-0"
+              >
+                {stage.name}
+              </FilterChip>
+            ))}
+          </div>
+          {phoneStage && (
+            <section
+              role="tabpanel"
+              aria-label={phoneStage.name}
+              className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-y-contain px-3 pb-24"
+            >
+              <div className="flex items-baseline gap-2 px-1 pb-1">
+                <h2 className="text-[14px] leading-5">{phoneStage.name}</h2>
+                <span className="caption-style text-faint tabular-nums">{figureFor(phoneStage.id).count}</span>
+                <span className="caption-style text-subtle ml-auto">{amountsLabel(figureFor(phoneStage.id).amounts)}</span>
+              </div>
+              {boardCards
+                .filter((opportunity) => opportunity.stageId === phoneStage.id)
+                .map((opportunity) => (
+                  <BoardCard
+                    key={opportunity.id}
+                    opportunity={opportunity}
+                    board={board}
+                    proposal={proposals[opportunity.id]}
+                    taskCount={taskCounts[opportunity.companyId] ?? 0}
+                    lastActivity={lastActivities[opportunity.companyId]}
+                    viewerId={viewer.id}
+                    today={today}
+                    label={`${opportunity.name}, ${phoneStage.name}. Hold to move.`}
+                    onPointerDown={(event) => pressPhoneCard(event, opportunity)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter") return;
+                      event.preventDefault();
+                      openCard(opportunity);
+                    }}
+                  />
+                ))}
+              {!wide && composerStage === phoneStage.id ? (
+                <OpportunityComposer
+                  key={phoneStage.id}
+                  id={`compose-${phoneStage.id}`}
+                  board={board ?? null}
+                  stages={ordered}
+                  stageId={phoneStage.id}
+                  layout="card"
+                  autoFocus
+                  onClose={closeComposer}
+                />
+              ) : (
+                !phoneStage.isWon &&
+                !phoneStage.isLost && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setComposerStage(phoneStage.id)}
+                    className="hit h-9 justify-start text-[13px] font-normal"
+                  >
+                    <PlusIcon aria-hidden className="size-3" />
+                    {board ? "Add company" : "Add opportunity"}
+                    <span className="sr-only"> to {phoneStage.name}</span>
+                  </Button>
+                )
+              )}
+            </section>
+          )}
+        </div>
         <div
           ref={boardRef}
-          className="flex min-h-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden overscroll-x-contain px-4 pb-4"
+          className="hidden min-h-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden overscroll-x-contain bg-[radial-gradient(rgb(255_255_255/0.06)_1px,transparent_1px)] bg-size-[16px_16px] bg-position-[8px_8px] px-4 pt-1 pb-4 md:flex"
           onMouseLeave={() => setHovered(null)}
         >
           {shown.map((stage, index) => {
             const cards = boardCards.filter((opportunity) => opportunity.stageId === stage.id);
+            const closedStage = stage.isWon || stage.isLost;
+            const collapsed = closedStage && !expanded.includes(stage.id);
+            const figure = figureFor(stage.id);
+            const amounts = amountsLabel(figure.amounts);
             return (
               <div
                 key={stage.id}
-                className="flex shrink-0 items-stretch"
+                data-stage-drop={stage.id}
+                className={cn(
+                  "flex shrink-0 items-start rounded-xl transition-colors duration-150",
+                  cardDragId && dropStageId === stage.id && "bg-white/[0.03]",
+                )}
                 onMouseEnter={() => setHovered(index)}
               >
                 {index > 0 && (
@@ -500,79 +695,119 @@ export default function OpportunitiesScreen({
                   onPointerDown={(event) => {
                     const target = event.target;
                     if (!(target instanceof Element)) return;
-                    if (target.closest("input, textarea, a, label, [data-opportunity], [data-composer]")) return;
+                    if (target.closest("input, textarea, a, label, button[data-stage-toggle], [data-opportunity], [data-composer]")) return;
                     beginDrag(event, stage.id);
                   }}
                   className={cn(
-                    "border-sidebar-border bg-sidebar-accent flex min-h-0 w-64 cursor-grab flex-col gap-2 rounded-xl border p-3 select-none [-webkit-touch-callout:none]",
+                    "border-sidebar-border bg-sidebar-accent flex max-h-full min-h-0 cursor-grab flex-col gap-1.5 rounded-xl border p-1.5 select-none [-webkit-touch-callout:none]",
+                    collapsed ? "w-40" : "w-64",
                     dragId === stage.id && "cursor-grabbing opacity-70 ring-1 ring-white/15",
                     cardDragId && dropStageId === stage.id && "ring-1 ring-white/25",
                   )}
                 >
-                  {namingId === stage.id ? (
-                    <Input
-                      aria-label={`${stage.name} name`}
-                      autoFocus
-                      defaultValue={stage.name}
-                      className="h-8"
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") event.currentTarget.blur();
-                        if (event.key === "Escape") setNamingId(null);
-                      }}
-                      onBlur={(event) => renameStage(stage, event.target.value)}
-                    />
-                  ) : (
-                    <h2 className="text-[14px] leading-5">
-                      <button
-                        type="button"
-                        className="cursor-grab rounded-sm border-0 bg-transparent p-0 text-left font-normal text-inherit select-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                        aria-label={`Reorder ${stage.name}`}
-                        aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight"
-                        data-stage-button={stage.id}
-                        title="Double-click to rename"
-                        onDoubleClick={() => setNamingId(stage.id)}
+                  <div className="flex min-w-0 items-center gap-2 px-1.5 pt-1 pb-0.5">
+                    {namingId === stage.id ? (
+                      <Input
+                        aria-label={`${stage.name} name`}
+                        autoFocus
+                        defaultValue={stage.name}
+                        className="h-8"
                         onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === "F2") {
-                            event.preventDefault();
-                            setNamingId(stage.id);
-                            return;
-                          }
-                          if (event.key === "ArrowDown") {
-                            event.preventDefault();
-                            focusBoardCard(stage.id, 0);
-                            return;
-                          }
-                          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                          event.preventDefault();
-                          const direction = event.key === "ArrowLeft" ? -1 : 1;
-                          if (event.shiftKey) {
-                            moveStage(stage.id, direction);
-                            window.requestAnimationFrame(() => focusStageButton(stage.id));
-                            return;
-                          }
-                          focusAdjacentStage(stage.id, direction);
+                          if (event.key === "Enter") event.currentTarget.blur();
+                          if (event.key === "Escape") setNamingId(null);
                         }}
-                      >
-                        {stage.name}
-                      </button>
-                    </h2>
-                  )}
-                  <p className="caption-style text-subtle">{cards.length}</p>
+                        onBlur={(event) => renameStage(stage, event.target.value)}
+                      />
+                    ) : (
+                      <h2 className="min-w-0 truncate text-[14px] leading-5">
+                        <button
+                          type="button"
+                          className="cursor-grab rounded-sm border-0 bg-transparent p-0 text-left font-normal text-inherit select-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                          aria-label={`Reorder ${stage.name}`}
+                          aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight"
+                          data-stage-button={stage.id}
+                          title="Double-click to rename"
+                          onDoubleClick={() => setNamingId(stage.id)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === "F2") {
+                              event.preventDefault();
+                              setNamingId(stage.id);
+                              return;
+                            }
+                            if (event.key === "ArrowDown") {
+                              event.preventDefault();
+                              focusBoardCard(stage.id, 0);
+                              return;
+                            }
+                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                            event.preventDefault();
+                            const direction = event.key === "ArrowLeft" ? -1 : 1;
+                            if (event.shiftKey) {
+                              moveStage(stage.id, direction);
+                              window.requestAnimationFrame(() => focusStageButton(stage.id));
+                              return;
+                            }
+                            focusAdjacentStage(stage.id, direction);
+                          }}
+                        >
+                          {stage.name}
+                        </button>
+                      </h2>
+                    )}
+                    {namingId !== stage.id && (
+                      <>
+                        <span className="caption-style text-faint shrink-0 tabular-nums">{figure.count}</span>
+                        {amounts && !collapsed && (
+                          <span className="caption-style text-subtle ml-auto min-w-0 truncate text-right" title={amounts}>
+                            {amounts}
+                          </span>
+                        )}
+                        {closedStage && (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            data-stage-toggle=""
+                            aria-expanded={!collapsed}
+                            aria-label={collapsed ? `Show ${stage.name}` : `Hide ${stage.name}`}
+                            onClick={() =>
+                              setExpanded((current) =>
+                                collapsed ? [...current, stage.id] : current.filter((id) => id !== stage.id),
+                              )
+                            }
+                            className={cn("shrink-0", (!amounts || collapsed) && "ml-auto")}
+                          >
+                            <ChevronRightIcon
+                              aria-hidden
+                              className={cn("size-3 transition-transform duration-150 ease-power3-out", !collapsed && "rotate-90")}
+                            />
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  {collapsed ? (
+                    amounts && <p className="caption-style text-subtle truncate px-1.5 pb-1" title={amounts}>{amounts}</p>
+                  ) : (
                   <div
                     data-stage-cards=""
-                    className="relative -mx-1 flex min-h-0 flex-1 cursor-default flex-col gap-2 overflow-y-auto overscroll-y-contain px-1 pb-1"
+                    className="relative flex min-h-0 cursor-default flex-col gap-1.5 overflow-y-auto overscroll-y-contain"
                     onClick={(event) => {
-                      if (event.target === event.currentTarget && !stage.isWon && !stage.isLost) setComposerStage(stage.id);
+                      if (event.target === event.currentTarget && !closedStage) setComposerStage(stage.id);
                     }}
                   >
                     {cards.map((opportunity) => (
-                      <div
+                      <BoardCard
                         key={opportunity.id}
-                        data-opportunity=""
-                        data-opportunity-id={opportunity.id}
-                        tabIndex={0}
-                        aria-label={`${opportunity.name}, ${stage.name}`}
-                        aria-keyshortcuts="Enter Shift+ArrowLeft Shift+ArrowRight"
+                        opportunity={opportunity}
+                        board={board}
+                        proposal={proposals[opportunity.id]}
+                        taskCount={taskCounts[opportunity.companyId] ?? 0}
+                        lastActivity={lastActivities[opportunity.companyId]}
+                        viewerId={viewer.id}
+                        today={today}
+                        label={`${opportunity.name}, ${stage.name}`}
+                        dragging={cardDragId === opportunity.id}
+                        desktop
                         onPointerDown={(event) => beginCardDrag(event, opportunity.id)}
                         onKeyDown={(event) => {
                           if (event.key === "Enter") {
@@ -597,26 +832,9 @@ export default function OpportunitiesScreen({
                           }
                           focusAdjacentColumnCard(event.currentTarget, direction);
                         }}
-                        className={cn(
-                          "border-border bg-card flex shrink-0 cursor-grab flex-col gap-2 rounded-lg border p-3 select-none focus-visible:ring-2 focus-visible:ring-ring/60 [-webkit-touch-callout:none]",
-                          cardDragId === opportunity.id && "cursor-grabbing opacity-70",
-                        )}
-                      >
-                        <span className="flex items-start justify-between gap-2">
-                          <span className="min-w-0 text-[14px] leading-5">{board ? (opportunity.companyName ?? opportunity.name) : opportunity.name}</span>
-                          {opportunity.companyHealth && <HealthMark health={opportunity.companyHealth} />}
-                        </span>
-                        <span className="caption-style text-subtle">
-                          {board
-                            ? cardMeta(opportunity) || "No contact"
-                            : `${opportunity.companyName ?? "No company"} · ${formatMoney(opportunity.value, opportunity.currency)}`}
-                        </span>
-                        {!board && proposals[opportunity.id] && (
-                          <span className="caption-style text-subtle">Proposal: {statusTag(proposals[opportunity.id].status).label}</span>
-                        )}
-                      </div>
+                      />
                     ))}
-                    {composerStage === stage.id ? (
+                    {wide && composerStage === stage.id ? (
                       <div data-composer="">
                         <OpportunityComposer
                           key={stage.id}
@@ -630,8 +848,7 @@ export default function OpportunitiesScreen({
                         />
                       </div>
                     ) : (
-                      !stage.isWon &&
-                      !stage.isLost && (
+                      !closedStage && (
                         <button
                           type="button"
                           data-composer=""
@@ -645,6 +862,7 @@ export default function OpportunitiesScreen({
                       )
                     )}
                   </div>
+                  )}
                 </section>
               </div>
             );
@@ -659,6 +877,7 @@ export default function OpportunitiesScreen({
             />
           </div>
         </div>
+        </>
       ) : (
       <KeyboardList className="flex min-h-0 flex-1 flex-col">
       <RecordList
@@ -723,6 +942,37 @@ export default function OpportunitiesScreen({
         total={total}
         noun={board ? ["company", "companies"] : ["opportunity", "opportunities"]}
       />
+      <Sheet open={moving !== null} onOpenChange={(next) => !next && setMoving(null)}>
+        <SheetContent side="bottom">
+          <SheetHeader>
+            <SheetTitle className="truncate">Move {moving ? (board ? (moving.companyName ?? moving.name) : moving.name) : ""}</SheetTitle>
+            <SheetDescription className="sr-only">Pick a stage</SheetDescription>
+            <SheetCloseButton />
+          </SheetHeader>
+          <div className="flex flex-col gap-0.5 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            {ordered.map((stage) => {
+              const current = moving?.stageId === stage.id;
+              return (
+                <Button
+                  key={stage.id}
+                  variant="item"
+                  size="md"
+                  disabled={current}
+                  aria-current={current ? "true" : undefined}
+                  onClick={() => {
+                    if (moving) moveCardTo(moving.id, stage.id);
+                    setMoving(null);
+                  }}
+                  className="hit h-11 items-center justify-between"
+                >
+                  <span>{stage.name}</span>
+                  {current && <span className="caption-style text-subtle">Current</span>}
+                </Button>
+              );
+            })}
+          </div>
+        </SheetContent>
+      </Sheet>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side="right" className="sm:w-[480px] sm:max-w-[480px]">
           <SheetHeader>
@@ -1188,6 +1438,185 @@ function BoardCardEditor({
           </Button>
         </span>
       </SheetFooter>
+    </div>
+  );
+}
+
+type BoardFilters = { mine: boolean; tag: string; closing: boolean };
+
+type StageFigure = { count: number; amounts: StageAmount[] };
+
+const WIDE_QUERY = "(min-width: 768px)";
+
+function subscribeWide(onChange: () => void) {
+  const media = window.matchMedia(WIDE_QUERY);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function useWideBoard() {
+  return useSyncExternalStore(
+    subscribeWide,
+    () => window.matchMedia(WIDE_QUERY).matches,
+    () => true,
+  );
+}
+
+function stageFigures(totals: StageTotal[], loaded: Opportunity[], current: Opportunity[]) {
+  const figures = new Map<string, StageFigure>();
+  for (const total of totals) {
+    if (total.stageId) figures.set(total.stageId, { count: total.count, amounts: total.amounts });
+  }
+  const before = new Map(loaded.map((item) => [item.id, item]));
+  function shift(stageId: string | null, item: Opportunity, sign: 1 | -1) {
+    if (!stageId) return;
+    const figure = figures.get(stageId) ?? { count: 0, amounts: [] };
+    const amount = Number(item.value ?? 0);
+    figures.set(stageId, {
+      count: Math.max(0, figure.count + sign),
+      amounts: addAmount(figure.amounts, item.currency, Number.isFinite(amount) ? sign * amount : 0).filter(
+        (entry) => entry.amount > 0.004,
+      ),
+    });
+  }
+  for (const item of current) {
+    const previous = before.get(item.id);
+    if (!previous || previous.stageId === item.stageId) continue;
+    shift(previous.stageId, previous, -1);
+    shift(item.stageId, item, 1);
+  }
+  return figures;
+}
+
+function listSummary(
+  view: "list" | "board",
+  board: Board | undefined,
+  total: number,
+  stages: PipelineStage[],
+  figureFor: (stageId: string) => StageFigure,
+) {
+  if (view === "board" && !board) {
+    const open = stages.filter((stage) => !stage.isWon && !stage.isLost).map((stage) => figureFor(stage.id));
+    const count = open.reduce((sum, figure) => sum + figure.count, 0);
+    const amounts = amountsLabel(mergeAmounts(open.map((figure) => figure.amounts)));
+    return amounts ? `${count} open · ${amounts}` : `${count} open`;
+  }
+  if (board) return `${total} ${total === 1 ? "company" : "companies"}`;
+  return `${total} ${total === 1 ? "opportunity" : "opportunities"}`;
+}
+
+const DUE_CHIP: Record<DueTone, string> = {
+  overdue: "bg-danger/12 text-danger",
+  soon: "bg-warning/12 text-warning",
+  later: "bg-surface-raised text-soft",
+};
+
+function BoardCard({
+  opportunity,
+  board,
+  proposal,
+  taskCount,
+  lastActivity,
+  viewerId,
+  today,
+  label,
+  dragging = false,
+  desktop = false,
+  onPointerDown,
+  onKeyDown,
+}: {
+  opportunity: Opportunity;
+  board: Board | undefined;
+  proposal: DealProposal | undefined;
+  taskCount: number;
+  lastActivity: LastActivity | undefined;
+  viewerId: string;
+  today: string;
+  label: string;
+  dragging?: boolean;
+  desktop?: boolean;
+  onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+}) {
+  const title = board ? (opportunity.companyName ?? opportunity.name) : opportunity.name;
+  const value = wholeMoney(opportunity.value, opportunity.currency);
+  const meta = board
+    ? opportunity.primaryContactName
+    : [opportunity.companyName ?? "No company", value].filter(Boolean).join(" · ");
+  const close = opportunity.expectedCloseDate;
+  const tone: DueTone = close && opportunity.status === "open" ? dueTone(close, today) : "later";
+  const shownTags = opportunity.companyTags.slice(0, 3);
+  const hiddenTags = opportunity.companyTags.length - shownTags.length;
+  return (
+    <div
+      data-opportunity={desktop ? "" : undefined}
+      data-opportunity-id={desktop ? opportunity.id : undefined}
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      aria-keyshortcuts={desktop ? "Enter Shift+ArrowLeft Shift+ArrowRight" : "Enter"}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      className={cn(
+        "border-border bg-card flex shrink-0 cursor-grab flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left select-none focus-visible:ring-2 focus-visible:ring-ring/60 [-webkit-touch-callout:none]",
+        dragging && "cursor-grabbing opacity-70",
+      )}
+    >
+      <span className="flex items-start gap-2">
+        {opportunity.companyHealth && <HealthDot health={opportunity.companyHealth} className="mt-1.5" />}
+        <span className="min-w-0 flex-1 text-[14px] leading-5 break-words">{title}</span>
+      </span>
+      {meta && <span className="caption-style text-subtle truncate">{meta}</span>}
+      {shownTags.length > 0 && (
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          {shownTags.map((tag) => (
+            <TagChip key={tag} name={tag} size="sm" />
+          ))}
+          {hiddenTags > 0 && (
+            <span className="text-faint text-[11px]" title={opportunity.companyTags.slice(3).join(", ")}>
+              +{hiddenTags}
+            </span>
+          )}
+        </span>
+      )}
+      <span className="text-subtle flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] leading-4">
+        {close && (
+          <span
+            className={cn("inline-flex h-5 items-center rounded-md px-1.5 whitespace-nowrap", DUE_CHIP[tone])}
+            title={tone === "overdue" ? "Overdue" : board ? "Due" : "Close date"}
+          >
+            {dueLabel(close, today)}
+          </span>
+        )}
+        {taskCount > 0 && (
+          <span className="inline-flex items-center gap-1" title="Your open tasks">
+            <TaskIcon aria-hidden className="size-3" />
+            {taskCount}
+            <span className="sr-only">{taskCount === 1 ? " open task" : " open tasks"}</span>
+          </span>
+        )}
+        {!board && proposal && (
+          <span className="inline-flex items-center gap-1" title={`Proposal: ${proposal.title}`}>
+            <ProposalIcon aria-hidden className="size-3" />
+            {statusTag(proposal.status).label}
+          </span>
+        )}
+        {board && lastActivity && (
+          <span className="text-faint whitespace-nowrap" title="Last activity">
+            {activityAgo(lastActivity.type, lastActivity.occurredAt)}
+          </span>
+        )}
+        {opportunity.ownerId && (
+          <span className="ml-auto inline-flex" title={`Owner: ${opportunity.ownerName ?? "Former member"}`}>
+            <MemberAvatar
+              member={opportunity.ownerName ? { id: opportunity.ownerId, name: opportunity.ownerName } : null}
+              viewerId={viewerId}
+              size="xs"
+            />
+            <span className="sr-only">Owner: {opportunity.ownerName ?? "Former member"}</span>
+          </span>
+        )}
+      </span>
     </div>
   );
 }

@@ -2,7 +2,9 @@ import { redirect } from "next/navigation";
 import OpportunitiesScreen from "@/components/crm/opportunities-screen";
 import { PAGE_SIZE, pageFromParams, pageOffset } from "@/components/crm/paging";
 import { getUserActor } from "@/lib/auth/user";
+import { myOpenTaskCounts, opportunityStageTotals } from "@/lib/crm/board-cards";
 import { listOpportunities, listPipeline } from "@/lib/crm/opportunities";
+import { listTags } from "@/lib/crm/tags";
 import { opportunityQueryFromSearchParams } from "@/lib/crm/validation";
 import { proposalsForDeals } from "@/lib/proposals/documents";
 
@@ -26,8 +28,16 @@ export default async function OpportunitiesPage({
   filters.offset = pageOffset(page);
   const pipeline = await listPipeline(user);
   filters.pipelineId = pipeline.id;
-  const listed = await listOpportunities(user, filters);
-  const proposals = await proposalsForDeals(user, listed.data.map((item) => ({ id: item.id, companyId: item.companyId })));
+  const view = params.get("view") === "list" ? "list" : "board";
+  const [listed, totals, tags] = await Promise.all([
+    listOpportunities(user, filters),
+    view === "board" ? opportunityStageTotals(user, filters) : Promise.resolve([]),
+    listTags(user),
+  ]);
+  const [proposals, taskCounts] = await Promise.all([
+    proposalsForDeals(user, listed.data.map((item) => ({ id: item.id, companyId: item.companyId }))),
+    view === "board" ? myOpenTaskCounts(user, listed.data.map((item) => item.companyId)) : Promise.resolve({}),
+  ]);
 
   return (
     <OpportunitiesScreen
@@ -40,11 +50,15 @@ export default async function OpportunitiesPage({
       }}
       opportunities={listed.data}
       proposals={proposals}
+      totals={totals}
+      taskCounts={taskCounts}
+      tags={tags}
+      filters={{ mine: Boolean(filters.mine), tag: filters.tag ?? "", closing: Boolean(filters.closing) }}
       total={listed.total}
       page={page}
       query={filters.query ?? ""}
       stages={pipeline.stages}
-      view={params.get("view") === "list" ? "list" : "board"}
+      view={view}
     />
   );
 }
