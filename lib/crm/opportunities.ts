@@ -34,6 +34,8 @@ import type {
   Provenance,
 } from "@/lib/crm/types";
 
+export const OPPORTUNITY_DESCRIPTION_MAX = 10000;
+
 const OPPORTUNITY_SQL = `
   select
     o.id,
@@ -54,6 +56,7 @@ const OPPORTUNITY_SQL = `
     o.stage_id,
     s.name as stage_name,
     o.name,
+    o.description,
     o.value::text as value,
     o.currency,
     o.probability,
@@ -90,6 +93,7 @@ type OpportunityRow = {
   stage_id: string | null;
   stage_name: string | null;
   name: string;
+  description: string | null;
   value: string | null;
   currency: string;
   probability: number | null;
@@ -122,6 +126,7 @@ type PreparedOpportunity = {
   primaryContactId?: string | null;
   stageId?: string | null;
   name?: string;
+  description?: string | null;
   value?: string | null;
   currency?: string;
   probability?: number | null;
@@ -159,6 +164,7 @@ function mapOpportunity(row: OpportunityRow): Opportunity {
     stageId: row.stage_id,
     stageName: row.stage_name,
     name: row.name,
+    description: row.description,
     value: row.value,
     currency: row.currency,
     probability: row.probability,
@@ -206,6 +212,7 @@ function prepareOpportunity(
     if (!name) throw new CrmError("invalid_input", "Enter an opportunity name.", 400, { field: "name" });
     next.name = name;
   }
+  if (input.description !== undefined) next.description = cleanText(input.description, OPPORTUNITY_DESCRIPTION_MAX, "description");
   if (input.pipelineId !== undefined) next.pipelineId = input.pipelineId || null;
   if (input.primaryContactId !== undefined) next.primaryContactId = input.primaryContactId || null;
   if (input.stageId !== undefined) {
@@ -421,9 +428,9 @@ async function insertOpportunity(
       `insert into crm.opportunities (
         workspace_id, company_id, primary_contact_id, pipeline_id, stage_id, name,
         value, currency, probability, expected_close_date, owner_id, status, source,
-        created_by_user_id, created_by_agent_id
+        created_by_user_id, created_by_agent_id, description
       ) values (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
       ) returning id`,
       [
         actor.workspaceId,
@@ -441,6 +448,7 @@ async function insertOpportunity(
         write.source ?? null,
         actorRef.userId,
         actorRef.agentId,
+        write.description ?? null,
       ],
     );
     const saved = await readOpportunity(db, inserted.rows[0].id);
@@ -499,6 +507,7 @@ async function applyOpportunity(
     [stageMoved || statusMoved, "status", "status", nextStatus],
     [stageMoved && write.probability === undefined, "probability", "probability", stage?.probability ?? null],
     [write.name !== undefined, "name", "name", write.name ?? null],
+    [write.description !== undefined, "description", "description", write.description ?? null],
     [write.value !== undefined, "value", "value", write.value ?? null],
     [write.currency !== undefined, "currency", "currency", write.currency ?? null],
     [write.probability !== undefined, "probability", "probability", write.probability ?? null],
@@ -665,7 +674,7 @@ export async function listOpportunities(actor: Actor, query: OpportunityListQuer
     const rows = await db.query<OpportunityRow>(
       `${OPPORTUNITY_SQL}
        where ${whereSql}
-       order by o.updated_at desc, o.id asc
+       order by ${query.order === "board" ? "s.position asc nulls last, o.created_at desc, o.id asc" : "o.updated_at desc, o.id asc"}
        limit $${listed.length - 1} offset $${listed.length}`,
       listed,
     );

@@ -318,7 +318,7 @@ export async function exportOpportunitiesCsv(actor: Actor) {
   const collected = await collectForExport<Opportunity>((offset, limit) => listOpportunities(actor, { limit, offset }));
   const rows = collected.rows;
   return csvExport(collected, [
-    ["Name", "Company", "Stage", "Status", "Value", "Currency", "Expected close", "Source"],
+    ["Name", "Company", "Stage", "Status", "Value", "Currency", "Expected close", "Source", "Description"],
     ...rows.map((opportunity) => [
       opportunity.name,
       opportunity.companyName ?? "",
@@ -328,6 +328,7 @@ export async function exportOpportunitiesCsv(actor: Actor) {
       opportunity.currency,
       opportunity.expectedCloseDate ?? "",
       opportunity.source ?? "",
+      opportunity.description ?? "",
     ]),
   ]);
 }

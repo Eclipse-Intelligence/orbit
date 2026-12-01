@@ -51,6 +51,7 @@ export default async function BoardPage({
   filters.pipelineId = board.id;
   filters.limit = PAGE_SIZE;
   filters.offset = pageOffset(page);
+  filters.order = "board";
   const view = query.get("view") === "list" ? "list" : "board";
   const [listed, totals, tags] = await Promise.all([
     listOpportunities(user, filters),

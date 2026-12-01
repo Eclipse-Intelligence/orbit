@@ -404,10 +404,10 @@ describe("moving records to another workspace", () => {
 
   it("copies deals too when asked", async () => {
     const hooli = await company(eclipse, "Hooli", { domain: "hooli-move.test" });
-    await createOpportunity(eclipse, { companyId: hooli.id, name: "Hooli pilot" }, { provenance: PROVENANCE });
+    await createOpportunity(eclipse, { companyId: hooli.id, name: "Hooli pilot", description: "Pilot for the compression team." }, { provenance: PROVENANCE });
     const result = await moveRecordsToWorkspace(eclipse, { companyIds: [hooli.id], workspaceId: ridgeon.workspaceId, copy: true, copyDeals: true }, PROVENANCE);
-    const deals = await admin<{ name: string; workspace_id: string }>("select name, workspace_id from crm.opportunities where company_id = $1", [result.companies[0].targetId]);
-    assert.deepEqual(deals, [{ name: "Hooli pilot", workspace_id: ridgeon.workspaceId }]);
+    const deals = await admin<{ name: string; workspace_id: string; description: string | null }>("select name, workspace_id, description from crm.opportunities where company_id = $1", [result.companies[0].targetId]);
+    assert.deepEqual(deals, [{ name: "Hooli pilot", workspace_id: ridgeon.workspaceId, description: "Pilot for the compression team." }]);
     const original = await admin("select 1 from crm.opportunities where company_id = $1 and workspace_id = $2", [hooli.id, eclipse.workspaceId]);
     assert.equal(original.length, 1);
   });

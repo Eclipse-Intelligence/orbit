@@ -26,6 +26,7 @@ export default async function OpportunitiesPage({
   const page = pageFromParams(params);
   filters.limit = PAGE_SIZE;
   filters.offset = pageOffset(page);
+  filters.order = "board";
   const pipeline = await listPipeline(user);
   filters.pipelineId = pipeline.id;
   const view = params.get("view") === "list" ? "list" : "board";

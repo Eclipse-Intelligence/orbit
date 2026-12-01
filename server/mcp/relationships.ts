@@ -318,6 +318,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
         expectedCloseDate: z.string().nullable().optional(),
         status: z.enum(OPPORTUNITY_STATUSES).optional(),
         source: z.string().nullable().optional(),
+        description: z.string().max(10000).nullable().optional().describe("What the opportunity or board card is about, shown on the card. Plain text, up to 10,000 characters; null clears it."),
         ...provenanceFields,
       },
     },
@@ -336,6 +337,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
             expectedCloseDate: args.expectedCloseDate,
             status: args.status,
             source: args.source,
+            description: args.description,
           },
           { provenance: provenance(args, "create_opportunity") },
         );
@@ -359,6 +361,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
         expectedCloseDate: z.string().nullable().optional(),
         primaryContactId: z.uuid().nullable().optional(),
         source: z.string().nullable().optional(),
+        description: z.string().max(10000).nullable().optional().describe("What the opportunity or board card is about, shown on the card. Plain text, up to 10,000 characters; null clears it."),
         ...provenanceFields,
       },
     },
@@ -377,6 +380,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
             expectedCloseDate: args.expectedCloseDate,
             primaryContactId: args.primaryContactId,
             source: args.source,
+            description: args.description,
           },
           { provenance: provenance(args, "update_opportunity") },
         );
