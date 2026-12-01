@@ -12,6 +12,8 @@ import {
   emailBody,
   forwardStart,
   approvesActions,
+  composeMessage,
+  planEmail,
   replyWords,
   processAgentMail,
   replyText,
@@ -21,11 +23,12 @@ import {
 import { UNREADABLE_SECRET, agentMailboxView, saveAgentSenders, setUpAgentMailbox } from "@/lib/agent-mail/mailbox";
 import { emailHtml, emailText } from "@/lib/agent-mail/email-format";
 import { eventTypeFor, pollAgentMailboxes } from "@/lib/agent-mail/poll";
-import { WEBHOOK_MAX_BYTES, receiveAgentMail } from "@/lib/agent-mail/receive";
+import { STORED_TEXT_MAX, WEBHOOK_MAX_BYTES, receiveAgentMail } from "@/lib/agent-mail/receive";
 import { aligned, bareAddress, judgeMail, quarantinedForInstructionsOnly, senderAuthenticated } from "@/lib/agent-mail/senders";
 import { heldAgentMail, runHeldAgentMail } from "@/lib/agent-mail/held";
 import { AGENT_SENDS_PER_DAY } from "@/lib/agent-mail/store";
-import { getConversation, listConversations, stopConversation } from "@/lib/assistant/chat";
+import { MESSAGE_MAX, getConversation, listConversations, stopConversation } from "@/lib/assistant/chat";
+import { CONTENT_LIMIT } from "@/lib/knowledge/limits";
 import { EMAIL_POLICY, needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { ASSISTANT_TOOLS, runTool } from "@/lib/assistant/tools";
 import { EXPIRED_MESSAGE, expireStaleJobs } from "@/lib/companion/jobs";
@@ -60,6 +63,7 @@ function fakeServices(options: { inboxTaken?: boolean } = {}) {
   const requests: Recorded[] = [];
   const attachments = new Map<string, { bytes: Uint8Array; type: string }>();
   const threads = new Map<string, string>();
+  const messages = new Map<string, Record<string, unknown>>();
   const objects = new Map<string, Uint8Array>();
   const unexpected: string[] = [];
   const replyFailures: number[] = [];
@@ -127,6 +131,8 @@ function fakeServices(options: { inboxTaken?: boolean } = {}) {
       sent += 1;
       return Response.json({ message_id: `msg_out_${sent}`, thread_id: `thd_new_${sent}` }, { status: 201 });
     }
+    const stored = path.match(/^\/inboxes\/([^/]+)\/messages\/([^/]+)$/);
+    if (method === "GET" && stored && messages.has(decodeURIComponent(stored[2]))) return Response.json(messages.get(decodeURIComponent(stored[2])));
     const download = path.match(/\/attachments\/([^/]+)\/download$/);
     if (method === "GET" && download) {
       const file = attachments.get(decodeURIComponent(download[1]));
@@ -137,7 +143,7 @@ function fakeServices(options: { inboxTaken?: boolean } = {}) {
   };
   const replies = () => requests.filter((request) => request.method === "POST" && /\/reply$/.test(request.url));
   const repliesTo = (messageId: string) => replies().filter((request) => request.url.includes(`/messages/${encodeURIComponent(messageId)}/reply`));
-  return { fetchImpl, requests, attachments, threads, replies, repliesTo, unexpected, replyFailures, approvals, decisions };
+  return { fetchImpl, requests, attachments, threads, messages, replies, repliesTo, unexpected, replyFailures, approvals, decisions };
 }
 
 type Services = ReturnType<typeof fakeServices>;
@@ -197,6 +203,7 @@ function makeEvent(services: Services, input: EventInput) {
         }),
     authentication_results: input.auth === null ? undefined : (input.auth ?? { spf: "pass", spf_domain: domain, dkim: "pass", dkim_domain: domain, dmarc: "pass", dmarc_domain: domain }),
   };
+  services.messages.set(messageId, message);
   const eventId = `evt_${counter}_${Math.random().toString(36).slice(2, 8)}`;
   return {
     messageId,
@@ -322,6 +329,21 @@ async function runOnMac(mac: AuthenticatedCompanion, services: Services, script:
   });
   const outcome = await continueSession(work, services, mac, script.calls, script.after);
   return { work, input, job: work.job, ...outcome };
+}
+
+function threadLines(count: number) {
+  return Array.from({ length: count }, (_, index) => `Line ${index} of the thread.`).join("\n");
+}
+
+async function readWhole(owner: UserActor, fileId: string) {
+  let text = "";
+  let offset: number | null = 0;
+  while (offset !== null) {
+    const read = (await runTool(owner, "read_chat_file", { fileId, offset })) as { text: string; nextOffset: number | null };
+    text += read.text;
+    offset = read.nextOffset;
+  }
+  return text;
 }
 
 async function setUp(owner: UserActor, services: Services, address: string) {
@@ -976,6 +998,27 @@ describe("email jobs on Orbit Agent", () => {
     mac = await pairMac(owner, "Mark's Mac mini");
   });
 
+  async function startRefetched(subject: string, full: string | null, stored: string, attachments: Record<string, unknown>[] = []) {
+    const received = await receiveOnly(services, inbox, { subject, text: "Read all of this.", attachments });
+    if (full === null) services.messages.delete(received.messageId);
+    else (services.messages.get(received.messageId)!.trust as { content: { text: string } }).content.text = full;
+    await getAdminPool().query("update crm.agent_mail_messages set text = $2 where message_id = $1", [received.messageId, stored]);
+    await startAgentMailJob(received.result.job!, { fetchImpl: services.fetchImpl });
+    const row = await mailRow(received.messageId);
+    return (await getConversation(owner, row.conversation_id!)).messages[0];
+  }
+
+  async function emailFiles(content: string, messageId: string) {
+    const ids = [...content.matchAll(/email(?:-\d+)?\.txt \(chat file id ([0-9a-f-]{36})\)/g)].map((match) => match[1]);
+    const rows = (await getAdminPool().query<{ id: string; name: string; message_id: string | null; conversation_id: string | null }>(
+      "select id, name, message_id, conversation_id from crm.chat_files where id = any($1::uuid[])",
+      [ids],
+    )).rows;
+    assert.equal(rows.length, ids.length);
+    assert.ok(rows.every((row) => row.message_id === messageId && row.conversation_id));
+    return ids.map((id) => rows.find((row) => row.id === id)!);
+  }
+
   it("starts a conversation for the member, imports the attachments and replies once when Orbit Agent finishes", async () => {
     services.attachments.set("att_notes", { bytes: new TextEncoder().encode("Q3 revenue was 1.2m."), type: "text/plain" });
     const email = await deliver(services, inbox, {
@@ -1429,6 +1472,112 @@ describe("email jobs on Orbit Agent", () => {
     await getAdminPool().query("update crm.ai_companions set last_seen_at = now() where user_id = $1", [owner.userId]);
   });
 
+  it("never cuts a long email: what doesn't fit in a message reaches Claude whole in email.txt", async () => {
+    const layout = "Totals:\n    indented  by four, two  spaces\n\tTabbed\tcells\t\there\n\n\n\nafter three blank lines   \n  \n";
+    const text = `Summarise the thread below.\n\n---------- Forwarded message ---------\nFrom: someone@else.test\n${layout}${threadLines(12_000)}\n${layout}THE LAST LINE`;
+    assert.ok(text.length > MESSAGE_MAX);
+    const email = await deliver(services, inbox, { subject: "Long thread", text });
+    const row = await mailRow(email.messageId);
+    const user = (await getConversation(owner, row.conversation_id!)).messages[0];
+    assert.ok(user.content.length <= MESSAGE_MAX);
+    assert.match(user.content, /^Summarise the thread below\.\n\n\[Orbit note:/);
+    assert.match(user.content, /their own words above are the request/);
+    assert.match(
+      user.content,
+      /This email is [\d,]+ characters, more than one message holds, so all of it, forwarded material included, is in email\.txt \(chat file id [0-9a-f-]{36}\)\. Read it to the end with read_chat_file before you answer\./,
+    );
+    assert.doesNotMatch(user.content, /Line 5 of the thread/);
+    assert.deepEqual(user.files, []);
+    const files = await emailFiles(user.content, user.id);
+    assert.deepEqual(files.map((file) => file.name), ["email.txt"]);
+    const whole = await readWhole(owner, files[0].id);
+    assert.equal(whole, emailBody(text));
+    assert.ok(whole.includes(layout));
+    assert.ok(whole.endsWith("THE LAST LINE\n[Forwarded material ends.]"));
+    const run = await runOnMac(mac, services, answer("Here is the summary."));
+    assert.match(run.input.messages[0].text, /is in email\.txt/);
+    assert.match(String(services.repliesTo(email.messageId)[0].body?.text), /^Here is the summary\./);
+  });
+
+  it("reads past what Orbit stores of a very long email, and says so when MachineMail can't send the rest", async () => {
+    const text = `Read all of this.\n\n${threadLines(48_000)}\nTHE LAST LINE`;
+    assert.ok(text.length > STORED_TEXT_MAX);
+    const startLong = (subject: string, available: boolean) => startRefetched(subject, available ? text : null, text.slice(0, STORED_TEXT_MAX));
+
+    const whole = await startLong("Very long", true);
+    const files = await emailFiles(whole.content, whole.id);
+    assert.deepEqual(files.map((file) => file.name), ["email.txt"]);
+    assert.equal(await readWhole(owner, files[0].id), emailBody(text));
+    assert.doesNotMatch(whole.content, /only its first/);
+    assert.match(whole.content, /^\[Orbit note: .*their own words at the start of email\.txt are the request/);
+    await runOnMac(mac, services, answer("Read it all."));
+
+    const partial = await startLong("Very long again", false);
+    assert.match(partial.content, /MachineMail couldn't send the rest of this email, so only its first 1,000,000 characters are here\. Say so in your reply\./);
+    assert.equal(await readWhole(owner, (await emailFiles(partial.content, partial.id))[0].id), emailBody(text.slice(0, STORED_TEXT_MAX)));
+    await runOnMac(mac, services, answer("I only got the first part."));
+  });
+
+  it("reads a huge email whole without it counting against the 10 files and 25 MB a message's attachments get", async () => {
+    const text = `Read every part.\n\n${threadLines(170_000)}\nTHE LAST LINE`;
+    assert.ok(text.length > CONTENT_LIMIT * 2);
+    const attachments = Array.from({ length: 10 }, (_, index) => {
+      const size = index === 0 ? 24 * 1024 * 1024 : 6;
+      services.attachments.set(`att_huge_mail_${index}`, { bytes: new Uint8Array(size).fill(65), type: "text/plain" });
+      return { attachment_id: `att_huge_mail_${index}`, filename: `part-${index}.txt`, size, content_type: "text/plain", content_disposition: "attachment" };
+    });
+    const user = await startRefetched("Huge", text, text.slice(0, STORED_TEXT_MAX), attachments);
+    assert.doesNotMatch(user.content, /Not attached|Attach up to/);
+    assert.equal(user.files.length, 10);
+    const files = await emailFiles(user.content, user.id);
+    assert.deepEqual(files.map((file) => file.name), ["email-1.txt", "email-2.txt", "email-3.txt"]);
+    assert.match(user.content, /is in email-1\.txt \(chat file id [0-9a-f-]{36}\), email-2\.txt \(chat file id [0-9a-f-]{36}\) and email-3\.txt \(chat file id [0-9a-f-]{36}\)\. Read each file to the end/);
+    let read = "";
+    for (const file of files) read += await readWhole(owner, file.id);
+    assert.equal(read, emailBody(text));
+    await runOnMac(mac, services, answer("Read all three parts."));
+    assert.match(String(services.requests.filter((request) => /\/reply$/.test(request.url)).at(-1)?.body?.text), /^Read all three parts\./);
+  });
+
+  it("asks for an OK without saying it got no answer when Claude asked before writing anything", async () => {
+    const quiet = (await createCompany(owner, { name: "Quiet Co", domain: "quiet-co.test" })).body.company;
+    const email = await deliver(services, inbox, { subject: "Quiet", text: "Archive Quiet Co." });
+    const row = await mailRow(email.messageId);
+    const first = await runOnMac(mac, services, answer("", [{ id: "toolu_quiet", name: "archive_records", arguments: { companyIds: [quiet.id] } }]));
+    assert.equal(first.waiting, "toolu_quiet");
+    const text = String(services.repliesTo(email.messageId)[0].body?.text);
+    assert.match(text, /^Needs your OK:\n- Archive 1 record/);
+    assert.doesNotMatch(text, /didn't get an answer/);
+    await stopConversation(owner, row.conversation_id!);
+  });
+
+  it("says Orbit Agent isn't running when a yes arrives while the Mac is off, and replies once it carries on", async () => {
+    const sleepy = (await createCompany(owner, { name: "Sleepy Co", domain: "sleepy-co.test" })).body.company;
+    const email = await deliver(services, inbox, { subject: "Sleepy", text: "Archive Sleepy Co." });
+    const first = await runOnMac(mac, services, answer("I'll archive it.", [{ id: "toolu_sleepy", name: "archive_records", arguments: { companyIds: [sleepy.id] } }]));
+    assert.equal(first.waiting, "toolu_sleepy");
+    await getAdminPool().query("update crm.ai_companions set last_seen_at = now() - interval '2 hours' where user_id = $1", [owner.userId]);
+    process.env.LLM_API_KEY = "test-llm-key";
+    services.decisions.push("approve");
+    const yes = await deliver(services, inbox, { subject: "Re: Sleepy", text: "Yes", threadId: email.threadId });
+    assert.ok((await getAdminPool().query<{ archived_at: Date | null }>("select archived_at from crm.companies where id = $1", [sleepy.id])).rows[0].archived_at);
+    const notices = services.repliesTo(yes.messageId);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].body?.text, OFFLINE_NOTICE);
+    const yesRow = await mailRow(yes.messageId);
+    assert.ok(yesRow.notice_sent_at);
+    assert.equal(yesRow.status, "working");
+    await advanceAgentMail(owner, yesRow.id, { fetchImpl: services.fetchImpl });
+    assert.equal(services.repliesTo(yes.messageId).length, 1);
+
+    await getAdminPool().query("update crm.ai_companions set last_seen_at = now() where user_id = $1", [owner.userId]);
+    await continueSession(first.work, services, mac, first.rest, "Archived Sleepy Co.");
+    const sent = services.repliesTo(yes.messageId);
+    assert.equal(sent.length, 2);
+    assert.match(String(sent[1].body?.text), /^Archived Sleepy Co\./);
+    services.decisions.length = 0;
+  });
+
   it("replies with what went wrong when Orbit Agent isn't paired", async () => {
     const lonely = await createUser("jobs-lonely@orbit.test", "Mark Ridgeon");
     const lonelyServices = fakeServices();
@@ -1656,6 +1805,46 @@ describe("the email approval policy", () => {
       `Done.\n\nDone:\n- Create task: Call Acme\n\nNeeds your OK:\n- Send email: Hello\n  - To: client@acme.test\n  - Hi there\n\n${CONFIRM_PROMPT}\n\nOpen in Orbit: https://orbit.test/?chat=1`,
     );
     assert.doesNotMatch(text, /[\u2013\u2014]/);
+  });
+
+  it("never opens a reply that waits on an OK by saying it got no answer", () => {
+    const pending = [{ id: "b", name: "archive_records", title: "Archive 1 record", lines: ["Old Co"], status: "pending" as const }];
+    const done = [{ id: "a", name: "create_task", title: "Create task: Call Acme", lines: [], status: "done" as const }];
+    for (const final of ["", "  \n"]) {
+      assert.equal(replyText({ final, done: [], pending, link: null }), `Needs your OK:\n- Archive 1 record\n  - Old Co\n\n${CONFIRM_PROMPT}`);
+      assert.match(replyText({ final, done, pending, link: null }), /^Done:\n- Create task: Call Acme\n\nNeeds your OK:/);
+      assert.match(replyText({ final, done: [], pending, link: null, note: ROUNDS_NOTE }), new RegExp(`^${ROUNDS_NOTE}\\n\\nNeeds your OK:`));
+    }
+    assert.equal(replyText({ final: "", done: [], pending: [], link: null }), "I didn't get an answer back.");
+  });
+
+  it("never cuts an email: every character reaches the model, in the message or in files it reads", () => {
+    const at = new Date("2026-11-30T09:00:00Z");
+    const forward = "\n\n---------- Forwarded message ---------\nFrom: x@y.test\n";
+    const cases = [
+      "Short request.",
+      `Please read.${forward}${"a".repeat(MESSAGE_MAX - 25_000)}`,
+      `Please read.${forward}${"b ".repeat(MESSAGE_MAX)}`,
+      `${"c".repeat(MESSAGE_MAX)}${forward}tail`,
+      `Please read.${forward}${"d".repeat(CONTENT_LIMIT * 2 + 10)}`,
+      `x${"\u{1F600}".repeat(CONTENT_LIMIT)}`,
+    ];
+    for (const text of cases) {
+      const body = emailBody(text);
+      const plan = planEmail(text);
+      const message = composeMessage({ text, from_address: MARK, received_at: at, text_cleaned: true }, "orbit@ai-mail.test", [], { plan });
+      assert.ok(message.length <= MESSAGE_MAX, `${text.length} characters fit in a message`);
+      if (plan.files.length === 0) {
+        assert.ok(message.startsWith(`${body}\n\n[Orbit note:`));
+        continue;
+      }
+      assert.equal(plan.files.map((file) => file.text).join(""), body);
+      assert.ok(plan.files.every((file) => file.text.length <= CONTENT_LIMIT && !/[\uD800-\uDBFF]$/.test(file.text)));
+      for (const file of plan.files) assert.ok(message.includes(file.name));
+      if (plan.inline) assert.ok(message.startsWith(`${plan.inline}\n\n[Orbit note:`));
+      if (body.includes("[Forwarded material starts.")) assert.ok(body.endsWith("[Forwarded material ends.]"));
+    }
+    assert.deepEqual(planEmail(cases[4]).files.map((file) => file.name), ["email-1.txt", "email-2.txt", "email-3.txt"]);
   });
 });
 
