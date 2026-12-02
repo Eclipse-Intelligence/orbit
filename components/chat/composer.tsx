@@ -259,7 +259,8 @@ export function ComposerBox({
   agentMention?: boolean;
   historyKey?: string;
 }) {
-  const { viewer, emoji: emojiPrefs } = useChat();
+  const { viewer, emoji: emojiPrefs, subject } = useChat();
+  const docSubject = subject && (subject.kind === "task" || subject.kind === "doc") ? subject : null;
   const [shown, setShown] = useFormatBar(viewer.id, scope);
   const [focused, setFocused] = useState(false);
   const [phoneTools, setPhoneTools] = useState(false);
@@ -464,6 +465,8 @@ export function ComposerBox({
               autoFocus={autoFocus}
               roomMention={roomMention}
               agentMention={agentMention}
+              viewerId={viewer.id}
+              docSubject={docSubject}
               historyKey={historyKey}
               onChange={onChange}
               onSubmit={onSubmit}
@@ -502,7 +505,7 @@ export function ComposerBox({
                 <SmileIcon aria-hidden className="size-3.5 pointer-coarse:size-[18px]" />
               </Button>
             </EmojiPopover>
-            <Button variant="ghost" size="none" aria-label="Mention someone" title="Mention someone" onMouseDown={(event) => event.preventDefault()} onClick={mention} className={iconButton}>
+            <Button variant="ghost" size="none" aria-label={docSubject ? "Mention someone or a doc" : "Mention someone"} title={docSubject ? "Mention someone or a doc" : "Mention someone"} onMouseDown={(event) => event.preventDefault()} onClick={mention} className={iconButton}>
               <AtIcon aria-hidden className="size-3.5 pointer-coarse:size-[18px]" />
             </Button>
             <span aria-hidden className="bg-line-strong mx-1 h-4 w-px shrink-0 max-md:hidden" />

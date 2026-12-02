@@ -51,6 +51,7 @@ import {
 } from "@/lib/chat/types";
 import { discussionHref, readSubject, taskPanelHref } from "@/lib/chat/discussions";
 import { filesTitle } from "@/lib/chat/files";
+import { checkDocMentionsInDb, docIdsIn } from "@/lib/crm/chat-docs";
 import { checkUploads, cleanAttachmentIds, removeChatAttachments } from "@/lib/crm/chat-attachments";
 import { hideLinkPreview, previewsOf, refreshLinkPreviews, type PreviewChange, type PreviewTransport, type StoredPreview } from "@/lib/crm/chat-link-previews";
 import { chatEmoji } from "@/lib/chat/emoji";
@@ -1424,6 +1425,7 @@ export async function postMessage(
       taskId = conversation.kind === "task" ? (conversation.task_id ?? null) : null;
       if (quotedId) await checkQuotable(db, conversation, quotedId);
       await checkRoomMention(db, conversation, parentId, body, format, roomMention);
+      await checkDocMentionsInDb(db, actor, conversation, body, format);
       const tagged = await tagFromDiscussion(db, actor, conversation, peopleMentioned(mentions), writer);
       await assertReachable(db, conversation);
       const via = options.viaWorkflowId ?? null;
@@ -1534,6 +1536,7 @@ export async function editMessage(
       const format = asked ?? current.format;
       const usesRoom = await checkRoomMention(db, conversation, current.parentId, text, format, options.roomMention === true);
       const mentions = memberMentions(text, format, usesRoom);
+      await checkDocMentionsInDb(db, actor, conversation, text, format, docIdsIn(current.body, current.format));
       const before = new Set(current.mentions);
       const tagged = await tagFromDiscussion(
         db,

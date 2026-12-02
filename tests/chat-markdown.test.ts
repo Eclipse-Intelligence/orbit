@@ -37,8 +37,8 @@ describe("chat Markdown", () => {
 
   it("keeps mentions working inside formatting", () => {
     const markup = html(`**${sam} please** and _${priya}_`);
-    assert.match(markup, /<strong class="font-semibold"><span class="[^"]*">@Sam Okafor<\/span> please<\/strong>/);
-    assert.match(markup, /<em><span class="[^"]*">@Priya Nair<\/span><\/em>/);
+    assert.match(markup, /<strong class="font-semibold"><span title="Sam Okafor, teammate" class="mention-chip mention-chip-member"><span aria-hidden="true" class="mention-chip-initials">SO<\/span><span class="mention-chip-name">Sam Okafor<\/span><\/span> please<\/strong>/);
+    assert.match(markup, /<em><span [^>]*class="mention-chip mention-chip-member">.*?Priya Nair<\/span><\/span><\/em>/);
     assert.deepEqual(ids(`**${sam}** and ~~${priya}~~`), [SAM, PRIYA]);
   });
 

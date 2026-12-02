@@ -20,6 +20,7 @@ import {
   loadMarkdown,
   mentionLabels,
   newline,
+  type LabelTag,
   reloadMarkdown,
   resetHistory,
   richField,
@@ -27,7 +28,11 @@ import {
   stateMarkdown,
 } from "@/lib/chat/rich-editor";
 import { tightenAt } from "@/lib/chat/rich-text";
-import type { MentionOption } from "@/lib/crm/mention-search";
+import { rememberDocTitle, useKnownDocTitles } from "@/components/chat/doc-titles";
+import { isAgentMentionId } from "@/lib/assistant/agent-mention";
+import { ORBIT_AGENT_NAME } from "@/lib/authorship";
+import type { ChatSubject } from "@/lib/chat/types";
+import type { TagOption } from "@/lib/crm/mention-search";
 import { liveMentions, type Mention } from "@/lib/mentions";
 import { pickedMention, stripMention } from "@/lib/task-pad";
 
@@ -80,6 +85,23 @@ export function caretToEnd(element: Element | null | undefined) {
   });
 }
 
+export function labelTags(mentions: Mention[], viewerId: string | undefined, docTitle: (id: string) => string | null): LabelTag[] {
+  return mentions.map((mention) => {
+    if (mention.kind === "doc") return { name: mention.name, kind: "doc", shown: docTitle(mention.id) ?? mention.name };
+    if (mention.kind !== "member") return { name: mention.name, kind: mention.kind };
+    if (isAgentMentionId(mention.id)) return { name: mention.name, kind: "member", shown: ORBIT_AGENT_NAME, agent: true };
+    return { name: mention.name, kind: "member", me: Boolean(viewerId) && mention.id.toLowerCase() === viewerId!.toLowerCase() };
+  });
+}
+
+export function freshLabel(name: string, mentions: Mention[], id: string) {
+  const taken = new Set(mentions.filter((mention) => mention.id !== id).map((mention) => mention.name));
+  let label = name.replace(/[[\]\n]/g, " ").trim() || "Untitled";
+  const base = label;
+  for (let count = 2; taken.has(label); count += 1) label = `${base} ${count}`;
+  return label;
+}
+
 function composing(event: KeyboardEvent) {
   return event.isComposing || event.keyCode === 229;
 }
@@ -103,6 +125,8 @@ export default function ChatInput({
   autoFocus,
   roomMention,
   agentMention,
+  viewerId,
+  docSubject,
   onChange,
   onSubmit,
   onBlur,
@@ -122,6 +146,8 @@ export default function ChatInput({
   autoFocus?: boolean;
   roomMention?: boolean;
   agentMention?: boolean;
+  viewerId?: string;
+  docSubject?: ChatSubject | null;
   onChange: (value: string, mentions: Mention[]) => void;
   onSubmit: () => void;
   onBlur?: () => void;
@@ -144,7 +170,10 @@ export default function ChatInput({
   const labels = useRef(new Compartment());
   const aria = useRef(new Compartment());
   const [open, setOpen] = useState<MentionQuery | null>(null);
-  const { options, highlight, setHighlight, clear } = useMentionOptions(open, undefined, roomMention, agentMention);
+  const { options, highlight, setHighlight, clear } = useMentionOptions(open, undefined, roomMention, agentMention, docSubject);
+  const docTitle = useKnownDocTitles();
+  const tags = labelTags(mentions, viewerId, docTitle);
+  const tagsKey = JSON.stringify(tags);
   const listId = `${id}-mentions`;
   const showList = open !== null && options.length > 0;
   const latest = useRef({
@@ -158,7 +187,7 @@ export default function ChatInput({
     open,
     options,
     highlight,
-    pick: (() => undefined) as (option: MentionOption) => void,
+    pick: (() => undefined) as (option: TagOption) => void,
   });
 
   function refresh(state: EditorState, focused: boolean) {
@@ -170,18 +199,20 @@ export default function ChatInput({
     setOpen((current) => (current && next && current.start === next.start && current.end === next.end && current.query === next.query ? current : next));
   }
 
-  function pick(option: MentionOption) {
+  function pick(option: TagOption) {
     const view = viewRef.current;
     if (!view || !open) return;
     const text = view.state.doc.toString();
     const rest = text.slice(open.end);
-    const { inserted, after } = pickedMention(option.name, rest);
+    const name = option.kind === "doc" ? freshLabel(option.name, known.current, option.id) : option.name;
+    const { inserted, after } = pickedMention(name, rest);
     if (option === ROOM_OPTION) picked.current = [...picked.current.slice(-20), ROOM_OPTION];
     else {
+      if (option.kind === "doc") rememberDocTitle(option.id, option.name);
       const chosen: Mention = {
         kind: option.kind,
         id: option.id,
-        name: option.name,
+        name,
       };
       picked.current = [...picked.current.slice(-20), chosen];
       known.current = [...known.current.filter((mention) => mention.id !== option.id), chosen];
@@ -234,7 +265,7 @@ export default function ChatInput({
             enterKeyHint: start.enterKeyHint,
           }),
         ),
-        labels.current.of(mentionLabels.of({ names: [], room: false })),
+        labels.current.of(mentionLabels.of({ tags: [], room: false })),
         aria.current.of(
           contentAttributes({
             expanded: false,
@@ -378,12 +409,12 @@ export default function ChatInput({
     viewRef.current?.dispatch({
       effects: labels.current.reconfigure(
         mentionLabels.of({
-          names: mentions.map((mention) => mention.name),
+          tags: JSON.parse(tagsKey) as LabelTag[],
           room: Boolean(roomMention),
         }),
       ),
     });
-  }, [mentions, roomMention]);
+  }, [tagsKey, roomMention]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

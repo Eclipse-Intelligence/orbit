@@ -2,20 +2,23 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { searchDiscussionDocsAction } from "@/app/(crm)/discussions";
 import { searchMentionsAction } from "@/app/(crm)/search";
-import type { MentionOption } from "@/lib/crm/mention-search";
-import { roomOfferPlace, type MentionKind } from "@/lib/mentions";
+import type { ChatSubject } from "@/lib/chat/types";
+import type { MentionOption, TagOption } from "@/lib/crm/mention-search";
+import { roomOfferPlace, type MentionKind, type TagKind } from "@/lib/mentions";
 import { AGENT_OPTION_DETAIL, ORBIT_AGENT_MENTION_ID, agentOffered } from "@/lib/assistant/agent-mention";
 import { ORBIT_AGENT_NAME } from "@/lib/authorship";
 import { cn } from "@/lib/utils";
 
-const KIND_LABELS: Record<MentionKind, string> = {
+const KIND_LABELS: Record<TagKind, string> = {
   contact: "Contact",
   company: "Company",
   task: "Task",
   opportunity: "Opportunity",
   proposal: "Proposal",
   member: "Teammate",
+  doc: "Doc",
 };
 
 export type MentionQuery = { start: number; end: number; query: string };
@@ -40,17 +43,17 @@ export const AGENT_OPTION: MentionOption = {
   detail: AGENT_OPTION_DETAIL,
 };
 
-export function withAgent(options: MentionOption[], query: string) {
+export function withAgent(options: TagOption[], query: string) {
   const others = options.filter((option) => option.id !== AGENT_OPTION.id);
   if (!query.trim()) return [AGENT_OPTION, ...others];
   const people = others.filter((option) => option.kind === "member").length;
   return [...others.slice(0, people), AGENT_OPTION, ...others.slice(people)];
 }
 
-export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[] | undefined, roomMention: boolean | undefined, agentMention?: boolean) {
+export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[] | undefined, roomMention: boolean | undefined, agentMention?: boolean, docSubject?: ChatSubject | null) {
   const [found, setFound] = useState<{
     query: string;
-    options: MentionOption[];
+    options: TagOption[];
   }>({ query: "", options: [] });
   const [highlight, setHighlight] = useState(0);
 
@@ -58,12 +61,14 @@ export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[
     if (!open) return;
     let live = true;
     const timer = window.setTimeout(() => {
-      void searchMentionsAction(open.query)
-        .then((options) => {
+      const docs = docSubject ? searchDiscussionDocsAction(docSubject, open.query).catch((): TagOption[] => []) : Promise.resolve<TagOption[]>([]);
+      void Promise.all([searchMentionsAction(open.query), docs])
+        .then(([records, docOptions]) => {
           if (!live) return;
+          const options: TagOption[] = kinds ? records.filter((option) => kinds.includes(option.kind)) : [...records, ...docOptions];
           setFound({
             query: open.query,
-            options: kinds ? options.filter((option) => kinds.includes(option.kind)) : options,
+            options,
           });
           setHighlight(0);
         })
@@ -73,7 +78,7 @@ export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[
       live = false;
       window.clearTimeout(timer);
     };
-  }, [open, kinds]);
+  }, [open, kinds, docSubject]);
 
   const searchedNow = Boolean(open && found.query === open.query);
   const searched = searchedNow ? found.options : [];
@@ -99,11 +104,11 @@ export function MentionList({
 }: {
   id: string;
   anchor: RefObject<HTMLElement | null>;
-  options: MentionOption[];
+  options: TagOption[];
   highlight: number;
   kinds?: MentionKind[];
   listPlacement: "above" | "below";
-  onPick: (option: MentionOption) => void;
+  onPick: (option: TagOption) => void;
 }) {
   const list = useRef<HTMLUListElement>(null);
   const [place, setPlace] = useState<CSSProperties | null>(null);
@@ -118,10 +123,15 @@ export function MentionList({
     {
       id: "records",
       label: "Records",
-      items: indexed.filter(({ option }) => option.kind !== "member"),
+      items: indexed.filter(({ option }) => option.kind !== "member" && option.kind !== "doc"),
     },
-  ];
-  const grouped = groups.every((group) => group.items.length > 0);
+    {
+      id: "docs",
+      label: "Docs",
+      items: indexed.filter(({ option }) => option.kind === "doc"),
+    },
+  ].filter((group) => group.items.length > 0);
+  const grouped = groups.length > 1;
   const active = Math.min(highlight, options.length - 1);
 
   useEffect(() => {
@@ -170,7 +180,7 @@ export function MentionList({
     };
   }, [anchor, listPlacement]);
 
-  function optionRow(option: MentionOption, index: number) {
+  function optionRow(option: TagOption, index: number) {
     return (
       <li key={`${option.kind}-${option.id}`} id={mentionOptionId(id, index)} role="option" aria-selected={index === active}>
         <button
@@ -194,7 +204,7 @@ export function MentionList({
       ref={list}
       id={id}
       role="listbox"
-      aria-label={kinds ? "Tag a contact or company" : "Tag a person or record"}
+      aria-label={kinds ? "Tag a contact or company" : options.some((option) => option.kind === "doc") ? "Tag a person, record or doc" : "Tag a person or record"}
       style={place}
       className="bg-popover border-line-strong shadow-overlay pointer-events-auto fixed z-[100] overflow-y-auto overscroll-contain rounded-xl border p-1"
     >

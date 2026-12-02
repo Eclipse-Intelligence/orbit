@@ -50,7 +50,7 @@ function Row({ item }: { item: ChatSavedItem }) {
           <HookCardBody card={message.hook} body={message.body} />
         ) : (
           <>
-            {message.body && <MessageBody body={message.body} format={message.format} viewerId={viewer.id} names={memberNames} everyone={message.everyone} />}
+            {message.body && <MessageBody body={message.body} format={message.format} viewerId={viewer.id} names={memberNames} everyone={message.everyone} conversationId={message.conversationId} />}
             {message.quotedId && <QuotedMessage id={message.quotedId} />}
             <MessageAttachments message={message} />
             <MessageLinks message={message} viewerId={viewer.id} canRemove={!conversation.archived} />

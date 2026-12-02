@@ -12,7 +12,9 @@ import { CrmError } from "@/lib/crm/errors";
 import { readTaskInDb } from "@/lib/crm/tasks";
 import type { Actor, UserActor } from "@/lib/crm/types";
 import { actorForTask } from "@/lib/crm/workspaces";
-import { plainMentions } from "@/lib/mentions";
+import { docMentionIds, plainMentions, replaceDocMentions } from "@/lib/mentions";
+import { AGENT_DOC_UNAVAILABLE, describeDocMentions } from "@/lib/crm/chat-docs";
+import { actorFor } from "@/lib/companion/pairing";
 
 export type DiscussionPost = {
   taskId: string;
@@ -57,10 +59,17 @@ async function askOwner(actor: UserActor, taskId: string, title: string, owner: 
   }).catch((error) => console.error("Couldn't tell the owner about the mention", error instanceof Error ? error.message : error));
 }
 
-async function noteComment(actor: Actor, post: DiscussionPost) {
+async function ownerHears(owner: string | null, workspaceId: string, text: string) {
+  if (docMentionIds(text).length === 0) return text;
+  const reader = owner ? await actorFor(owner, workspaceId).catch(() => null) : null;
+  if (!reader) return replaceDocMentions(text, () => AGENT_DOC_UNAVAILABLE);
+  return describeDocMentions(reader, workspaceId, text);
+}
+
+async function noteComment(post: DiscussionPost, owner: string | null, workspaceId: string) {
   const author = post.writer ? `${post.writer.name} (asked by ${post.message.author.name})` : post.message.author.name;
   const where = post.message.parentId ? ` in the thread ${post.message.parentId}` : "";
-  const text = plainMentions(saidToAgent(post.body));
+  const text = plainMentions(await ownerHears(owner, workspaceId, saidToAgent(post.body)).catch(() => replaceDocMentions(saidToAgent(post.body), () => AGENT_DOC_UNAVAILABLE)));
   if (!text) return;
   await noteToRun(post.taskId, COMMENT_NOTE, `${author}, ${post.message.createdAt}${where}: ${text}`).catch((error) =>
     console.error("Couldn't pass the comment to Orbit Agent", error instanceof Error ? error.message : error),
@@ -76,13 +85,13 @@ export async function taskDiscussionPosted(actor: Actor, post: DiscussionPost): 
     const owner = runOwnerId(task);
     const addressed = !post.quoted && byPerson(actor, post) && addressesAgent(post.body, post.format);
     if (!addressed) {
-      if (!ownPost(actor, post, owner)) await noteComment(actor, post);
+      if (!ownPost(actor, post, owner)) await noteComment(post, owner, task.workspaceId);
       return null;
     }
     if (owner !== actor.userId) {
       const ownerName = owner ? await ownerNameOf(home, owner) : null;
       if (owner) await askOwner(home, post.taskId, task.title, owner, post.message.id, task.workspaceId);
-      await noteComment(actor, post);
+      await noteComment(post, owner, task.workspaceId);
       return worksFor(ownerName);
     }
     await talkToTaskAgent(home, post.taskId, { text: saidToAgent(post.body), threadId: post.message.parentId });

@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { MENTION_CLASS, MentionList, ROOM_OPTION, mentionOptionId, useMentionOptions, type MentionQuery } from "@/components/assistant/mention-list";
-import type { MentionOption } from "@/lib/crm/mention-search";
+import type { TagOption } from "@/lib/crm/mention-search";
 import { liveMentions, roomMentionRanges, tightenMentionPunctuation, type Mention, type MentionKind } from "@/lib/mentions";
 import { pickedMention, stripMention } from "@/lib/task-pad";
 import { cn } from "@/lib/utils";
@@ -94,7 +94,7 @@ export default function MentionInput({
     setOpen(found && !tagged ? found : null);
   }
 
-  function pick(option: MentionOption) {
+  function pick(option: TagOption) {
     if (!open) return;
     const { inserted, after } = pickedMention(option.name, value.slice(open.end), { afterMarkers: markdown });
     const next = `${value.slice(0, open.start)}${inserted}${after}`;

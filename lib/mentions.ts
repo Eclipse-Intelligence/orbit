@@ -1,16 +1,59 @@
 export const MENTION_KINDS = ["contact", "company", "task", "opportunity", "proposal", "member"] as const;
 export type MentionKind = (typeof MENTION_KINDS)[number];
 
-export type Mention = { kind: MentionKind; id: string; name: string };
+export type TagKind = MentionKind | "doc";
+
+export type Mention = { kind: TagKind; id: string; name: string };
+
+export type RecordMention = Mention & { kind: MentionKind };
+
+export const DOC_MENTION_NAME = "Doc";
 
 type MentionPiece = { text: string } | { mention: Mention };
 
-const TOKEN = /@\[([^\]\n]{1,200})\]\((contact|company|task|opportunity|proposal|member):([0-9a-f-]{36})\)/g;
+const TOKEN = /@\[([^\]\n]{1,200})\]\((contact|company|task|opportunity|proposal|member|doc):([0-9a-f-]{36})\)/g;
 
-const LABELS: Record<MentionKind, string> = { contact: "person", company: "company", task: "task", opportunity: "opportunity", proposal: "proposal", member: "teammate" };
+const DOC_TOKEN = /@\[[^\]\n]{1,200}\]\(doc:([0-9a-f-]{36})\)/gi;
+
+const LABELS: Record<TagKind, string> = { contact: "person", company: "company", task: "task", opportunity: "opportunity", proposal: "proposal", member: "teammate", doc: "doc" };
 
 function mentionToken(mention: Mention) {
-  return `@[${mention.name.replace(/[[\]\n]/g, " ").trim()}](${mention.kind}:${mention.id})`;
+  const name = mention.kind === "doc" ? DOC_MENTION_NAME : mention.name.replace(/[[\]\n]/g, " ").trim();
+  return `@[${name}](${mention.kind}:${mention.id})`;
+}
+
+export function docMentionIds(text: string) {
+  return [...new Set([...text.matchAll(DOC_TOKEN)].map((match) => match[1].toLowerCase()))];
+}
+
+export function replaceDocMentions(text: string, replace: (id: string) => string) {
+  return text.replace(DOC_TOKEN, (_whole, id: string) => replace(id.toLowerCase()));
+}
+
+export function editableMentions(body: string, docTitle: (id: string) => string | null | undefined = () => null) {
+  const taken = new Set<string>();
+  const mentions: Mention[] = [];
+  let text = "";
+  for (const piece of splitMentions(body)) {
+    if ("text" in piece) {
+      text += piece.text;
+      continue;
+    }
+    const mention = piece.mention;
+    if (mention.kind !== "doc") {
+      taken.add(mention.name);
+      mentions.push(mention);
+      text += `@${mention.name}`;
+      continue;
+    }
+    const base = docTitle(mention.id.toLowerCase())?.replace(/[[\]\n]/g, " ").trim() || DOC_MENTION_NAME;
+    let name = base;
+    for (let count = 2; taken.has(name); count += 1) name = `${base} ${count}`;
+    taken.add(name);
+    mentions.push({ ...mention, name });
+    text += `@${name}`;
+  }
+  return { text, mentions };
 }
 
 export function splitMentions(text: string): MentionPiece[] {

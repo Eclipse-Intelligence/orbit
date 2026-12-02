@@ -29,7 +29,8 @@ import { CHAT_SAVED_PATH } from "@/lib/chat/routes";
 import { canSaveMessage } from "@/lib/chat/saved";
 import { isLocal } from "@/lib/chat/timeline";
 import type { ChatMessage } from "@/lib/chat/types";
-import { mentionsIn, plainMentions, ROOM_MENTION_MAX_MEMBERS, type Mention } from "@/lib/mentions";
+import { editableMentions, plainMentions, ROOM_MENTION_MAX_MEMBERS, type Mention } from "@/lib/mentions";
+import { knownDocTitle } from "@/components/chat/doc-titles";
 import { cn } from "@/lib/utils";
 import { useChatShare } from "@/stores/chat-share-store";
 import AlertIcon from "@/public/assets/images/companies/sidebar/alert-triangle.svg";
@@ -77,8 +78,9 @@ function EditBox({ message, pane, onDone }: { message: ChatMessage; pane: ChatPa
     onDone();
     window.setTimeout(() => focusComposer(from), 0);
   };
-  const [value, setValue] = useState(() => plainMentions(message.body));
-  const [mentions, setMentions] = useState<Mention[]>(() => mentionsIn(message.body));
+  const [initial] = useState(() => editableMentions(message.body, knownDocTitle));
+  const [value, setValue] = useState(initial.text);
+  const [mentions, setMentions] = useState<Mention[]>(initial.mentions);
   const [saving, setSaving] = useState(false);
   const [removed, setRemoved] = useState<string[]>([]);
   const kept = message.attachments.filter((file) => !removed.includes(file.id));
@@ -322,7 +324,7 @@ function ChatMessageRow({ message, continuation, inThread, pane, fullStamp, high
           <HookCardBody card={message.hook} body={message.body} />
         ) : (
           <>
-            {message.body && <MessageBody body={message.body} format={message.format} viewerId={viewer.id} names={memberNames} everyone={message.everyone} className={cn(error && "text-soft")} />}
+            {message.body && <MessageBody body={message.body} format={message.format} viewerId={viewer.id} names={memberNames} everyone={message.everyone} conversationId={message.conversationId} className={cn(error && "text-soft")} />}
             {message.quotedId && <QuotedMessage id={message.quotedId} />}
             <MessageAttachments message={message} />
             {!local && <MessageLinks message={message} viewerId={viewer.id} canRemove={!readOnly} />}

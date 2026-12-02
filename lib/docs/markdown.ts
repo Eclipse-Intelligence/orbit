@@ -1,4 +1,4 @@
-import { MENTION_KINDS, type Mention, type MentionKind } from "@/lib/mentions";
+import { MENTION_KINDS, type MentionKind, type RecordMention } from "@/lib/mentions";
 import { DOC_TAG_MAX, DOC_TITLE_MAX } from "@/lib/docs/types";
 
 export type ParsedLink = {
@@ -10,7 +10,7 @@ export type ParsedLink = {
   label: string | null;
 };
 
-export type ParsedDoc = { links: ParsedLink[]; tags: string[]; mentions: Mention[] };
+export type ParsedDoc = { links: ParsedLink[]; tags: string[]; mentions: RecordMention[] };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const WIKILINK = /\[\[([^[\]\n]{1,400}?)\]\]/g;
@@ -195,8 +195,8 @@ export function parseLinks(content: string, masked = maskCode(content)): ParsedL
   return links;
 }
 
-export function parseMentions(content: string, masked = maskCode(content)): Mention[] {
-  const seen = new Map<string, Mention>();
+export function parseMentions(content: string, masked = maskCode(content)): RecordMention[] {
+  const seen = new Map<string, RecordMention>();
   for (const match of masked.matchAll(MENTION)) {
     const kind = match[2] as MentionKind;
     if (!(MENTION_KINDS as readonly string[]).includes(kind)) continue;

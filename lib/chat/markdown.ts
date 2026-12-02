@@ -1,4 +1,4 @@
-import { mentionsIn, mentionsRoom, type Mention, type MentionKind } from "@/lib/mentions";
+import { mentionsIn, mentionsRoom, type Mention, type TagKind } from "@/lib/mentions";
 import { trimUrl } from "@/lib/text-links";
 
 export type ChatFormat = "plain" | "markdown";
@@ -29,7 +29,7 @@ type Collect = { marks: MarkRange[]; codes: MarkRange[]; spans: FormatSpan[] } |
 
 type Fence = { open: number; closeAt: number; end: number; closed: boolean };
 
-const MENTION = /@\[([^\]\n]{1,200})\]\((contact|company|task|opportunity|proposal|member):([0-9a-f-]{36})\)/y;
+const MENTION = /@\[([^\]\n]{1,200})\]\((contact|company|task|opportunity|proposal|member|doc):([0-9a-f-]{36})\)/y;
 const URL_AT = /https?:\/\/[^\s<>"]+/iy;
 const LINK_AT = /\[([^[\]\n]{1,500})\]\(((?:https?:\/\/|mailto:)(?:[^\s()<>"]|\([^\s()<>"]*\))+)\)/iy;
 const WORD = /[\p{L}\p{N}]/u;
@@ -60,7 +60,7 @@ function stickyMatch(pattern: RegExp, src: string, at: number) {
 function mentionAt(src: string, at: number, to: number) {
   const found = stickyMatch(MENTION, src, at);
   if (!found || at + found[0].length > to) return null;
-  return { end: at + found[0].length, mention: { name: found[1], kind: found[2] as MentionKind, id: found[3] } };
+  return { end: at + found[0].length, mention: { name: found[1], kind: found[2] as TagKind, id: found[3] } };
 }
 
 function codeSpanAt(src: string, at: number, to: number) {

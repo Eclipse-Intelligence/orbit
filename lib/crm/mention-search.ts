@@ -3,11 +3,13 @@ import { listContacts } from "@/lib/crm/contacts";
 import { listOpportunities } from "@/lib/crm/opportunities";
 import { listTasks } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
-import type { Mention } from "@/lib/mentions";
+import type { Mention, RecordMention } from "@/lib/mentions";
 import { listDocuments } from "@/lib/proposals/documents";
 import { KIND_LABELS, STATUS_LABELS } from "@/lib/proposals/model";
 
-export type MentionOption = Mention & { detail: string | null };
+export type MentionOption = RecordMention & { detail: string | null };
+
+export type TagOption = Mention & { detail: string | null };
 
 const PEOPLE_LIMIT = 5;
 

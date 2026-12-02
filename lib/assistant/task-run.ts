@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { plainMentions } from "@/lib/mentions";
+import { describeDocMentions } from "@/lib/crm/chat-docs";
 import { after } from "next/server";
 import { answerAgentCard, carryOnCheckInsInDb, declinePendingCardsInDb, type AgentAnswer } from "@/lib/assistant/agent";
 import { CONVERSATION_COLUMNS, moveWaiting, sourcesOf, taskRunJob, type AssistantAction, type ConversationRow } from "@/lib/assistant/chat";
@@ -45,7 +46,7 @@ export type TaskRunView = TaskRunBadge & {
   step: string | null;
 };
 
-export type Said = { text: string; threadId: string | null };
+export type Said = { text: string; threadId: string | null; heard?: string };
 
 export type Reached = "started" | "steered" | "answered";
 
@@ -73,11 +74,11 @@ export const MAC_OFFLINE_REASON = "Orbit Agent on your Mac stopped answering.";
 export const MAC_NEVER_CLAIMED = "Your Mac didn't pick it up.";
 
 export function saidRequest(said: Said) {
-  return `${DISCUSSION_ASK}${said.threadId ? ` (in the same thread, threadId ${said.threadId})` : ""}:\n\n${said.text}`;
+  return `${DISCUSSION_ASK}${said.threadId ? ` (in the same thread, threadId ${said.threadId})` : ""}:\n\n${said.heard ?? said.text}`;
 }
 
 export function declinedInDiscussion(said: Said) {
-  return `${DECLINED_IN_DISCUSSION}${said.threadId ? `(in the thread, threadId ${said.threadId}) ` : ""}${said.text}`;
+  return `${DECLINED_IN_DISCUSSION}${said.threadId ? `(in the thread, threadId ${said.threadId}) ` : ""}${said.heard ?? said.text}`;
 }
 
 function requestText(said: Said | null | undefined) {
@@ -401,10 +402,11 @@ export async function talkToTaskAgent(actor: UserActor, taskId: string, said: Sa
   const home = await homeFor(actor, taskId);
   const task = await ownTask(home, taskId, { open: true });
   const provenance = options.provenance ?? personDid("talk_to_task_agent");
+  const heard: Said = { ...said, heard: await describeDocMentions(home, task.workspaceId, said.text) };
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const reached = await reachRun(home, task.id, said, provenance);
+    const reached = await reachRun(home, task.id, heard, provenance);
     if (reached) return reached;
-    if (await startRun(home, task, { said, provenance, via: "discussion", fetchImpl: options.fetchImpl })) return "started";
+    if (await startRun(home, task, { said: heard, provenance, via: "discussion", fetchImpl: options.fetchImpl })) return "started";
   }
   throw new CrmError("conflict", AGENT_BUSY, 409);
 }
