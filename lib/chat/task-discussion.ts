@@ -89,6 +89,18 @@ function withoutTags(body: string, people: TaskPerson[]) {
   return body.replace(MEMBER_TOKEN, (whole, name: string, id: string) => (dropped.has(id.toLowerCase()) ? `@${name}` : whole));
 }
 
+function plainBody(home: UserActor, text: string, people: TaskPerson[]) {
+  const dropped = new Map<string, TaskPerson>();
+  let body = text;
+  for (let outside = newcomers(home, body, people); outside.length > 0; outside = newcomers(home, body, people)) {
+    for (const person of outside) if (!dropped.has(person.id)) dropped.set(person.id, person);
+    const next = withoutTags(body, outside);
+    if (next === body) throw new CrmError("invalid_input", "Couldn't post that message. Mention only people who can see the task.", 400, { field: "text" });
+    body = next;
+  }
+  return { body, untagged: [...dropped.values()] };
+}
+
 async function profileNames(home: UserActor, people: TaskPerson[]) {
   if (people.length === 0) return people;
   const found = await withActor(home, (db) =>
@@ -150,9 +162,7 @@ export async function postTaskDiscussion(actor: UserActor, input: TaskDiscussion
     parentId = thread.root.id;
   }
   const audience = await taskAudience(home, taskId);
-  const outside = newcomers(home, text, audience.people);
-  const untagged = options.mentions === "plain" ? outside : [];
-  const body = untagged.length > 0 ? withoutTags(text, untagged) : text;
+  const { body, untagged } = options.mentions === "plain" ? plainBody(home, text, audience.people) : { body: text, untagged: [] };
   const posted = await postMessage(home, { conversationId, parentId, body, format: "markdown", clientKey: key ?? undefined }, { charge: options.charge });
   return {
     posted: !posted.duplicate,

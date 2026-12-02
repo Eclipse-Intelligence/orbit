@@ -254,6 +254,42 @@ describe("task discussions for agents", () => {
     assert.deepEqual(outsider.notTagged, ["Zed Outside"]);
   });
 
+  it("never lets a post over MCP mention anyone outside the task, however the names are built", async () => {
+    const task = await newTask("Mention corpus", mark, sam);
+    const a = priya.userId;
+    const b = ada.userId;
+    const corpus = [
+      `hi @[x@](member:${a})[Bob](member:${b})`,
+      `hi @[@](member:${a})[Bob](member:${b})`,
+      `hi @[x @](member:${a})[Bob](member:${b})`,
+      `@[x@](member:${a})[y@](member:${a})[Bob](member:${b})`,
+      `@[@](member:${a})[@](member:${b})[Bob](member:${a})`,
+      `**@[x@](member:${a})[Bob](member:${b})** and ${tag(sam)}`,
+      `- @[x@](member:${a})[Bob](member:${b})`,
+      `> @[a@](member:${b})[Bob](member:${a})`,
+      `${tag(priya)}${tag(ada)}`,
+    ];
+    const before = await participants(task.id);
+    const read = await ok<Read>(mark, "read_next_action_discussion", { id: task.id });
+    const allowed = new Set(read.people.map((person) => person.id));
+    for (const text of corpus) {
+      const posted = await ok<Posted>(mark, "post_next_action_discussion", { id: task.id, text });
+      const stored = await sql<{ mentions: string[] }>("select mentions::text[] as mentions from crm.chat_messages where id = $1", [posted.message.id]);
+      for (const id of stored[0].mentions) assert.ok(allowed.has(id), `${text} mentioned ${id}`);
+      assert.deepEqual(await participants(task.id), before, text);
+      for (const name of posted.notTagged ?? []) assert.ok(["Priya Nair", "Ada Admin"].includes(name), name);
+      assert.ok((posted.notTagged ?? []).length > 0, text);
+    }
+    assert.deepEqual(await alertsFor(priya), []);
+    assert.deepEqual(await alertsFor(ada), []);
+  });
+
+  it("says on the card when it couldn't check who would be tagged", async () => {
+    const args = { taskId: "00000000-0000-4000-8000-00000000dead", text: `${tag(priya)} hello` };
+    const card = describeAction("post_task_discussion", args, await recordNames(mark, [args], ["post_task_discussion"]));
+    assert.deepEqual(card.lines, ["Tags: couldn't check", args.text]);
+  });
+
   it("names everyone the assistant would tag on the approval card, then tags them when approved", async () => {
     const task = await newTask("Book the Halden workshop", mark, sam);
     const args = { taskId: task.id, text: `${tag(priya)} ${tag(sam)} can you both make Tuesday?` };

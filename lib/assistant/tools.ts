@@ -4375,15 +4375,17 @@ const TOOL_LIST: AssistantTool[] = [
     details: async (actor, args) => {
       const taskId = str(args.taskId);
       if (!isUuid(taskId)) return {};
-      const tags = await taskDiscussionTags(actor, { taskId, text: args.text }).catch(() => []);
+      const tags = await taskDiscussionTags(actor, { taskId, text: args.text }).catch(() => null);
+      if (!tags) return { [`${taskId.toLowerCase()}:tags_unknown`]: "yes" };
       return tags.length > 0 ? { [`${taskId.toLowerCase()}:tags`]: tags.map((person) => person.name).join(", ") } : {};
     },
     describe: (args, name) => {
       const taskId = str(args.taskId);
       const tags = detail(name, `${taskId.toLowerCase()}:tags`);
+      const unknown = detail(name, `${taskId.toLowerCase()}:tags_unknown`);
       return {
         title: titled(str(args.threadId) ? "Reply on task" : "Post on task", name(taskId)),
-        lines: [...(tags ? [`Tags ${tags}`] : []), str(args.text)],
+        lines: [...(unknown ? ["Tags: couldn't check"] : tags ? [`Tags ${tags}`] : []), str(args.text)],
       };
     },
     run: async (actor, args, context) =>
