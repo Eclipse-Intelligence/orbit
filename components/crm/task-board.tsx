@@ -106,6 +106,7 @@ export default function TaskBoard({
         if (result.error) {
           forget(task.id);
           setError(moveError(task.title, result));
+          if (result.shown) router.refresh();
           return;
         }
         router.refresh();

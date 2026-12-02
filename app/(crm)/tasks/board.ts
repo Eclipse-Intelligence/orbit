@@ -60,7 +60,7 @@ export async function setTaskStatusAction(id: string, status: TaskStatus, option
     refresh();
     return { task: result.body.task };
   } catch (error) {
-    if (error instanceof CrmError && error.status === 403) return { error: error.message, shown: true };
+    if (error instanceof CrmError && (error.status === 403 || error.status === 400)) return { error: error.message, shown: true };
     return { error: actionError(error).error ?? "Couldn't move the task. Try again." };
   }
 }
