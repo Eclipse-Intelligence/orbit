@@ -543,7 +543,7 @@ describe("handing a task to Orbit Agent", () => {
     await cancelCompanionJob(mark, chatWork.job.id);
   });
 
-  it("sends one Needs you push per run", async () => {
+  it("sends one Needs you push per card", async () => {
     await savePushSubscription(mark, { endpoint: "https://web.push.apple.com/mark-phone", keys: { p256dh: "BKey", auth: "auth" } }, "iPhone");
     const sent: string[] = [];
     const send = async (_subscription: unknown, payload: string) => {
@@ -552,8 +552,8 @@ describe("handing a task to Orbit Agent", () => {
     const created = await task(mark, "Reply to Corvid");
     await handTaskToAgent(mark, created.id);
     const work = await claimJob(auth);
-    assert.equal(await notifyNeedsYou(mark, work.job.conversationId, work.job.id, { send }), true);
-    assert.equal(await notifyNeedsYou(mark, work.job.conversationId, work.job.id, { send }), false);
+    assert.equal(await notifyNeedsYou(mark, work.job.conversationId, work.job.id, "card-1", { send }), true);
+    assert.equal(await notifyNeedsYou(mark, work.job.conversationId, work.job.id, "card-1", { send }), false);
     assert.equal(sent.length, 1);
     const payload = JSON.parse(sent[0]) as { title: string; body: string; url: string };
     assert.equal(payload.title, "Orbit Agent needs you");
@@ -562,9 +562,9 @@ describe("handing a task to Orbit Agent", () => {
     await stopTaskRun(mark, created.id);
     await handTaskToAgent(mark, created.id);
     const next = await claimJob(auth);
-    assert.equal(await notifyNeedsYou(mark, next.job.conversationId, next.job.id, { send }), true);
+    assert.equal(await notifyNeedsYou(mark, next.job.conversationId, next.job.id, "card-1", { send }), true);
     assert.equal(sent.length, 2);
-    assert.equal(await notifyNeedsYou(sam, next.job.conversationId, next.job.id, { send }), false, "nobody else can claim the push");
+    assert.equal(await notifyNeedsYou(sam, next.job.conversationId, next.job.id, "card-2", { send }), false, "nobody else can claim the push");
     await stopTaskRun(mark, created.id);
     await sql("delete from crm.push_subscriptions where user_id = $1", [mark.userId]);
   });

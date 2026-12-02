@@ -11,6 +11,7 @@ import type { Viewer } from "@/components/crm/viewer";
 import { taskTaggedAction } from "@/app/(crm)/discussions";
 import type { TitleHere } from "@/lib/crm/task-title";
 import type { Task } from "@/lib/crm/types";
+import { useTaskAgentRefresh } from "@/hooks/use-task-agent-refresh";
 
 const NO_MEMBERS: AssignableMember[] = [];
 
@@ -49,6 +50,7 @@ export default function RecordTasks({
   const panelTask = listed ?? (kept && kept.id === panelId ? kept : null);
   const [tagged, setTagged] = useState<{ id: string; people: string[] } | null>(null);
   const openCount = tasks.filter((task) => !done.has(task.id) && !task.completedAt).length;
+  useTaskAgentRefresh(tasks);
 
   useEffect(() => {
     onCount?.(openCount);

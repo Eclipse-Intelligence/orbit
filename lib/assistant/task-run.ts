@@ -15,7 +15,7 @@ import { iso, isUuid } from "@/lib/crm/mutate";
 import { readTaskChecklist } from "@/lib/crm/task-checklist";
 import { taskDetail } from "@/lib/crm/task-detail";
 import { readTaskInDb, updateTaskInDb } from "@/lib/crm/tasks";
-import type { Task, UserActor } from "@/lib/crm/types";
+import type { Task, TaskAgentState, UserActor } from "@/lib/crm/types";
 import { actorForTask } from "@/lib/crm/workspaces";
 import { query, type Db } from "@/lib/db/pool";
 
@@ -278,6 +278,22 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
     output,
     offerId: found.state.offer_id,
   };
+}
+
+export const AGENT_STATE_LOOKUP_MAX = 200;
+
+export async function taskAgentStates(actor: UserActor, taskIds: string[]): Promise<Record<string, TaskAgentState>> {
+  const ids = [...new Set(taskIds.filter((id) => typeof id === "string" && isUuid(id)).map((id) => id.toLowerCase()))].slice(0, AGENT_STATE_LOOKUP_MAX);
+  if (ids.length === 0) return {};
+  const found = await withActor(actor, (db) =>
+    db.query<{ task_id: string; state: TaskAgentState }>(
+      `select ar.task_id, ar.state from crm.task_agent_runs ar
+       join crm.tasks t on t.id = ar.task_id
+       where ar.task_id = any($1::uuid[]) and t.completed_at is null and t.archived_at is null`,
+      [ids],
+    ),
+  );
+  return Object.fromEntries(found.rows.map((row) => [row.task_id, row.state]));
 }
 
 async function runOutput(home: UserActor, taskId: string, messageId: string) {

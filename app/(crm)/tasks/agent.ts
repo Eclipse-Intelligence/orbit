@@ -14,6 +14,7 @@ import {
   handTaskToAgent,
   postTaskRunOutput,
   stopTaskRun,
+  taskAgentStates,
   taskRunView,
   type TaskRunView,
 } from "@/lib/assistant/task-run";
@@ -22,7 +23,7 @@ import { pushClickUpTask } from "@/lib/crm/clickup";
 import { CrmError } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import { TASKS_PATH } from "@/lib/crm/task-views";
-import type { UserActor } from "@/lib/crm/types";
+import type { TaskAgentState, UserActor } from "@/lib/crm/types";
 import { actorForTask } from "@/lib/crm/workspaces";
 
 type RunResult = { run?: TaskRunView | null; error?: string };
@@ -49,6 +50,17 @@ export async function taskRunAction(taskId: string): Promise<RunResult> {
   if (typeof user === "string") return { error: user };
   try {
     return { run: await taskRunView(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't load Orbit Agent. Try again.") };
+  }
+}
+
+export async function taskAgentStatesAction(taskIds: string[]): Promise<{ states?: Record<string, TaskAgentState>; error?: string }> {
+  if (!Array.isArray(taskIds)) return { error: "Couldn't load Orbit Agent. Try again." };
+  const user = await getUserActor();
+  if (!user) return { error: "Sign in again." };
+  try {
+    return { states: await taskAgentStates(user, taskIds.filter((id): id is string => typeof id === "string")) };
   } catch (error) {
     return { error: failed(error, "Couldn't load Orbit Agent. Try again.") };
   }
