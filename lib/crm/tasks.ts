@@ -688,6 +688,7 @@ export async function createTaskInDb(
     taskAlerts(db, actor, null, task, provenance);
     return (await withViewerLinksInDb(db, actor, [task]))[0];
   } catch (error) {
+    if (isPgError(error) && error.code === "23503" && error.constraint === "tasks_column_fk") throw new CrmError("conflict", COLUMN_GONE, 409, { field: "column" });
     taskConstraintError(error);
   }
 }

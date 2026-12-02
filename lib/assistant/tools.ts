@@ -153,7 +153,7 @@ import { directTaskSql } from "@/lib/crm/task-access";
 import { logActivity } from "@/lib/crm/activities";
 import { CHECKLIST_ACTIONS, changeTaskChecklist, readChecklistChange, readTaskChecklist } from "@/lib/crm/task-checklist";
 import { TASK_STATUS_LABELS, UNKNOWN_TASK_STATUS } from "@/lib/crm/task-status";
-import { listTaskColumns } from "@/lib/crm/task-columns";
+import { listTaskColumns, resolveColumnInDb } from "@/lib/crm/task-columns";
 import {
   ACTIVITY_TYPES,
   ACCOUNT_HEALTH,
@@ -880,10 +880,19 @@ const DESCRIPTION_LINE_MAX = 160;
 
 const ID_FIELDS = new Set(["companyId", "contactId", "ownerId", "stageId", "primaryContactId", "taskId", "opportunityId", "boardId", "cardId", "workflowId"]);
 
-function statusLines(args: Args) {
+const TASK_COLUMN_KEY = "task:column";
+
+async function columnDetails(actor: UserActor, args: Args): Promise<Record<string, string>> {
+  const column = optionalStr(args.column);
+  if (!column) return {};
+  const found = await withActor(actor, (db) => resolveColumnInDb(db, actor.workspaceId, column)).catch(() => null);
+  return found ? { [TASK_COLUMN_KEY]: found.name } : {};
+}
+
+function statusLines(args: Args, name: Names) {
   const status = oneOf(args.status, TASK_STATUSES);
   const column = optionalStr(args.column);
-  if (column) return [`Column: ${column}`];
+  if (column) return [`Column: ${detail(name, TASK_COLUMN_KEY) || column}`];
   return status ? [`Column: ${TASK_STATUS_LABELS[status]}`] : [];
 }
 
@@ -4109,6 +4118,7 @@ const TOOL_LIST: AssistantTool[] = [
     },
     details: async (actor, args) => ({
       [TASK_SELF_KEY]: actor.userId,
+      ...(await columnDetails(actor, args)),
       ...(args.sendToClickUp !== false && (await getClickUpPicker(actor).catch(() => null)) ? { [TASK_CLICKUP_KEY]: "yes" } : {}),
     }),
     describe: (args, name) => ({
@@ -4117,7 +4127,7 @@ const TOOL_LIST: AssistantTool[] = [
         ...fieldLines(args, { companyId: "Company", contactId: "Contact", opportunityId: "Opportunity", ownerId: "Owner" }, name),
         ...firstDueLines(taskTimingLines(args, name, null, true), args),
         ...fieldLines(args, { description: "Detail", priority: "Priority" }),
-        ...statusLines(args),
+        ...statusLines(args, name),
         ...(Object.keys(taskLinkArgs(args)).length === 0 ? ["Linked by name when created"] : []),
         ...taskEmailLines(args),
         ...repeatLines(args),
@@ -4198,7 +4208,7 @@ const TOOL_LIST: AssistantTool[] = [
     },
     details: async (actor, args) => {
       if (args.schedule !== undefined && args.schedule !== null) return scheduleDetails(actor, args.schedule);
-      const details = await taskOwnerDetails(actor, args.taskId);
+      const details = { ...(await taskOwnerDetails(actor, args.taskId)), ...(await columnDetails(actor, args)) };
       const taskId = str(args.taskId);
       if (isUuid(taskId) && isUuid(str(args.activityId))) {
         const offer = (await taskDoneOffers(actor, [taskId]).catch(() => [])).find((item) => item.activityId === str(args.activityId).toLowerCase());
@@ -4236,7 +4246,7 @@ const TOOL_LIST: AssistantTool[] = [
           ...(args.activityId !== undefined && detail(name, `${id}:after`) ? [detail(name, `${id}:after`)] : []),
           ...taskTimingLines(args, name, current),
           ...fieldLines(args, { priority: "Priority", description: "Detail" }),
-          ...statusLines(args),
+          ...statusLines(args, name),
           ...clearedLines(args, { description: "Detail" }),
           ...fieldLines(args, { ownerId: "Owner" }, name),
           ...clearedLines(args, { ownerId: "Owner" }),

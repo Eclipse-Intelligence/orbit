@@ -302,6 +302,7 @@ declare
   v_task crm.tasks;
   v_state text;
   v_placed text;
+  v_skipped uuid;
   v_column text;
 begin
   select c.task_id into v_conversation.task_id from crm.assistant_conversations c where c.id = p_conversation;
@@ -340,7 +341,7 @@ begin
     delete from crm.task_agent_runs where task_id = v_task.id;
     return;
   end if;
-  select r.placed into v_placed from crm.task_agent_runs r where r.task_id = v_task.id;
+  select r.placed, r.skipped_column into v_placed, v_skipped from crm.task_agent_runs r where r.task_id = v_task.id;
   insert into crm.task_agent_runs (task_id, state, changed_at) values (v_task.id, v_state, now())
   on conflict (task_id) do update
     set state = excluded.state,
@@ -349,11 +350,13 @@ begin
   if v_column is null then
     update crm.task_agent_runs set placed = null, skipped_column = null
     where task_id = v_task.id and (placed is not null or skipped_column is not null);
-  elsif v_column is distinct from v_placed then
-    if private.move_task_for_agent(v_task.id, v_column, v_conversation.user_id) then
+  elsif v_column is distinct from v_placed or v_skipped is not null then
+    if v_column is not distinct from v_placed and v_task.column_id is distinct from v_skipped then
+      update crm.task_agent_runs set skipped_column = null where task_id = v_task.id;
+    elsif private.move_task_for_agent(v_task.id, v_column, v_conversation.user_id) then
       update crm.task_agent_runs set placed = v_column, skipped_column = null where task_id = v_task.id;
     else
-      update crm.task_agent_runs set skipped_column = v_task.column_id where task_id = v_task.id;
+      update crm.task_agent_runs set placed = v_column, skipped_column = v_task.column_id where task_id = v_task.id;
     end if;
   end if;
 end;
@@ -377,8 +380,7 @@ declare
 begin
   for v_run in
     select r.task_id from crm.task_agent_runs r
-    where private.task_agent_column(r.state) is not null
-      and private.task_agent_column(r.state) is distinct from r.placed
+    where r.skipped_column is not null
     order by r.task_id
     limit 500
   loop
@@ -386,15 +388,16 @@ begin
       continue;
     end if;
     v_column := null;
+    v_skipped := null;
     select private.task_agent_column(r.state), r.skipped_column into v_column, v_skipped
     from crm.task_agent_runs r
-    where r.task_id = v_run.task_id and private.task_agent_column(r.state) is distinct from r.placed;
-    if v_column is null then
+    where r.task_id = v_run.task_id;
+    if v_skipped is null then
       continue;
     end if;
     select coalesce(t.owner_id, t.created_by_user_id), t.column_id into v_user, v_now from crm.tasks t where t.id = v_run.task_id;
-    if v_skipped is not null and v_now is distinct from v_skipped then
-      update crm.task_agent_runs set placed = v_column, skipped_column = null where task_id = v_run.task_id;
+    if v_column is null or v_now is distinct from v_skipped then
+      update crm.task_agent_runs set skipped_column = null where task_id = v_run.task_id;
       continue;
     end if;
     if v_user is not null and private.move_task_for_agent(v_run.task_id, v_column, v_user) then
@@ -507,6 +510,7 @@ begin
    and endpoint.archived_at is null
    and endpoint.enabled
    and (events.event_type = any(endpoint.events) or '*' = any(endpoint.events));
+  update crm.task_agent_runs r set skipped_column = v_todo.id where r.skipped_column = p_column;
   delete from crm.task_columns where id = p_column;
   update crm.task_columns c
   set position = ranked.position

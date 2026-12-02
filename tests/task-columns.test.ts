@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { PATCH as restPatchTask } from "@/app/api/v1/tasks/[id]/route";
 import { GET as restListTasks, POST as restCreateTask } from "@/app/api/v1/tasks/route";
 import { GET as restListColumns } from "@/app/api/v1/task-columns/route";
-import { runTool } from "@/lib/assistant/tools";
+import { describeAction, recordNames, runTool } from "@/lib/assistant/tools";
 import { TASK_RUN_OFFERED } from "@/lib/assistant/task-run-guard";
 import { answerTaskRunCard, closeTaskFromAgentOffer, handTaskToAgent, stopTaskRun } from "@/lib/assistant/task-run";
 import { cancelCompanionJob } from "@/lib/companion/jobs";
@@ -250,6 +250,10 @@ describe("task columns", () => {
     try {
       const task = await make(mark, "Kind fallback", { column: "doing" });
       assert.equal(task.columnId, doing.id);
+      const byKind = { taskId: task.id, column: "doing" };
+      assert.ok(describeAction("update_task", byKind, await recordNames(mark, [byKind], ["update_task"])).lines.includes("Column: In progress"));
+      const byId = { title: "Card by id", column: doing.id, sendToClickUp: false };
+      assert.ok(describeAction("create_task", byId, await recordNames(mark, [byId], ["create_task"])).lines.includes("Column: In progress"));
       assert.equal((await updateTask(mark, task.id, { column: "WAITING" })).body.task.status, "waiting");
       assert.deepEqual((await listTasks(mark, { column: "waiting", query: "Kind fallback" })).data.map((item) => item.id), [task.id]);
     } finally {
@@ -681,6 +685,54 @@ describe("Orbit Agent moves the task between columns", () => {
     assert.deepEqual(run, [{ placed: "waiting", skipped_column: null }]);
     await query("select private.place_task_agent_runs()");
     assert.equal(await column(created.id), "Parked by hand");
+  });
+
+  it("keeps a person's drag after a move skipped at queued, when the run then starts working", async () => {
+    const elsewhere = named(await addTaskColumn(owner, { name: "Parked at queued" }), "Parked at queued");
+    const created = await handed("Skipped at queued");
+    const conversation = await sql<{ id: string }>("select id from crm.assistant_conversations where task_id = $1", [created.id]);
+    await sql("update crm.task_agent_runs set placed = null where task_id = $1", [created.id]);
+    const holder = await getAdminPool().connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from crm.tasks where id = $1 for no key update", [created.id]);
+      await sql("select private.sync_task_agent_run($1)", [conversation[0].id]);
+      await holder.query("commit");
+    } finally {
+      holder.release();
+    }
+    const skipped = await sql<{ placed: string | null; skipped: boolean }>("select placed, skipped_column is not null as skipped from crm.task_agent_runs where task_id = $1", [created.id]);
+    assert.deepEqual(skipped, [{ placed: "doing", skipped: true }]);
+    await updateTask(owner, created.id, { column: elsewhere.id }, { provenance: PROVENANCE });
+    const work = await claimJob(auth);
+    await work.open();
+    assert.equal((await getTask(owner, created.id)).withAgent?.state, "working");
+    assert.equal(await column(created.id), "Parked at queued");
+    await query("select private.place_task_agent_runs()");
+    assert.equal(await column(created.id), "Parked at queued");
+    assert.equal((await agentMoves(created.id)).length, 1);
+  });
+
+  it("still makes a skipped move when the task only left its column because the column was removed", async () => {
+    const doomed = named(await addTaskColumn(owner, { name: "Soon removed" }), "Soon removed");
+    const created = await handed("Column removed under a skip");
+    const work = await claimJob(auth);
+    await work.open();
+    await updateTask(owner, created.id, { column: doomed.id }, { provenance: PROVENANCE });
+    const holder = await getAdminPool().connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from crm.tasks where id = $1 for no key update", [created.id]);
+      await work.ask({ toolUseId: "removed-card", toolName: "mcp__orbit__create_task", input: { title: "Call them" } });
+      await holder.query("commit");
+    } finally {
+      holder.release();
+    }
+    assert.equal(await column(created.id), "Soon removed");
+    await removeTaskColumn(owner, doomed.id);
+    assert.equal(await column(created.id), "To do");
+    await query("select private.place_task_agent_runs()");
+    assert.equal(await column(created.id), "Waiting");
   });
 
   it("shows an agent's move in recent changes as Orbit Agent, asked by the owner, and the owner can still undo it", async () => {
