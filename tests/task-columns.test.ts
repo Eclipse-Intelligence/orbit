@@ -158,6 +158,26 @@ describe("task columns", () => {
     assert.deepEqual(audit.map((row) => row.event_type), ["task_column.created", "task_column.updated"]);
   });
 
+  it("adds a column at the place asked for, never before To do, and at the end when the place is past it or not whole", async () => {
+    const names = async () => (await columnsOf(ridgeon)).map((column) => column.name);
+    const start = await names();
+    assert.deepEqual(start, ["To do", "Doing", "Waiting"]);
+    const added = [await freshColumn(ridgeon, "Triage", 1)];
+    assert.deepEqual(await names(), ["To do", "Triage", "Doing", "Waiting"]);
+    added.push(await freshColumn(ridgeon, "Before", 0));
+    assert.deepEqual(await names(), ["To do", "Before", "Triage", "Doing", "Waiting"]);
+    added.push(await freshColumn(ridgeon, "Check", 4));
+    assert.deepEqual(await names(), ["To do", "Before", "Triage", "Doing", "Check", "Waiting"]);
+    added.push(await freshColumn(ridgeon, "Last", 99));
+    added.push(await freshColumn(ridgeon, "Half", 1.5));
+    assert.deepEqual(await names(), ["To do", "Before", "Triage", "Doing", "Check", "Waiting", "Last", "Half"]);
+    assert.deepEqual((await columnsOf(ridgeon)).map((column) => column.position), [0, 1, 2, 3, 4, 5, 6, 7]);
+    const audit = await sql<{ changes: { after: { position: number } } }>("select changes from crm.audit_events where entity_id = $1", [added[2].id]);
+    assert.equal(audit[0]?.changes.after.position, 4);
+    for (const column of added) await removeTaskColumn(ridgeon, column.id);
+    assert.deepEqual(await names(), start);
+  });
+
   it("keeps columns to their workspace: nobody reads, changes or uses another workspace's columns", async () => {
     const own = await freshColumn(ridgeon, "Mark only");
     assert.ok(!(await columnsOf(mark)).some((column) => column.id === own.id));

@@ -32,7 +32,7 @@ export function useColumnReorder<T extends { id: string }>({
   orderedRef: RefObject<T[]>;
   first?: number;
   canStart: () => boolean;
-  onDrop: (next: T[], previous: T[]) => void;
+  onDrop: (next: T[], previous: T[], columnId: string) => void;
 }) {
   const [preview, setPreview] = useState<T[] | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -104,7 +104,7 @@ export function useColumnReorder<T extends { id: string }>({
         setDragId(null);
         setPreview(null);
         if (result !== "drop" || !next) return;
-        onDrop(next, previous);
+        onDrop(next, previous, columnId);
       },
     });
   }
@@ -115,7 +115,7 @@ export function useColumnReorder<T extends { id: string }>({
     const from = current.findIndex((column) => column.id === columnId);
     const to = from + direction;
     if (from < first || to < first || to >= current.length) return;
-    onDrop(reorderColumns(current, from, to), current);
+    onDrop(reorderColumns(current, from, to), current, columnId);
   }
 
   return { preview, dragId, active, begin, shift };

@@ -136,7 +136,7 @@ export function BoardColumn({
         onReorderStart(event);
       }}
       className={cn(
-        "border-sidebar-border bg-sidebar-accent flex max-h-full min-h-0 flex-col gap-1.5 rounded-xl border p-1.5 select-none [-webkit-touch-callout:none]",
+        "group/column border-sidebar-border bg-sidebar-accent flex max-h-full min-h-0 flex-col gap-1.5 rounded-xl border p-1.5 select-none [-webkit-touch-callout:none]",
         onReorderStart ? "cursor-grab" : "cursor-default",
         collapsed ? "w-40" : "w-64",
         dragging && "cursor-grabbing opacity-70 ring-1 ring-white/15",
