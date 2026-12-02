@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { panelHandsOver } from "@/lib/assistant/task-run-labels";
 import { describe, it } from "node:test";
 import {
   SHORTCUTS,
@@ -125,7 +126,7 @@ describe("keyboard shortcuts", () => {
   });
 
   it("lets Tasks keys fall through on other pages", () => {
-    for (const id of ["task-open", "task-done", "task-remind", "task-undo", "task-collapse", "task-move"]) {
+    for (const id of ["task-open", "task-done", "task-remind", "task-undo", "task-collapse", "task-move", "task-hand"]) {
       const shortcut = SHORTCUT_BY_ID.get(id)!;
       assert.equal(shortcut.rowKey, undefined, id);
       assert.equal(shortcut.target, undefined, id);
@@ -140,6 +141,15 @@ describe("keyboard shortcuts", () => {
     assert.ok(ids({ key: "z" }).includes("capture-undo"));
     assert.ok(ids({ key: "d" }).includes("calendar-day"));
     assert.ok(ids({ key: "E" }).includes("task-done"), "Caps Lock E still counts");
+  });
+
+  it("hands a task over with A only from an open panel that can take it", () => {
+    const ready = { open: true, busy: false, inThread: false, concluding: false, handable: true };
+    assert.equal(panelHandsOver(ready), true);
+    for (const blocked of [{ open: false }, { busy: true }, { inThread: true }, { concluding: true }, { handable: false }]) {
+      assert.equal(panelHandsOver({ ...ready, ...blocked }), false, JSON.stringify(blocked));
+    }
+    assert.ok(matchingShortcuts(key({ key: "a" }), true).some((shortcut) => shortcut.id === "add-person"), "a closed panel leaves A to the page");
   });
 
   it("builds list search links that keep filters and reset paging", () => {

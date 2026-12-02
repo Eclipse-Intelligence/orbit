@@ -33,6 +33,7 @@ import { TASK_PARAM } from "@/lib/chat/discussions";
 import { companyHref } from "@/lib/crm/hrefs";
 import { groupTasksByDue, tasksHref } from "@/lib/crm/task-views";
 import type { Company, Task, TaskBoardColumn, TaskLayout, TaskView } from "@/lib/crm/types";
+import { useTaskAgentRefresh } from "@/hooks/use-task-agent-refresh";
 import { cn } from "@/lib/utils";
 
 const MAX_WINDOW_PAGES = 20;
@@ -248,6 +249,7 @@ export default function ActionsScreen({
   if (listed && listed !== kept) setKept(listed);
   const panelTask = listed ?? (kept && kept.id === panelId ? kept : null);
   const missing = Boolean(panelId) && !panelTask && !switchTo;
+  useTaskAgentRefresh([...allTasks, openTask]);
 
   useEffect(() => {
     if (switchTo) window.location.replace(switchTo);

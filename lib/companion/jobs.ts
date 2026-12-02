@@ -1,7 +1,7 @@
 import { EXPIRED, TASK_RUN_AGENT_VERSION, type AgentProvider, type CompanionEnding, type CompanionJob, type CompanionRequest, type CompanionSource, type CompanionToolResult, type GrantedPermission } from "@/companion/src/protocol";
 import { findTool, isWriteCall, runTool, toolJson } from "@/lib/assistant/tools";
 import { untrustedToken } from "@/lib/assistant/untrusted";
-import { refusedInTaskRun } from "@/lib/assistant/task-run-guard";
+import { notifyTaskRunEndedLater, refusedInTaskRun } from "@/lib/assistant/task-run-guard";
 import { versionBefore } from "@/companion/src/release";
 import { actorFor, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
@@ -119,6 +119,7 @@ async function expireStale(db: Db, actor: UserActor, except: string | null = nul
 
 function answerLater(actor: UserActor, expired: Expired[]) {
   if (expired.length === 0) return;
+  notifyTaskRunEndedLater(actor, expired.map((row) => row.conversationId));
   void import("@/lib/assistant/chat")
     .then(async ({ continueSteersLater }) => {
       const seen = new Set<string>();

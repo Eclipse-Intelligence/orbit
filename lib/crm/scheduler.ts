@@ -389,7 +389,8 @@ export async function handleCronRequest(
     console.error("Chat attachment sweep failed", error);
   }
   try {
-    await query("select private.expire_stale_task_runs()");
+    const { sweepStaleTaskRuns } = await import("@/lib/assistant/task-run-guard");
+    await sweepStaleTaskRuns();
   } catch (error) {
     console.error("Task run sweep failed", error);
   }

@@ -704,7 +704,7 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
   const placed = await placeCard(auth, jobId, conversationId, permission.toolUseId, async () => shown, permission.callId ?? permission.toolUseId);
   if ("existing" in placed) return answerExisting(placed.existing, jobId);
   if (email) emailContinuesLater(actor, jobId);
-  if (job.task_run) notifyNeedsYouLater(actor, conversationId, jobId);
+  if (job.task_run) notifyNeedsYouLater(actor, conversationId, jobId, permission.toolUseId);
   return { decision: null };
 }
 
@@ -785,7 +785,7 @@ async function orbitPermission(
     return { decision };
   }
   if (job.agent_mail_id) emailContinuesLater(actor, jobId);
-  if (job.task_run) notifyNeedsYouLater(actor, conversationId, jobId);
+  if (job.task_run) notifyNeedsYouLater(actor, conversationId, jobId, call.id);
   return { decision: null };
 }
 

@@ -30,7 +30,7 @@ import { createAgent, createUser, queryAsUser, reapplyMigrationsFrom, resetDatab
 import { claimJob, pairMac } from "@/tests/agent-helpers";
 
 const PROVENANCE = { operation: "test", source: "web" } as const;
-const MIGRATION = "20270326100000_task_columns.sql";
+const MIGRATION = "20270327100000_task_columns.sql";
 
 let mark: UserActor;
 let ridgeon: UserActor;

@@ -1,5 +1,6 @@
 import { ORBIT_AGENT_NAME, type ActorKind } from "@/lib/authorship";
 import { cn } from "@/lib/utils";
+import OrbitAgentIcon from "@/public/assets/images/assistant/orbit-agent.svg";
 import PlugIcon from "@/public/assets/images/settings/plug.svg";
 
 const MARK_SIZES = { xs: "size-4 text-[8px]", sm: "size-5 text-[9px]", md: "size-6 text-[10px]", lg: "size-7 text-[10.5px]" } as const;
@@ -15,12 +16,12 @@ export function AgentMark({ className, size = "sm", decorative = false }: { clas
       aria-label={decorative ? undefined : ORBIT_AGENT_NAME}
       title={decorative ? undefined : ORBIT_AGENT_NAME}
       className={cn(
-        "bg-surface-selected text-primary inline-flex shrink-0 items-center justify-center rounded-full leading-none font-semibold",
+        "inline-flex shrink-0 items-center justify-center rounded-full bg-foreground text-background",
         MARK_SIZES[size],
         className,
       )}
     >
-      OA
+      <OrbitAgentIcon aria-hidden className="size-[68%]" />
     </span>
   );
 }

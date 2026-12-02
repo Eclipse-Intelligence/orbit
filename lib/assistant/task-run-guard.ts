@@ -1,18 +1,25 @@
 import { after } from "next/server";
+import { sendAlert } from "@/lib/alerts";
 import { resolveToolCall } from "@/lib/assistant/tools";
 import { taskPanelHref } from "@/lib/chat/discussions";
+import { actorFor } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
 import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
+import { actorForWorkspace } from "@/lib/crm/workspaces";
 import { query } from "@/lib/db/pool";
 import { ORBIT_AGENT_NAME } from "@/lib/authorship";
-import { pushToUser, type PushSender } from "@/lib/push";
+import { publishLiveBatch } from "@/lib/docs/live/broadcast";
+import { personTopic, type AlertMessage } from "@/lib/docs/live/protocol";
+import type { PushSender } from "@/lib/push";
 
 export const TASK_RUN_NO_COMPLETE = "Orbit Agent can't complete tasks. The user closes them.";
 export const TASK_RUN_OFFERED =
   "Orbit Agent can't complete tasks, so Orbit has offered the user to close this one. Don't ask again: finish with a short summary of what you did and anything left for them.";
 export const TASK_RUN_NO_UNDO = "Orbit Agent can't undo changes while working on a task.";
 export const NEEDS_YOU_TITLE = `${ORBIT_AGENT_NAME} needs you`;
+export const FINISHED_TITLE = `${ORBIT_AGENT_NAME} finished`;
+export const COULDNT_FINISH_TITLE = `${ORBIT_AGENT_NAME} couldn't finish`;
 
 type Args = Record<string, unknown>;
 
@@ -73,32 +80,125 @@ export async function closeOfferReply(actor: UserActor, taskId: string) {
   return open.rows.length > 0 ? openChecklistRefusal(open.rows) : TASK_RUN_NO_COMPLETE;
 }
 
-export async function notifyNeedsYou(actor: UserActor, conversationId: string, jobId: string, options: { send?: PushSender } = {}) {
-  const claimed = await withActor(actor, async (db) => {
-    const result = await db.query<{ task_id: string; title: string }>(
-      `update crm.assistant_conversations c set task_pushed_job_id = $2
-       from crm.tasks t
-       where c.id = $1 and c.user_id = $3 and t.id = c.task_id
-         and c.task_pushed_job_id is distinct from $2
-       returning c.task_id, t.title`,
-      [conversationId, jobId, actor.userId],
-    );
-    return result.rows[0] ?? null;
-  });
-  if (!claimed) return false;
-  await pushToUser(actor, { title: NEEDS_YOU_TITLE, body: claimed.title, url: taskPanelHref(claimed.task_id), tag: `task-run:${claimed.task_id}` }, { send: options.send });
+type AlertOptions = { send?: PushSender };
+
+type RunTask = { task_id: string; title: string; workspace_id: string };
+
+async function alertTaskRun(actor: UserActor, task: RunTask, title: string, key: string | null, options: AlertOptions) {
+  const home = await actorForWorkspace(actor, task.workspace_id).catch(() => null);
+  if (!home) return false;
+  const href = taskPanelHref(task.task_id);
+  const result = await sendAlert(
+    home,
+    { ...(key ? { key } : {}), title, body: task.title, url: href, tag: `task-run:${task.task_id}`, source: "task", bell: { title, body: task.title, href } },
+    { send: options.send },
+  );
+  if (result.skipped) return false;
+  const payload: AlertMessage = { source: "task" };
+  await publishLiveBatch([{ topic: personTopic(home.userId), event: "alert", payload }]).catch(() => undefined);
   return true;
 }
 
-export function notifyNeedsYouLater(actor: UserActor, conversationId: string, jobId: string) {
-  const work = () =>
-    notifyNeedsYou(actor, conversationId, jobId).catch((error) => {
-      console.error("Couldn't send the Orbit Agent push", error instanceof Error ? error.message : error);
-      return false;
-    });
+export async function notifyNeedsYou(actor: UserActor, conversationId: string, jobId: string, cardId: string, options: AlertOptions = {}) {
+  const waiting = await withActor(actor, async (db) => {
+    const result = await db.query<RunTask>(
+      `select c.task_id, t.title, c.workspace_id
+       from crm.assistant_conversations c
+       join crm.tasks t on t.id = c.task_id and t.workspace_id = c.workspace_id
+       where c.id = $1 and c.user_id = $2 and c.task_run_job_id = $3 and c.task_run_state = 'running'
+         and t.completed_at is null and t.archived_at is null
+         and coalesce(t.owner_id, t.created_by_user_id) = c.user_id`,
+      [conversationId, actor.userId, jobId],
+    );
+    return result.rows[0] ?? null;
+  });
+  if (!waiting) return false;
+  return alertTaskRun(actor, waiting, NEEDS_YOU_TITLE, `task-run-needs-you:${jobId}:${cardId}`, options);
+}
+
+export async function notifyTaskRunEnded(actor: UserActor, conversationId: string, options: AlertOptions = {}) {
+  const ended = await withActor(actor, async (db) => {
+    const result = await db.query<RunTask & { task_run_state: string; task_run_job_id: string }>(
+      `select c.task_id, t.title, c.workspace_id, c.task_run_state, c.task_run_job_id
+       from crm.assistant_conversations c
+       join crm.tasks t on t.id = c.task_id and t.workspace_id = c.workspace_id
+       where c.id = $1 and c.user_id = $2 and c.task_run_job_id is not null
+         and c.task_run_state in ('done', 'failed', 'offline')
+         and t.completed_at is null and t.archived_at is null
+         and coalesce(t.owner_id, t.created_by_user_id) = c.user_id`,
+      [conversationId, actor.userId],
+    );
+    return result.rows[0] ?? null;
+  });
+  if (!ended) return false;
+  const title = ended.task_run_state === "done" ? FINISHED_TITLE : COULDNT_FINISH_TITLE;
+  return alertTaskRun(actor, ended, title, `task-run-ended:${ended.task_run_job_id}`, options);
+}
+
+type SweptRun = { user_id?: unknown; workspace_id?: unknown; conversation_id?: unknown };
+
+export type EndedRun = { user_id: string; workspace_id: string; conversation_id: string };
+
+const SWEEP_ALERTS_AT_ONCE = 4;
+
+function isSwept(row: SweptRun): row is EndedRun {
+  return typeof row.user_id === "string" && typeof row.workspace_id === "string" && typeof row.conversation_id === "string";
+}
+
+const UNDEFINED_FUNCTION = "42883";
+
+export async function expireStaleTaskRuns(): Promise<EndedRun[]> {
   try {
-    after(work);
-  } catch {
-    void work();
+    const swept = await query<SweptRun>("select * from private.end_stale_task_runs()");
+    return swept.rows.filter(isSwept);
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code !== UNDEFINED_FUNCTION) throw error;
+    await query("select private.expire_stale_task_runs()");
+    return [];
   }
+}
+
+export async function alertEndedRuns(ended: EndedRun[], options: AlertOptions = {}) {
+  const queue = [...ended];
+  let alerted = 0;
+  const worker = async () => {
+    for (let row = queue.shift(); row; row = queue.shift()) {
+      const owner = await actorFor(row.user_id, row.workspace_id).catch(() => null);
+      if (owner && (await notifyTaskRunEnded(owner, row.conversation_id, options).catch(failedAlert))) alerted += 1;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SWEEP_ALERTS_AT_ONCE, queue.length) }, worker));
+  return alerted;
+}
+
+export async function sweepStaleTaskRuns() {
+  const ended = await expireStaleTaskRuns();
+  if (ended.length > 0) later(() => alertEndedRuns(ended));
+  return ended.length;
+}
+
+function failedAlert(error: unknown) {
+  console.error("Couldn't send the Orbit Agent alert", error instanceof Error ? error.message : error);
+  return false;
+}
+
+function later(work: () => Promise<unknown>) {
+  const guarded = () => work().catch(failedAlert);
+  try {
+    after(guarded);
+  } catch {
+    void guarded();
+  }
+}
+
+export function notifyNeedsYouLater(actor: UserActor, conversationId: string, jobId: string, cardId: string) {
+  later(() => notifyNeedsYou(actor, conversationId, jobId, cardId));
+}
+
+export function notifyTaskRunEndedLater(actor: UserActor, conversationIds: string[]) {
+  const ids = [...new Set(conversationIds)];
+  if (ids.length === 0) return;
+  later(async () => {
+    for (const conversationId of ids) await notifyTaskRunEnded(actor, conversationId).catch(failedAlert);
+  });
 }

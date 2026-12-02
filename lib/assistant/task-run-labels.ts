@@ -52,3 +52,7 @@ export function workingFor(since: string | null, now: number) {
   const minutes = Math.max(1, Math.round((now - new Date(since).getTime()) / 60_000));
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
+
+export function panelHandsOver(panel: { open: boolean; busy: boolean; inThread: boolean; concluding: boolean; handable: boolean }) {
+  return panel.open && !panel.busy && !panel.inThread && !panel.concluding && panel.handable;
+}
