@@ -326,10 +326,14 @@ async function seriesChain(seriesId: string) {
   return found.rows;
 }
 
+function ownsSeriesOf(task: Task, userId: string) {
+  return (task.repeat?.ownerId ?? task.repeat?.creatorId ?? null) === userId;
+}
+
 export async function seriesHandsToAgent(actor: UserActor, taskId: string): Promise<boolean | null> {
   const home = await homeFor(actor, taskId);
   const task = await withActor(home, (db) => readTaskInDb(db, home, taskId));
-  if (!task || !task.seriesId || task.workspaceId !== home.workspaceId || !seesTaskRun(task, home.userId)) return null;
+  if (!task || !task.seriesId || task.workspaceId !== home.workspaceId || !seesTaskRun(task, home.userId) || !ownsSeriesOf(task, home.userId)) return null;
   const above = (await seriesChain(task.seriesId)).filter((row) => row.above).map((row) => row.series_id);
   const found = await withActor(home, (db) =>
     db.query("select 1 from crm.task_series_agent where user_id = $1 and series_id = any($2::uuid[]) limit 1", [home.userId, above]),
@@ -341,6 +345,7 @@ export async function setSeriesHandsToAgent(actor: UserActor, taskId: string, on
   const home = await homeFor(actor, taskId);
   const task = await ownTask(home, taskId, { open: on });
   if (!task.seriesId) throw new CrmError("invalid_input", NOT_REPEATING, 400);
+  if (on && !ownsSeriesOf(task, home.userId)) throw new CrmError("forbidden", ONLY_OWNER_RUN, 403);
   const chain = await seriesChain(task.seriesId);
   await withActor(home, async (db) => {
     if (!on) {

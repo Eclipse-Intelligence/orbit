@@ -316,6 +316,8 @@ describe("Orbit Agent getting around", () => {
     await stopTaskRun(mark, markNext);
     await updateTask(mark, markNext, { ownerId: priya.userId }, { provenance: PROVENANCE });
     assert.equal(await handOccurrenceToAgent(markNext), "skipped", "once Priya owns it, Mark's option hands nothing over");
+    assert.equal(await seriesHandsToAgent(priya, markNext), null, "the assignee of one handed-on repeat doesn't get the series option");
+    await assert.rejects(setSeriesHandsToAgent(priya, markNext, true), refusal("forbidden"));
     assert.equal((await sql("select 1 from crm.assistant_conversations where task_id = $1 and user_id = $2", [markNext, priya.userId])).length, 0);
     void priyaAuth;
   });
