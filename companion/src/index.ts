@@ -225,7 +225,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
   });
   const earlier = [...running.values()].filter((work) => work.conversationId === job.conversationId);
   running.set(job.id, { api, cancel, conversationId: job.conversationId, done });
-  log(`Answering on ${job.request.model}…`);
+  log(job.taskRun ? `Working on a task on ${job.request.model}…` : `Answering on ${job.request.model}…`);
   try {
     for (const work of earlier) work.cancel.abort();
     await Promise.all(earlier.map((work) => work.done));

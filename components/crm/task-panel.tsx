@@ -11,6 +11,7 @@ import type { AssignableMember } from "@/components/crm/assignee-picker";
 import { activateRow } from "@/components/shortcuts/keyboard-list";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
+import TaskAgent from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
@@ -353,6 +354,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     </div>
                   )}
                   {done && closedAfter && <ClosedAfter reason={closedAfter} />}
+                  {!outcome && <TaskAgent task={task} viewerId={viewer.id} done={done} />}
                   {looksDone && !done && !outcome && <LooksDoneCard task={task} offer={looksDone} handlers={looksDoneHandlers} canChange={canChange} />}
                   {outcome && outcomeHandlers ? (
                     <TaskOutcomeForm

@@ -1,0 +1,158 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+import { getUserActor } from "@/lib/auth/user";
+import type { AgentAnswer } from "@/lib/assistant/agent";
+import { AssistantError } from "@/lib/assistant/types";
+import {
+  answerTaskRunCard,
+  closeTaskFromAgentOffer,
+  dismissTaskRunOutput,
+  handTaskToAgent,
+  postTaskRunOutput,
+  stopTaskRun,
+  taskRunView,
+  type TaskRunView,
+} from "@/lib/assistant/task-run";
+import { clickupToken } from "@/lib/clickup";
+import { pushClickUpTask } from "@/lib/crm/clickup";
+import { CrmError } from "@/lib/crm/errors";
+import { isUuid } from "@/lib/crm/mutate";
+import { dismissTaskDoneOffer } from "@/lib/crm/task-done";
+import { TASKS_PATH } from "@/lib/crm/task-views";
+import type { UserActor } from "@/lib/crm/types";
+import { actorForTask } from "@/lib/crm/workspaces";
+
+type RunResult = { run?: TaskRunView | null; error?: string };
+
+async function signedIn(taskId: unknown): Promise<UserActor | string> {
+  if (typeof taskId !== "string" || !isUuid(taskId)) return "Couldn't find that task. Try again.";
+  const user = await getUserActor();
+  return user ?? "Sign in again.";
+}
+
+function failed(error: unknown, fallback: string) {
+  if (error instanceof CrmError || error instanceof AssistantError) return error.message;
+  console.error(fallback, error);
+  return fallback;
+}
+
+function refresh() {
+  revalidatePath(TASKS_PATH);
+  revalidatePath("/calendar");
+}
+
+export async function taskRunAction(taskId: string): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    return { run: await taskRunView(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't load Orbit Agent. Try again.") };
+  }
+}
+
+export async function handTaskToAgentAction(taskId: string): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    const run = await handTaskToAgent(user, taskId);
+    refresh();
+    return { run };
+  } catch (error) {
+    return { error: failed(error, "Couldn't hand it to Orbit Agent. Try again.") };
+  }
+}
+
+export async function stopTaskRunAction(taskId: string): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    const run = await stopTaskRun(user, taskId);
+    refresh();
+    return { run };
+  } catch (error) {
+    return { error: failed(error, "Couldn't stop Orbit Agent. Try again.") };
+  }
+}
+
+export async function answerTaskRunCardAction(taskId: string, cardId: string, answer: AgentAnswer): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  if (typeof cardId !== "string" || !cardId) return { error: "Couldn't send that. Try again." };
+  try {
+    await answerTaskRunCard(user, taskId, cardId, {
+      approve: answer?.approve === true,
+      always: answer?.always === true,
+      answers: answer?.answers && typeof answer.answers === "object" ? answer.answers : undefined,
+      variant: answer?.variant === "send" ? "send" : undefined,
+    });
+    refresh();
+    return { run: await taskRunView(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't send that. Try again.") };
+  }
+}
+
+export async function postTaskRunOutputAction(taskId: string, messageId: string): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    await postTaskRunOutput(user, taskId, String(messageId));
+    return { run: await taskRunView(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't post it. Try again.") };
+  }
+}
+
+export async function dismissTaskRunOutputAction(taskId: string, messageId: string): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    await dismissTaskRunOutput(user, taskId, String(messageId));
+    return { run: await taskRunView(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't dismiss it. Try again.") };
+  }
+}
+
+function pushLater(actor: UserActor, taskId: string) {
+  if (!clickupToken()) return;
+  try {
+    after(async () => {
+      try {
+        await pushClickUpTask(actor, taskId);
+      } catch (error) {
+        console.error("ClickUp push failed", error);
+      }
+    });
+  } catch (error) {
+    console.error("ClickUp push failed", error);
+  }
+}
+
+export async function closeFromAgentOfferAction(taskId: string): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    await closeTaskFromAgentOffer(user, taskId);
+    pushLater(await actorForTask(user, taskId), taskId);
+    refresh();
+    return { run: await taskRunView(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't close the task. Try again.") };
+  }
+}
+
+export async function dismissAgentOfferAction(taskId: string, offerId: string): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    await dismissTaskDoneOffer(await actorForTask(user, taskId), String(offerId));
+    refresh();
+    return { run: await taskRunView(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't save. Try again.") };
+  }
+}

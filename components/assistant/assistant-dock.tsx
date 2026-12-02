@@ -170,7 +170,7 @@ const ACTION_STATUS: Record<AssistantAction["status"], string> = {
 
 const GROUP_PREVIEW = 5;
 
-type Answer = (action: AssistantAction, answer: AgentAnswer) => Promise<void>;
+export type Answer = (action: AssistantAction, answer: AgentAnswer) => Promise<void>;
 
 function statusTone(status: AssistantAction["status"]) {
   return cn(
@@ -345,7 +345,7 @@ function QuestionFields({ questions, picks, onChange, disabled }: { questions: A
   );
 }
 
-function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: Answer }) {
+export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: Answer }) {
   const agent = action.agent!;
   const [picks, setPicks] = useState<Picks>({});
   const [sending, setSending] = useState(false);

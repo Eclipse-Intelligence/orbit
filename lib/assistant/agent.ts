@@ -37,6 +37,7 @@ import type { ToolCall } from "@/lib/assistant/types";
 import { approvalNote, turnContext } from "@/lib/assistant/prompt";
 import { ACTION_ALTERNATIVES, findTool, isWriteCall, resolveToolCall, runTool, toolJson, toolLabel } from "@/lib/assistant/tools";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
+import { TASK_RUN_NO_COMPLETE, TASK_RUN_OFFERED, completedTaskId, completesTask, notifyNeedsYouLater, offerToCloseFromRun, runTaskOf, ticksRunChecklist } from "@/lib/assistant/task-run-guard";
 import { ORBIT_NOTICE_MODEL, addEvents, companionJob as jobOf, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
 import { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX } from "@/lib/agent-mail/limits";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
@@ -573,7 +574,7 @@ async function ownedDocs(db: Db, actor: UserActor, ids: string[]) {
   return new Set(result.rows.map((row) => row.id));
 }
 
-async function runOrbitWrite(actor: UserActor, input: { call: ToolCall; card: AssistantAction; variant?: "send"; source?: "email"; unattended?: boolean; fence: string }) {
+async function runOrbitWrite(actor: UserActor, input: { call: ToolCall; card: AssistantAction; variant?: "send"; source?: "email"; unattended?: boolean; automatic?: boolean; fence: string }) {
   const { call, card } = input;
   const alternative = input.variant ? ACTION_ALTERNATIVES[card.name] : undefined;
   const chosen = alternative && alternative.key === input.variant ? alternative : undefined;
@@ -587,7 +588,7 @@ async function runOrbitWrite(actor: UserActor, input: { call: ToolCall; card: As
   })) as Record<string, unknown> | null;
   const failed = Boolean(output && typeof output === "object" && "error" in output);
   const content = toolJson({
-    ...(input.unattended ? {} : { approved: approvalNote(new Date()) }),
+    ...(input.unattended || input.automatic ? {} : { approved: approvalNote(new Date()) }),
     ...(output && typeof output === "object" && !Array.isArray(output) ? output : { result: output }),
     ...(chosen ? { note: `The user chose ${chosen.label}, so this ran ${chosen.tool} instead of ${card.name}.` } : {}),
   });
@@ -701,6 +702,7 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
   const placed = await placeCard(auth, jobId, conversationId, permission.toolUseId, async () => shown, permission.callId ?? permission.toolUseId);
   if ("existing" in placed) return answerExisting(placed.existing, jobId);
   if (email) emailContinuesLater(actor, jobId);
+  if (job.task_run) notifyNeedsYouLater(actor, conversationId, jobId);
   return { decision: null };
 }
 
@@ -724,7 +726,7 @@ async function takeEmailRound(db: Db, mailId: string) {
 async function orbitPermission(
   auth: AuthenticatedCompanion,
   jobId: string,
-  job: { conversation_id: string; agent_mail_id: string | null; switches: JobSwitches | null },
+  job: { conversation_id: string; agent_mail_id: string | null; switches: JobSwitches | null; task_run: boolean },
   permission: CompanionPermission,
   name: string,
 ): Promise<{ decision: CompanionDecision | null }> {
@@ -736,6 +738,11 @@ async function orbitPermission(
   const switches = { multiWorkspace: job.switches?.multiWorkspace === true, eclipse: job.switches?.eclipse === true, linear: job.switches?.linear === true, mcp: job.switches?.mcp === true };
   const refused = (await refusedWrites(actor, [call], switches)).get(call.id);
   if (refused) return { decision: { behavior: "deny", message: toolJson(refused) } };
+  const runTask = job.task_run ? await runTaskOf(actor, conversationId) : null;
+  if (job.task_run && completesTask(name, withoutMarkers(permission.input))) {
+    const offered = runTask !== null && completedTaskId(name, withoutMarkers(permission.input)) === runTask && (await offerToCloseFromRun(actor, runTask).catch(() => false));
+    return { decision: { behavior: "deny", message: toolJson({ error: offered ? TASK_RUN_OFFERED : TASK_RUN_NO_COMPLETE }) } };
+  }
   const rows = await conversationRows(actor, conversationId);
   const proposed = await actionCard(actor, call, rows);
   const card = permission.subagent ? { ...proposed, lines: [...proposed.lines, SUBAGENT_LINE] } : proposed;
@@ -743,6 +750,7 @@ async function orbitPermission(
   const agent: AgentCard = { jobId, kind: "orbit", call: { name, arguments: call.function.arguments }, ...(permission.subagent ? { subagent: true } : {}) };
   const executed = withoutMarkers(permission.input);
   const unattended = await editsWithoutApproval(actor, name, executed).catch(() => false);
+  const ticking = !unattended && runTask !== null && ticksRunChecklist(name, executed, runTask);
   const resolved = resolveToolCall(name, executed);
   const allowed =
     !unattended &&
@@ -757,13 +765,13 @@ async function orbitPermission(
     ));
   const placed = await placeCard(auth, jobId, conversationId, call.id, async (db) => {
     const running: AssistantAction = { ...card, status: "running", startedAt: new Date().toISOString(), agent };
-    if (unattended) return { ...running, unattended: true };
+    if (unattended || ticking) return { ...running, unattended: true };
     if (allowed && (await takeEmailRound(db, job.agent_mail_id!))) return running;
     return { ...card, status: "pending", agent };
   });
   if ("existing" in placed) return answerExisting(placed.existing, jobId);
   if (placed.card.status === "running") {
-    const outcome = await runOrbitWrite(actor, { call, card: placed.card, source: unattended ? undefined : "email", unattended, fence });
+    const outcome = await runOrbitWrite(actor, { call, card: placed.card, source: unattended || ticking ? undefined : "email", unattended, automatic: ticking, fence });
     const decision: CompanionDecision = { behavior: "allow" };
     await withActor(actor, async (db) => {
       await storeResult(db, actor, conversationId, jobId, call.id, name, outcome.content);
@@ -772,6 +780,7 @@ async function orbitPermission(
     return { decision };
   }
   if (job.agent_mail_id) emailContinuesLater(actor, jobId);
+  if (job.task_run) notifyNeedsYouLater(actor, conversationId, jobId);
   return { decision: null };
 }
 
@@ -837,7 +846,7 @@ export async function answerAgentCard(
     if (card.status === "expired") throw new CrmError("conflict", CARD_GONE, 409);
     if (card.status !== "pending") throw new CrmError("conflict", "That card has already been answered.", 409);
     const agent = card.agent;
-    const job = await db.query<{ status: string; finished: boolean }>("select status, finished_at is not null as finished from crm.ai_companion_jobs where id = $1", [agent.jobId]);
+    const job = await db.query<{ status: string; finished: boolean; task_run: boolean }>("select status, finished_at is not null as finished, task_run from crm.ai_companion_jobs where id = $1", [agent.jobId]);
     if (!job.rows[0] || job.rows[0].status !== "running" || job.rows[0].finished) {
       await patchCard(db, row.id, input.id, { status: "expired", result: EXPIRED });
       return { state: "expired" };
@@ -846,6 +855,10 @@ export async function answerAgentCard(
       if (!agent.call) {
         const decision: CompanionDecision = { behavior: "deny", message: CANT_RUN };
         return { state: "settled", actions: await patchCard(db, row.id, input.id, { status: "failed", result: CANT_RUN, agent: { decision } }) };
+      }
+      if (job.rows[0].task_run && completesTask(agent.call.name, args(agent.call.arguments))) {
+        const decision: CompanionDecision = { behavior: "deny", message: toolJson({ error: TASK_RUN_NO_COMPLETE }) };
+        return { state: "settled", actions: await patchCard(db, row.id, input.id, { status: "failed", result: TASK_RUN_NO_COMPLETE, agent: { decision } }) };
       }
       if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [agent.jobId, options.agentMailId]);
       const actions = await patchCard(db, row.id, input.id, { status: "running", startedAt: new Date().toISOString() });

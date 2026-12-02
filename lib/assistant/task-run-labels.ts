@@ -1,0 +1,33 @@
+import type { TaskRunBadge, TaskRunState } from "@/lib/assistant/task-run";
+
+export const TASK_RUN_LABELS: Record<TaskRunState, string> = {
+  queued: "Queued",
+  working: "Working",
+  needs_you: "Needs you",
+  failed: "Couldn't finish",
+  offline: "Mac offline",
+  stopped: "Stopped",
+  done: "Finished",
+  looks_done: "Looks done",
+};
+
+export const MAC_NOT_RUNNING = "Orbit Agent on your Mac isn't running. It starts when your Mac is back.";
+
+export function runOwnerId(task: { ownerId: string | null; createdByUserId: string | null }) {
+  return task.ownerId ?? task.createdByUserId;
+}
+
+export function taskRunLabel(badge: TaskRunBadge) {
+  const label = TASK_RUN_LABELS[badge.state];
+  return badge.state === "needs_you" && badge.approvals > 0 ? `${label} · ${badge.approvals} ${badge.approvals === 1 ? "approval" : "approvals"}` : label;
+}
+
+export function taskRunActive(state: TaskRunState) {
+  return state === "queued" || state === "working" || state === "needs_you";
+}
+
+export function workingFor(since: string | null, now: number) {
+  if (!since) return null;
+  const minutes = Math.max(1, Math.round((now - new Date(since).getTime()) / 60_000));
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}

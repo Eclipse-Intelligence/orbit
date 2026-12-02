@@ -33,6 +33,8 @@ import { usePageFocus } from "@/stores/page-context-store";
 import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 import CheckIcon from "@/public/assets/images/assistant/check.svg";
 import ChatIcon from "@/public/assets/images/chat/chat.svg";
+import { TaskRunBadgeMark } from "@/components/crm/task-run-chip";
+import type { TaskRunBadge } from "@/lib/assistant/task-run";
 import ContactIcon from "@/public/assets/images/companies/sidebar/book-closed.svg";
 import OpportunityIcon from "@/public/assets/images/companies/sidebar/clipboard.svg";
 import ClockIcon from "@/public/assets/images/mail/clock.svg";
@@ -167,6 +169,7 @@ function ActionTask({
   outcome = null,
   outcomeHandlers,
   looksDone = null,
+  agentRun = null,
   closedAfter = null,
   looksDoneHandlers,
 }: {
@@ -196,6 +199,7 @@ function ActionTask({
   outcome?: { focus: boolean; saving: boolean; outcomeId: string } | null;
   outcomeHandlers?: OutcomeHandlers;
   looksDone?: TaskDoneOffer | null;
+  agentRun?: TaskRunBadge | null;
   closedAfter?: TaskClosedAfter | null;
   looksDoneHandlers?: LooksDoneHandlers;
 }) {
@@ -390,6 +394,11 @@ function ActionTask({
                 )}
               </div>
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 @xl:max-w-[55%] @xl:shrink @xl:flex-nowrap @xl:justify-end">
+                {agentRun && !completed && (
+                  <span className="pointer-events-none relative flex shrink-0">
+                    <TaskRunBadgeMark badge={agentRun} />
+                  </span>
+                )}
                 {comments > 0 && (
                   <span className="caption-style text-subtle flex shrink-0 items-center gap-1 tabular-nums" title={comments === 1 ? "1 comment" : `${comments} comments`}>
                     <ChatIcon aria-hidden className="size-3" />
