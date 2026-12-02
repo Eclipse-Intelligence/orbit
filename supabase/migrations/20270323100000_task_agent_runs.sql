@@ -175,6 +175,10 @@ security definer
 set search_path = ''
 as $$
 begin
+  update crm.assistant_conversations
+  set task_run_dismissed_job_id = task_run_job_id
+  where task_id = new.id and task_run_job_id is not null
+    and task_run_dismissed_job_id is distinct from task_run_job_id;
   with stopped as (
     update crm.ai_companion_jobs j
     set status = 'cancelled', finished_at = now(), end_reason = 'stopped'
@@ -199,10 +203,6 @@ begin
   update crm.task_done_offers
   set state = 'dismissed', decided_at = now()
   where task_id = new.id and kind = 'agent' and state = 'offered';
-  update crm.assistant_conversations
-  set task_run_dismissed_job_id = task_run_job_id
-  where task_id = new.id and task_run_job_id is not null
-    and task_run_dismissed_job_id is distinct from task_run_job_id;
   perform pg_advisory_xact_lock(hashtextextended('task-agent-run|' || new.id::text, 0));
   delete from crm.task_agent_runs where task_id = new.id;
   return new;

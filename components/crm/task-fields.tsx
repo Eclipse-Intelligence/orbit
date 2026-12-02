@@ -1053,7 +1053,13 @@ export default function TaskFields({
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
               {assigneeExtra}
               {assigneeFor ? (
-                <span className="caption-style text-subtle">for {assigneeFor}</span>
+                <>
+                  <span className="caption-style text-subtle">
+                    for {assigneeFor}
+                    {team ? " ·" : ""}
+                  </span>
+                  {team && <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />}
+                </>
               ) : (
                 <>
                   <span className="caption-style text-subtle">for</span>

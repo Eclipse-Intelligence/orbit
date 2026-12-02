@@ -300,7 +300,7 @@ export function taskDetailLines(found: TaskDetail, lead: string): Lines {
     );
   }
   if (task.withAgent) {
-    const person = found.assignedToViewer ? "the user" : quoted(task.withAgent.forName, "a former member");
+    const person = found.agentForViewer ? "the user" : quoted(task.withAgent.forName, "a former member");
     lines.push(`It is with Orbit Agent for ${person} (withAgent state ${task.withAgent.state}). Only ${person === "the user" ? "the user" : "that person"} can hand it over, stop it or approve its changes.`);
   }
   const description = text(task.description);

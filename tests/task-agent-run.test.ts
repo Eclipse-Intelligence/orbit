@@ -453,6 +453,16 @@ describe("handing a task to Orbit Agent", () => {
     const { pageContext } = await import("@/lib/assistant/page-context");
     const block = await pageContext(sam, { path: "/tasks", search: "", selection: null, focus: null }, { taggedTaskIds: [unassigned.id] });
     assert.match(block, /It is with Orbit Agent for "Mark Ridgeon"/);
+    const own = await pageContext(mark, { path: "/tasks", search: "", selection: null, focus: null }, { taggedTaskIds: [unassigned.id] });
+    assert.match(own, /It is with Orbit Agent for the user/, "the creator of an unassigned task is the user");
+    await stopTaskRun(mark, unassigned.id);
+    await handTaskToAgent(mark, unassigned.id);
+    const sent = await sql<{ page_context: string }>(
+      `select m.page_context from crm.assistant_messages m join crm.assistant_conversations c on c.id = m.conversation_id
+       where c.task_id = $1 and m.role = 'user' order by m.seq desc limit 1`,
+      [unassigned.id],
+    );
+    assert.match(sent[0].page_context, /It is with Orbit Agent for the user/, "the run's own context addresses its owner as the user");
     await stopTaskRun(mark, unassigned.id);
   });
 

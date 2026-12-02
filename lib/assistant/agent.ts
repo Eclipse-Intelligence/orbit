@@ -774,6 +774,7 @@ async function orbitPermission(
     const outcome = await runOrbitWrite(actor, { call, card: placed.card, source: unattended || ticking ? undefined : "email", unattended, automatic: ticking, fence });
     const decision: CompanionDecision = { behavior: "allow" };
     await withActor(actor, async (db) => {
+      await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [jobId]);
       await storeResult(db, actor, conversationId, jobId, call.id, name, outcome.content);
       await patchCard(db, placed.rowId, call.id, { ...outcome.patch, agent: { decision, delivered: true } });
     });
@@ -901,6 +902,7 @@ export async function answerAgentCard(
     fence: turnFence(rows.slice(0, rows.findIndex((entry) => entry.id === rowId) + 1), input.conversationId),
   });
   return withActor(actor, async (db) => {
+    await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [card.agent!.jobId]);
     await storeResult(db, actor, input.conversationId, card.agent!.jobId, card.id, call.function.name, outcome.content);
     return patchCard(db, rowId, card.id, { ...outcome.patch, agent: { decision: { behavior: "allow" } } });
   });

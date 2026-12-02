@@ -392,7 +392,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
                     assigneeExtra={agent ? <WithOrbitAgent agent={agent} viewerId={viewer.id} /> : undefined}
-                    assigneeFor={agent && !task.ownerId ? agent.forName : null}
+                    assigneeFor={agent && !task.ownerId ? (agent.forUserId === viewer.id ? "you" : agent.forName) : null}
                     extra={
                       readOnly && isTagged ? (
                         <p role="note" className="caption-style text-soft flex items-start gap-2 rounded-xl bg-white/[0.04] px-3 py-2.5">
