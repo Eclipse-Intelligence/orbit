@@ -1,6 +1,6 @@
 "use client";
 
-import type { GrantedPermission } from "@/companion/src/protocol";
+import { claudeGrants, type GrantedPermission } from "@/companion/src/protocol";
 import WorkspaceTile from "@/components/workspaces/workspace-tile";
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -280,6 +280,8 @@ function ruleOf(granted: GrantedPermission[] | undefined) {
 }
 
 function agentStatus(action: AssistantAction) {
+  if (action.agent?.kind === "check" && action.status === "declined") return "Stopped";
+  if (action.agent?.kind === "check" && action.status === "done") return "Carried on";
   if (action.status === "declined") return action.agent?.kind === "plan" ? "Kept planning" : action.agent?.kind === "orbit" ? ACTION_STATUS.declined : "Declined";
   if (action.status === "done" && action.agent?.kind === "question") return "Answered";
   if (action.status === "done" && action.agent?.kind === "plan") return "Approved";
@@ -431,7 +433,8 @@ export function AgentCard({ action, onAnswer, reasons = false }: { action: Assis
               <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={decline}>
                 Decline
               </Button>
-              {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat and emailed job.</span>}
+              {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat, emailed job and task run.</span>}
+              {reasons && claudeGrants(agent.granted ?? []).length > 0 && <span className="caption-style text-subtle basis-full break-words">Always allow applies to all your task runs.</span>}
             </>
           )}
           {agent.kind === "question" && (
@@ -454,7 +457,17 @@ export function AgentCard({ action, onAnswer, reasons = false }: { action: Assis
               </Button>
             </>
           )}
-          {reasons && (
+          {agent.kind === "check" && (
+            <>
+              <Button variant="primary" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: true })}>
+                Carry on
+              </Button>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
+                Stop
+              </Button>
+            </>
+          )}
+          {reasons && agent.kind !== "check" && (
             <form
               className="basis-full"
               onSubmit={(event) => {

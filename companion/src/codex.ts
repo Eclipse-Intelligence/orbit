@@ -1,10 +1,12 @@
+import { randomUUID } from "node:crypto";
 import type { AppServer, RequestId } from "./app-server";
+import { CARRY_ON, StoppedInOrbit, createCheckIn, createWorkClock, holding, type WorkClock } from "./check-in";
 import { NO_SUCH_METHOD, RpcError } from "./app-server";
 import { imageFile, type ConvertImage } from "./images";
 import { startOrbitMcp, type McpCallMeta, type OrbitMcp } from "./orbit-mcp";
 import { createOutbox, type Outbox } from "./outbox";
 import { promptHash } from "./prompt-hash";
-import { QUESTION_TOOLS } from "./protocol";
+import { NOTHING_TO_DO, QUESTION_TOOLS } from "./protocol";
 import type {
   CompanionDecision,
   CompanionJob,
@@ -34,6 +36,7 @@ export type CodexDeps = {
   fetchImpl?: typeof fetch;
   convert?: ConvertImage | null;
   outbox?: { partChars?: number; batchBytes?: number };
+  clock?: WorkClock;
   mcp?: (tools: CompanionTool[], call: (meta: McpCallMeta, name: string, args: Record<string, unknown>) => Promise<CompanionToolResult>) => Promise<OrbitMcp>;
 };
 
@@ -362,6 +365,7 @@ async function converse(
   const cardId = (base: string) => `${base.slice(0, 100)}@${job.id}#${++cards}`;
 
   const input = await retrying(() => deps.api.open(Boolean(threadId) || keepWatermark), guard);
+  if (input.messages.length === 0 && job.taskRun) throw new Error(NOTHING_TO_DO);
   if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
 
   const outbox: Outbox = createOutbox({
@@ -389,6 +393,25 @@ async function converse(
   let activeTurn: string | null = null;
   let liveTurn: string | null = null;
   let finished = false;
+  let pausing = false;
+  const clock = deps.clock ?? createWorkClock();
+  const decide = async (permission: CompanionPermission) => {
+    await outbox.flush();
+    let { decision } = await retrying(() => deps.api.permission(permission), guard);
+    while (!decision) {
+      stopIfAborted(abort.signal);
+      ({ decision } = await retrying(() => deps.api.wait(permission.toolUseId), guard));
+    }
+    return decision;
+  };
+  const checkIn = createCheckIn({ jobId: job.id, afterMs: request.checkInAfterMs, clock, ask: decide });
+  const pauseAfterStep = () => {
+    if (pausing || !liveTurn || !threadId || !checkIn.due()) return;
+    pausing = true;
+    void server.request("turn/interrupt", { threadId, turnId: liveTurn }).catch(() => {
+      pausing = false;
+    });
+  };
 
   const fold = (id: string) => {
     if (folded.has(id)) return;
@@ -470,6 +493,7 @@ async function converse(
       }
       const result = resultOf(item);
       outbox.push({ kind: "result", key: item.id, name: call.name, content: result.content, isError: result.isError });
+      if (main) pauseAfterStep();
     } else if (method === "thread/tokenUsage/updated") {
       if (main) usage = record(params.tokenUsage);
     } else if (method === "error") {
@@ -492,14 +516,16 @@ async function converse(
     waits.set(requestId, resolved);
     const signal = AbortSignal.any([abort.signal, resolved.signal]);
     try {
-      await outbox.flush();
-      let { decision } = await retrying(() => deps.api.permission(permission), { ...guard, signal });
-      while (!decision && !signal.aborted) {
-        await new Promise((resolve) => setImmediate(resolve));
-        if (signal.aborted) break;
-        ({ decision } = await retrying(() => deps.api.wait(permission.toolUseId), { ...guard, signal }));
-      }
-      return decision;
+      return await holding(clock, async () => {
+        await outbox.flush();
+        let { decision } = await retrying(() => deps.api.permission(permission), { ...guard, signal });
+        while (!decision && !signal.aborted) {
+          await new Promise((resolve) => setImmediate(resolve));
+          if (signal.aborted) break;
+          ({ decision } = await retrying(() => deps.api.wait(permission.toolUseId), { ...guard, signal }));
+        }
+        return decision;
+      });
     } catch (error) {
       if (fatal(error)) abort.abort(error);
       if (abort.signal.aborted || resolved.signal.aborted) return null;
@@ -660,7 +686,25 @@ async function converse(
     if (through !== null) outbox.push({ kind: "session", sessionId: threadId!, through, ...(hash && sentInstructions ? { promptHash: hash } : {}) });
     model = request.model;
     try {
-      const turn = await waitTurn(started.turn.id);
+      let turn = await waitTurn(started.turn.id);
+      while (turn.status === "interrupted" && pausing && !abort.signal.aborted) {
+        pausing = false;
+        if (!(await checkIn.ask())) {
+          abort.abort(new StoppedInOrbit());
+          break;
+        }
+        const resumed = await server.request<{ turn: Turn }>("turn/start", {
+          threadId,
+          input: [text(CARRY_ON)],
+          model: request.model,
+          effort: request.effort,
+          clientUserMessageId: randomUUID(),
+        });
+        activeTurn = resumed.turn.id;
+        if (!turns.has(resumed.turn.id)) liveTurn = resumed.turn.id;
+        turn = await waitTurn(resumed.turn.id);
+      }
+      pausing = false;
       if (turn.status === "failed") throw new Error(turn.error?.message || failure || NO_TURN_ANSWER);
       if (turn.status === "interrupted" && !abort.signal.aborted) throw new Error(turn.error?.message || failure || NO_TURN_ANSWER);
       failure = null;
@@ -767,6 +811,7 @@ async function converse(
   } finally {
     finished = true;
     if (timer) clearInterval(timer);
+    if (!deps.clock) clock.stop();
   }
   if (abort.signal.aborted && liveTurn && threadId) await server.request("turn/interrupt", { threadId, turnId: liveTurn }).catch(() => undefined);
   if (!abort.signal.aborted) await outbox.flush().catch((error: unknown) => (crashed ??= error));

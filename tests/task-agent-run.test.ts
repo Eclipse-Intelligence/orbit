@@ -42,6 +42,7 @@ import { reactChat } from "@/lib/chat/tools";
 import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { createAgent, createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
 import { agentJob, claimJob, pairMac, runningJob } from "./agent-helpers";
+import { TASK_RUN_AGENT_VERSION } from "@/companion/src/protocol";
 
 const PROVENANCE = { operation: "test", source: "web" } as const;
 
@@ -414,7 +415,7 @@ describe("handing a task to Orbit Agent", () => {
     }
   });
 
-  it("moves a run whose Mac went silent to Mac offline for everyone from the cron, whoever's run it is", async () => {
+  it("puts a run whose Mac went silent back in the queue from the cron, and shows Mac offline to everyone only after a day, whoever's run it is", async () => {
     const created = await task(priya, "Silent Mac", { ownerId: mark.userId });
     await addTaskParticipants(mark, created.id, [sam.userId]);
     await handTaskToAgent(mark, created.id);
@@ -424,6 +425,11 @@ describe("handing a task to Orbit Agent", () => {
     await sql("alter table crm.ai_companion_jobs disable trigger ai_companion_jobs_set_updated_at");
     await sql("update crm.ai_companion_jobs set updated_at = now() - interval '4 minutes' where id = $1", [work.job.id]);
     await sql("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
+    const requeued = await query<{ count: number }>("select private.expire_stale_task_runs() as count");
+    assert.equal(requeued.rows[0].count, 0, "putting a run back in the queue ends nothing");
+    assert.deepEqual([(await jobOf(created.id)).status, (await jobOf(created.id)).end_reason], ["queued", null]);
+    assert.equal((await getTask(sam, created.id)).withAgent?.state, "queued");
+    await sql("update crm.ai_companion_jobs set queued_at = now() - interval '25 hours' where id = $1", [work.job.id]);
     const swept = await query<{ count: number }>("select private.expire_stale_task_runs() as count");
     assert.ok(swept.rows[0].count >= 1);
     assert.deepEqual([(await jobOf(created.id)).status, (await jobOf(created.id)).end_reason], ["cancelled", "lost"]);
@@ -608,7 +614,7 @@ describe("old Orbit Agents and the queue", () => {
     const waiting = await taskRunView(mark, created.id);
     assert.equal(waiting?.state, "queued");
     assert.equal(waiting?.agentOutdated, true, "the owner is told to update rather than left waiting silently");
-    await sql("update crm.ai_companions set version = '2.3.0' where id = $1", [auth.companionId]);
+    await sql("update crm.ai_companions set version = $2 where id = $1", [auth.companionId, TASK_RUN_AGENT_VERSION]);
     assert.equal((await taskRunView(mark, created.id))?.agentOutdated, false);
     const current = await nextCompanionJob(auth, 0);
     assert.equal(current?.taskRun, true);
@@ -747,16 +753,20 @@ describe("how a run ends", () => {
     assert.deepEqual(cards.map((card) => card.status), ["expired"]);
   });
 
-  it("a silent agent and a restarted agent end it as lost, shown as Mac offline", async () => {
+  it("a silent agent and a restarted agent put it back in the queue, and it ends as Mac offline only a day later", async () => {
     const silent = await running("Silent");
     await sql("alter table crm.ai_companion_jobs disable trigger ai_companion_jobs_set_updated_at");
     await sql("update crm.ai_companion_jobs set updated_at = now() - interval '4 minutes' where id = $1", [silent.work.job.id]);
     await sql("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
     await expireStaleJobs(mark);
+    assert.deepEqual(await ended(silent.created.id), { status: "queued", reason: null, state: "queued" });
+    await sql("update crm.ai_companion_jobs set queued_at = now() - interval '25 hours' where id = $1", [silent.work.job.id]);
+    await expireStaleJobs(mark);
     assert.deepEqual(await ended(silent.created.id), { status: "cancelled", reason: "lost", state: "offline" });
     const restarted = await running("Restarted");
     await startCompanion(auth);
-    assert.deepEqual(await ended(restarted.created.id), { status: "cancelled", reason: "lost", state: "offline" });
+    assert.deepEqual(await ended(restarted.created.id), { status: "queued", reason: null, state: "queued" });
+    await stopTaskRun(mark, restarted.created.id);
   });
 
   it("a failed job shows Couldn't finish, and a cancelled one with a reason keeps it", async () => {
@@ -892,27 +902,29 @@ describe("keeping a run to the task panel, the task and the rules", () => {
     }
   });
 
-  it("ends a run whose answered card never reached the Mac, and keeps one waiting on a pending card", async () => {
+  it("queues a run whose answered card never reached the Mac, and keeps one waiting on a pending card", async () => {
+    const waiting = await running("Still waiting on the user");
+    await waiting.work.ask({ toolUseId: "pending-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
     const answered = await running("Answered, then the Mac went quiet");
     await answered.work.ask({ toolUseId: "answered-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
     await answerTaskRunCard(mark, answered.created.id, "answered-card", { approve: false });
     await age(answered.work.job.id);
-    const waiting = await running("Still waiting on the user");
-    await waiting.work.ask({ toolUseId: "pending-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
     await age(waiting.work.job.id);
     await query("select private.expire_stale_task_runs()");
-    assert.deepEqual([(await jobOf(answered.created.id)).status, (await jobOf(answered.created.id)).end_reason], ["cancelled", "lost"]);
-    assert.equal((await getTask(mark, answered.created.id)).withAgent?.state, "offline");
+    assert.deepEqual([(await jobOf(answered.created.id)).status, (await jobOf(answered.created.id)).end_reason], ["queued", null]);
+    assert.equal((await getTask(mark, answered.created.id)).withAgent?.state, "queued");
     assert.equal((await jobOf(waiting.created.id)).status, "running");
     assert.equal((await taskRunView(mark, waiting.created.id))?.state, "needs_you");
     await stopTaskRun(mark, waiting.created.id);
+    await stopTaskRun(mark, answered.created.id);
 
     const viaApp = await running("Answered, swept by the app");
     await viaApp.work.ask({ toolUseId: "app-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
     await answerTaskRunCard(mark, viaApp.created.id, "app-card", { approve: false });
     await age(viaApp.work.job.id);
     await expireStaleJobs(mark);
-    assert.deepEqual([(await jobOf(viaApp.created.id)).status, (await jobOf(viaApp.created.id)).end_reason], ["cancelled", "lost"]);
+    assert.deepEqual([(await jobOf(viaApp.created.id)).status, (await jobOf(viaApp.created.id)).end_reason], ["queued", null]);
+    await stopTaskRun(mark, viaApp.created.id);
   });
 
   it("still keeps a chat job alive while an answered card waits to reach the Mac", async () => {

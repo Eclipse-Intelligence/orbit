@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getUserActor } from "@/lib/auth/user";
+import { sourcesOf } from "@/lib/assistant/chat";
+import { removeTaskRunRule, saveTaskRunModel, type TaskRunSettings } from "@/lib/assistant/task-run-settings";
 import { createPairingCode, listCompanions, removeAgentRule, revokeCompanion, type CompanionSummary } from "@/lib/companion/pairing";
 import { CrmError } from "@/lib/crm/errors";
 import { SETTINGS_PATHS } from "@/lib/settings-nav";
@@ -36,6 +38,30 @@ export async function revokeCompanionAction(id: string): Promise<{ error?: strin
     return {};
   } catch (error) {
     return { error: error instanceof CrmError ? error.message : "Couldn't remove that Mac." };
+  }
+}
+
+type TaskRunResult = { settings?: TaskRunSettings; error?: string };
+
+export async function saveTaskRunModelAction(model: string, reasoning: string): Promise<TaskRunResult> {
+  const user = await requireUser();
+  try {
+    const settings = await saveTaskRunModel(user, { model, reasoning }, sourcesOf(await listCompanions(user)));
+    revalidatePath(SETTINGS_PATHS.connections);
+    return { settings };
+  } catch (error) {
+    return { error: error instanceof CrmError ? error.message : "Couldn't save. Try again." };
+  }
+}
+
+export async function removeTaskRunRuleAction(rule: unknown): Promise<TaskRunResult> {
+  const user = await requireUser();
+  try {
+    const settings = await removeTaskRunRule(user, rule);
+    revalidatePath(SETTINGS_PATHS.connections);
+    return { settings };
+  } catch (error) {
+    return { error: error instanceof CrmError ? error.message : "Couldn't remove that rule. Try again." };
   }
 }
 

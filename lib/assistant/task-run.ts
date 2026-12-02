@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { plainMentions } from "@/lib/mentions";
 import { after } from "next/server";
-import { answerAgentCard, declinePendingCardsInDb, type AgentAnswer } from "@/lib/assistant/agent";
-import { CONVERSATION_COLUMNS, chatDefaults, moveWaiting, taskRunJob, type AssistantAction, type ConversationRow } from "@/lib/assistant/chat";
+import { answerAgentCard, carryOnCheckInsInDb, declinePendingCardsInDb, type AgentAnswer } from "@/lib/assistant/agent";
+import { CONVERSATION_COLUMNS, moveWaiting, sourcesOf, taskRunJob, type AssistantAction, type ConversationRow } from "@/lib/assistant/chat";
+import { CHECK_IN_STOP } from "@/companion/src/protocol";
+import { readTaskRunSettings, taskRunModelFor } from "@/lib/assistant/task-run-settings";
 import { agentDid, personDid, recordTaskRun, recordTaskRunInDb } from "@/lib/assistant/task-run-events";
 import { DECLINED_IN_DISCUSSION, DISCUSSION_ASK, RUN_REQUEST_LEAD } from "@/lib/assistant/task-run-guard";
 import { RUN_UPDATE_MODEL } from "@/lib/assistant/task-run-notes";
-import { PAIR_FIRST, agentProvider } from "@/lib/assistant/models";
+import { PAIR_FIRST, agentProvider, assistantModel } from "@/lib/assistant/models";
 import { taskDetailLines } from "@/lib/assistant/page-context";
 import { fenceText, messageFence } from "@/lib/assistant/untrusted";
 import { readTaskDiscussion, postTaskDiscussion } from "@/lib/chat/task-discussion";
-import { ORBIT_NOTICE_MODEL, cancelConversationJobs, expireStaleJobs, insertCompanionJob } from "@/lib/companion/jobs";
+import { ORBIT_NOTICE_MODEL, cancelConversationJobs, expireStaleJobs, insertCompanionJob, taskRunLine } from "@/lib/companion/jobs";
 import { AGENT_START_COMMAND, listCompanions } from "@/lib/companion/pairing";
 import { SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, WRITING_STEP, runOwnerId, seesTaskRun, summaryParts } from "@/lib/assistant/task-run-labels";
 import { ASSISTANT_WRITER } from "@/lib/authorship";
@@ -31,6 +33,9 @@ export type TaskRunBadge = { state: TaskRunState; approvals: number };
 
 export type TaskRunView = TaskRunBadge & {
   since: string | null;
+  model: string | null;
+  line: number | null;
+  resumes: boolean;
   macRunning: boolean;
   agentOutdated: boolean;
   cards: AssistantAction[];
@@ -164,7 +169,7 @@ async function openRunConversation(home: UserActor, task: Task, settings: Settin
   return withActor(home, async (db) => {
     await db.query(
       `insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search, task_id)
-       values ($1, $2, $3, $4, $5, false, $6)
+       values ($1, $2, $3, $4, $5, true, $6)
        on conflict (task_id, user_id, workspace_id) where task_id is not null do nothing`,
       [home.workspaceId, home.userId, `Task: ${task.title}`.slice(0, 80), settings.model, settings.reasoning, task.id],
     );
@@ -185,7 +190,7 @@ function refreshed(conversation: ConversationRow, settings: Settings): Conversat
 
 async function refreshModel(db: Db, conversation: ConversationRow, settings: Settings) {
   await db.query(
-    `update crm.assistant_conversations set model = $2, reasoning = $3,
+    `update crm.assistant_conversations set model = $2, reasoning = $3, web_search = true,
        agent_session_id = case when $4 then null else agent_session_id end,
        agent_watermark = case when $4 then 0 else agent_watermark end,
        agent_notes = case when $4 then null else agent_notes end,
@@ -207,7 +212,7 @@ async function startRun(home: UserActor, task: Task, start: RunStart) {
   const companions = await listCompanions(home);
   if (companions.length === 0) throw new CrmError("invalid_input", PAIR_FIRST, 400);
   if (!companions.some((companion) => companion.taskRuns)) throw new CrmError("invalid_input", TASK_RUN_UPDATE, 400);
-  const settings = (await chatDefaults(home)).settings;
+  const settings = taskRunModelFor(await readTaskRunSettings(home), sourcesOf(companions));
   const conversation = await openRunConversation(home, task, settings);
   const job = await taskRunJob(home, refreshed(conversation, settings), start.fetchImpl);
   const messageId = randomUUID();
@@ -250,12 +255,15 @@ async function reachRun(home: UserActor, taskId: string, said: Said, provenance:
     await lockOpenTask(db, home, taskId);
     const conversation = await runConversation(db, home, taskId, true);
     if (!conversation) return null;
-    const active = await db.query<{ id: string; status: string }>(
-      "select id, status from crm.ai_companion_jobs where conversation_id = $1 and status in ('queued', 'running') and finished_at is null order by created_at desc limit 1 for update",
+    const active = await db.query<{ id: string; status: string; requeued: boolean }>(
+      "select id, status, requeued_at is not null as requeued from crm.ai_companion_jobs where conversation_id = $1 and status in ('queued', 'running') and finished_at is null order by created_at desc limit 1 for update",
       [conversation.id],
     );
     const job = active.rows[0];
     if (!job) return null;
+    if (job.status === "running") {
+      for (const card of await carryOnCheckInsInDb(db, conversation.id, job.id)) await recordTaskRunInDb(db, home, taskId, { action: "approved", kind: card.agent?.kind ?? null }, provenance);
+    }
     const declined = job.status === "running" ? await declinePendingCardsInDb(db, conversation.id, job.id, declinedInDiscussion(said)) : [];
     if (declined.length > 0) {
       for (const card of declined) await recordTaskRunInDb(db, home, taskId, { action: "cancelled", kind: card.agent?.kind ?? null, said: plainMentions(said.text) }, provenance);
@@ -264,7 +272,7 @@ async function reachRun(home: UserActor, taskId: string, said: Said, provenance:
     await db.query(
       `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, steering)
        values ($1, $2, $3, 'user', $4, $5)`,
-      [conversation.id, home.workspaceId, home.userId, saidRequest(said), job.status === "running" ? "waiting" : null],
+      [conversation.id, home.workspaceId, home.userId, saidRequest(said), job.status === "running" || job.requeued ? "waiting" : null],
     );
     await db.query("update crm.assistant_conversations set updated_at = now() where id = $1", [conversation.id]);
     return "steered";
@@ -394,8 +402,9 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
        order by seq desc limit 1`,
       [conversation.id, conversation.task_run_job_id, ORBIT_NOTICE_MODEL],
     );
-    const job = await db.query<JobRow>("select status, end_reason, error, events, draft from crm.ai_companion_jobs where id = $1", [conversation.task_run_job_id]);
-    return { conversation, state, cards: cards.rows.flatMap((row) => row.actions), output: output.rows[0] ?? null, job: job.rows[0] ?? null };
+    const job = await db.query<JobRow>("select status, end_reason, error, events, draft, requeued_at is not null as resumes from crm.ai_companion_jobs where id = $1", [conversation.task_run_job_id]);
+    const line = state.task_run_state === "queued" && conversation.task_run_job_id ? await taskRunLine(db, home.userId, conversation.task_run_job_id) : null;
+    return { conversation, state, cards: cards.rows.flatMap((row) => row.actions), output: output.rows[0] ?? null, job: job.rows[0] ?? null, line };
   });
   if (!found) return null;
   const state = stateOf(found.state);
@@ -405,8 +414,11 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
   const output = !open && found.output && found.output.id !== found.conversation.task_output_seen_id ? { id: found.output.id, text: found.output.content } : null;
   return {
     state,
-    approvals: found.state.approvals,
+    approvals: found.cards.filter((card) => card.agent && card.status === "pending" && card.agent.kind !== "check").length,
     since: iso(found.state.task_run_at),
+    model: assistantModel(found.conversation.model)?.label ?? null,
+    line: state === "queued" ? found.line : null,
+    resumes: state === "queued" && found.job?.resumes === true,
     macRunning: state === "queued" ? companions.some((companion) => companion.online) : true,
     agentOutdated: state === "queued" && companions.length > 0 && !(companions.some((companion) => companion.online) ? companions.filter((companion) => companion.online) : companions).some((companion) => companion.taskRuns),
     cards: open ? found.cards.filter((card) => card.agent && (card.status === "pending" || card.status === "running" || card.status === "failed")) : [],
@@ -417,7 +429,7 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
   };
 }
 
-type JobRow = { status: string; end_reason: string | null; error: string | null; events: { id?: string; label?: string; status?: string }[] | null; draft: string | null };
+type JobRow = { status: string; end_reason: string | null; error: string | null; events: { id?: string; label?: string; status?: string }[] | null; draft: string | null; resumes: boolean };
 
 const STEP_MAX = 120;
 
@@ -523,7 +535,47 @@ export async function answerTaskRunCard(actor: UserActor, taskId: string, cardId
   await ownTask(home, taskId);
   const conversation = await withActor(home, (db) => runConversation(db, home, taskId));
   if (!conversation) throw new CrmError("not_found", NO_TASK_RUN, 404);
+  if (!answer.approve && (await isCheckIn(home, conversation.id, cardId))) return stopAtCheckIn(home, taskId, cardId);
   return answerAgentCard(home, { conversationId: conversation.id, id: cardId, ...answer }, { taskRun: { taskId } });
+}
+
+async function isCheckIn(home: UserActor, conversationId: string, cardId: string) {
+  return withActor(home, async (db) => {
+    const found = await db.query(
+      `select 1 from crm.assistant_messages m, jsonb_array_elements(m.actions) card
+       where m.conversation_id = $1 and m.actions @> $2::jsonb and card ->> 'id' = $3 and card -> 'agent' ->> 'kind' = 'check'`,
+      [conversationId, JSON.stringify([{ id: cardId }]), cardId],
+    );
+    return (found.rowCount ?? 0) > 0;
+  });
+}
+
+async function stopAtCheckIn(home: UserActor, taskId: string, cardId: string) {
+  return withActor(home, async (db) => {
+    const conversation = await runConversation(db, home, taskId, true);
+    if (!conversation) throw new CrmError("not_found", NO_TASK_RUN, 404);
+    const live = await db.query<{ id: string }>(
+      "select id from crm.ai_companion_jobs where conversation_id = $1 and status in ('queued', 'running') and finished_at is null order by id for update",
+      [conversation.id],
+    );
+    const card = await db.query<{ job_id: string | null; status: string | null }>(
+      `select card -> 'agent' ->> 'jobId' as job_id, card ->> 'status' as status from crm.assistant_messages m, jsonb_array_elements(m.actions) card
+       where m.conversation_id = $1 and m.actions @> $2::jsonb and card ->> 'id' = $3 limit 1`,
+      [conversation.id, JSON.stringify([{ id: cardId }]), cardId],
+    );
+    const jobId = card.rows[0]?.job_id ?? null;
+    if (card.rows[0]?.status !== "pending" || !jobId || !live.rows.some((row) => row.id === jobId)) throw new CrmError("conflict", "That card has already been answered.", 409);
+    await declinePendingCardsInDb(db, conversation.id, jobId, CHECK_IN_STOP);
+    const stopped = await cancelConversationJobs(db, conversation.id);
+    await dropRunUpdates(db, conversation.id);
+    await moveWaiting(db, conversation.id, null);
+    if (stopped.some((job) => job.task_run)) await recordTaskRunInDb(db, home, taskId, { action: "stopped" }, personDid("stop_task_agent"));
+    const rows = await db.query<{ actions: AssistantAction[] }>("select actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb", [
+      conversation.id,
+      JSON.stringify([{ id: cardId }]),
+    ]);
+    return rows.rows.flatMap((row) => row.actions);
+  });
 }
 
 export async function dismissTaskRun(actor: UserActor, taskId: string) {

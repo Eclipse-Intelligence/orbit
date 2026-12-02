@@ -4,13 +4,14 @@ import { spawn } from "node:child_process";
 import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { ApiError, createApi, type Api } from "./api";
+import { StoppedInOrbit } from "./check-in";
 import { CODEX_MISSING, spawnTransport, startAppServer, type AppServer } from "./app-server";
 import { withDeadline } from "./deadline";
 import { createDrafts } from "./drafts";
 import { codexEnv, readCodexAccount, runCodexSession, type CodexAccount } from "./codex";
 import { CLAUDE_DIR, CODEX_DIR, chatFolder, clearConfig, loadConfig, prepareChats, prepareClaude, prepareCodex, saveConfig, sessionFileExists } from "./config";
 import { installLaunchAgent, LOG_FILE, uninstallLaunchAgent } from "./launch";
-import type { AccountsReport, CompanionJob } from "./protocol";
+import { STOPPED_ON_MAC, type AccountsReport, type CompanionJob } from "./protocol";
 import { readRules, removeRules } from "./rules";
 import { AGENT_VERSION } from "./release";
 import { OUTDATED_RETRY_MS, afterOutdatedStart, defaultUpdateDeps, updateWhenOutdated } from "./update";
@@ -202,7 +203,7 @@ async function pair(url: string, code: string, name: string) {
   return result.token;
 }
 
-const running = new Map<string, { api: Api; cancel: AbortController; conversationId: string; done: Promise<void> }>();
+const running = new Map<string, { api: Api; cancel: AbortController; conversationId: string; done: Promise<void>; beat: ReturnType<typeof setInterval> }>();
 let stopping = false;
 
 function isCancelled(error: unknown) {
@@ -215,8 +216,11 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
   const cancelled = (error: unknown) => {
     if (isCancelled(error)) cancel.abort();
   };
-  const beat = setInterval(() => void api.heartbeat(job.id).catch(cancelled), HEARTBEAT_MS);
-  void api.heartbeat(job.id).catch(cancelled);
+  const heartbeat = () => {
+    if (!stopping) void api.heartbeat(job.id).catch(cancelled);
+  };
+  const beat = setInterval(heartbeat, HEARTBEAT_MS);
+  heartbeat();
   const drafts = createDrafts({ send: (text) => api.draft(job.id, text).catch(cancelled), everyMs: DRAFT_EVERY_MS, stopped: () => cancel.signal.aborted });
   let steering = true;
   let finish = () => {};
@@ -224,7 +228,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     finish = resolve;
   });
   const earlier = [...running.values()].filter((work) => work.conversationId === job.conversationId);
-  running.set(job.id, { api, cancel, conversationId: job.conversationId, done });
+  running.set(job.id, { api, cancel, conversationId: job.conversationId, done, beat });
   log(job.taskRun ? `Working on a task on ${job.request.model}…` : `Answering on ${job.request.model}…`);
   try {
     for (const work of earlier) work.cancel.abort();
@@ -268,7 +272,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     log(`Done in ${Math.round((Date.now() - started) / 1000)}s.`);
   } catch (error) {
     if (stopping) return;
-    if (cancel.signal.aborted || isCancelled(error)) {
+    if (cancel.signal.aborted || isCancelled(error) || error instanceof StoppedInOrbit) {
       log("That question was cancelled in Orbit.");
       return;
     }
@@ -283,14 +287,13 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
   }
 }
 
-const STOPPED_ON_MAC = "Orbit Agent was stopped on the Mac before it finished.";
-
 async function shutdown() {
   if (stopping) return;
   stopping = true;
   log("Stopped.");
   await Promise.all(
     [...running.entries()].map(async ([jobId, work]) => {
+      clearInterval(work.beat);
       work.cancel.abort();
       await work.api.fail(jobId, STOPPED_ON_MAC, 5_000).catch(() => undefined);
     }),

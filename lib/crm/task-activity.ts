@@ -76,9 +76,10 @@ function describeRun(changes: Record<string, unknown>): string | null {
     case "asked":
       if (agent.kind === "question") return "Asked a question";
       if (agent.kind === "plan") return "Asked to approve a plan";
+      if (agent.kind === "check") return "Asked whether to carry on";
       return "Asked for approval";
     case "approved":
-      return "Approved it";
+      return agent.kind === "check" ? "Chose Carry on" : "Approved it";
     case "answered":
       return "Answered it";
     case "cancelled":

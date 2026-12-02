@@ -6,6 +6,8 @@ import { SettingsPage } from "@/components/crm/settings-ui";
 import LinkedinCaptureSettings from "@/components/extension/linkedin-capture-settings";
 import { getUserActor, getWorkspaceChoices } from "@/lib/auth/user";
 import { listCompanions } from "@/lib/companion/pairing";
+import { sourcesOf } from "@/lib/assistant/chat";
+import { readTaskRunSettings } from "@/lib/assistant/task-run-settings";
 import { getCallSync } from "@/lib/crm/calls";
 import { getGranolaStatus } from "@/lib/crm/granola";
 import { getMailbox } from "@/lib/crm/inbox";
@@ -31,7 +33,7 @@ export default async function ConnectionsSettingsPage({
   const resolved = await searchParams;
   const notice = typeof resolved.error === "string" ? resolved.error : null;
   const info = typeof resolved.info === "string" ? resolved.info : null;
-  const [mailbox, granola, readwise, recall, mcpServers, companions, browsers, workspaces] = await Promise.all([
+  const [mailbox, granola, readwise, recall, mcpServers, companions, browsers, workspaces, taskRuns] = await Promise.all([
     getMailbox(user),
     getGranolaStatus(user),
     readwiseStatus(user),
@@ -40,6 +42,7 @@ export default async function ConnectionsSettingsPage({
     listCompanions(user),
     listBrowsers(user),
     getWorkspaceChoices(),
+    readTaskRunSettings(user),
   ]);
   const live = mailbox?.status === "connected";
   const [calls, transcripts] = await Promise.all([
@@ -60,7 +63,7 @@ export default async function ConnectionsSettingsPage({
         workspaces={workspaces.map((item) => ({ id: item.id, name: item.name }))}
         extensionUrl={extensionDownloadUrl()}
       />
-      <AiAccountsSettings companions={companions} />
+      <AiAccountsSettings companions={companions} taskRuns={taskRuns} connected={sourcesOf(companions)} />
     </SettingsPage>
   );
 }

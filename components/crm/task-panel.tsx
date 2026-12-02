@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
-import { AGENT_CANCEL_HINT, panelHandsOver, taskRunActive } from "@/lib/assistant/task-run-labels";
+import { AGENT_CANCEL_HINT, AGENT_CARRY_ON_HINT, panelHandsOver, taskRunActive } from "@/lib/assistant/task-run-labels";
 import { addressesAgent } from "@/lib/assistant/agent-mention";
 import { onToast, Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { DiscussionComposer, DiscussionMessages, DiscussionNotice, DiscussionProvider, DiscussionThread, holdEscape } from "@/components/chat/discussion";
@@ -161,6 +161,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   const agentHasIt = Boolean(agent && taskRunActive(agent.state));
   const talksToAgent = !done && !outcome && (agentHasIt || handable(task, done, agentRun));
   const cardWaiting = agentRun.enabled && agentRun.run?.state === "needs_you";
+  const onlyCheckIn = cardWaiting && (agentRun.run?.cards ?? []).filter((card) => card.status === "pending").every((card) => card.agent?.kind === "check");
   const runState = agentRun.run?.state ?? null;
   const lastRunState = useRef(runState);
   const reloadExtras = extras.reload;
@@ -472,7 +473,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
               ) : (
                 <DiscussionComposer discussion={discussion} agentMention={talksToAgent} />
               )}
-              {cardWaiting && <p className="caption-style text-subtle px-1">{AGENT_CANCEL_HINT}</p>}
+              {cardWaiting && <p className="caption-style text-subtle px-1">{onlyCheckIn ? AGENT_CARRY_ON_HINT : AGENT_CANCEL_HINT}</p>}
               {team && !thread && !cardWaiting && <p className="caption-style text-subtle px-1">Tagging someone gives them access to this task and its discussion.</p>}
             </div>
           </div>
