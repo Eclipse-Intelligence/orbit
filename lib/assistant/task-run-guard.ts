@@ -18,6 +18,7 @@ export const TASK_RUN_NO_COMPLETE = "Orbit Agent can't complete tasks. The user 
 export const TASK_RUN_OFFERED =
   "Orbit Agent can't complete tasks, so Orbit has offered the user to close this one. Don't ask again: finish with a short summary of what you did and anything left for them.";
 export const TASK_RUN_NO_UNDO = "Orbit Agent can't undo changes while working on a task.";
+export const TASK_RUN_NO_HAND = "Orbit Agent can't hand tasks to itself while working on a task.";
 export const DECLINED_SILENTLY =
   "The user declined this without saying why. Don't propose closing the task: post in the task's discussion why you stopped and ask them what they want, then end.";
 export const DECLINED_BECAUSE = "The user declined this and said: ";
@@ -42,9 +43,14 @@ export function undoesChange(name: string, args: Args) {
   return resolveToolCall(name, args)?.name === "undo_change";
 }
 
+export function handsTaskOver(name: string, args: Args) {
+  return resolveToolCall(name, args)?.name === "hand_task_to_orbit_agent";
+}
+
 export function refusedInTaskRun(name: string, args: Args) {
   if (completesTask(name, args)) return TASK_RUN_NO_COMPLETE;
   if (undoesChange(name, args)) return TASK_RUN_NO_UNDO;
+  if (handsTaskOver(name, args)) return TASK_RUN_NO_HAND;
   return null;
 }
 

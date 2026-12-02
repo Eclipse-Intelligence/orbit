@@ -14,7 +14,7 @@ import { activateRow } from "@/components/shortcuts/keyboard-list";
 import { useShortcut } from "@/components/shortcuts/shortcuts-provider";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
-import TaskAgent, { AgentAssignee, AgentAssigneeTrail, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
+import TaskAgent, { AgentAssignee, AgentAssigneeTrail, TaskAgentRuns, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
@@ -77,7 +77,7 @@ export function TaskDoneCircle({ done, disabled, title, onClick, className }: { 
   );
 }
 
-const PANEL_IGNORED = new Set(["o", "j", "k", "1", "2", "3", "4", "5", "6"]);
+const PANEL_IGNORED = new Set(["o", "j", "k", "1", "2", "3", "4", "5", "6", "7"]);
 const FIELD = "input, textarea, select, [contenteditable='true'], [role='combobox'], [role='listbox'], [role='menu']";
 
 function shown(element: HTMLElement) {
@@ -451,6 +451,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                   <TaskSection label="Discussion" count={discussion.count}>
                     <DiscussionMessages discussion={discussion} />
                   </TaskSection>
+                  <TaskAgentRuns task={task} control={agentRun} />
                   <TaskActivity extras={extras} now={openedAt} />
                 </div>
               )}

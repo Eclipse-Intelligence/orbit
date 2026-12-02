@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Button from "@/components/_ui/button";
+import ChipStrip from "@/components/_ui/chip-strip";
 import { Kbd } from "@/components/_ui/command";
 import { requestSchedule } from "@/components/crm/task-timing";
 import { activeRow, useShortcut, useShortcuts } from "@/components/shortcuts/shortcuts-provider";
@@ -105,6 +106,7 @@ const VIEWS: { id: TaskView; label: string }[] = [
   { id: "upcoming", label: "Upcoming" },
   { id: "completed", label: "Completed" },
   { id: "none", label: "Without tasks" },
+  { id: "agent", label: "With Orbit Agent" },
 ];
 
 export default function ActionsScreen({
@@ -664,7 +666,8 @@ export default function ActionsScreen({
         }
       />
       {!onBoard && (
-      <div className="flex flex-wrap gap-2 px-4 pt-4">
+      <div className="px-4 pt-4">
+        <ChipStrip label="Task views" role="navigation" className="gap-2">
         {views.map((item, index) => (
           <Button
             key={item.id}
@@ -679,6 +682,7 @@ export default function ActionsScreen({
             <span className="text-subtle tabular-nums">{counts[item.id]}</span>
           </Button>
         ))}
+        </ChipStrip>
       </div>
       )}
       <TaskPad clickup={clickup} members={members} viewerId={viewer.id} className="border-border border-b px-4 py-3" />
@@ -747,7 +751,7 @@ export default function ActionsScreen({
           ))}
         </RecordList>
       ) : (
-        <RecordList count={shownTasks.length} empty={who === "tagged" ? "No tasks you're tagged in" : "No tasks"} footer={more}>
+        <RecordList count={shownTasks.length} empty={view === "agent" ? "Nothing with Orbit Agent" : who === "tagged" ? "No tasks you're tagged in" : "No tasks"} footer={more}>
           {entries.map((entry) =>
             entry.kind === "heading" ? (
               <li key={entry.key}>
@@ -786,6 +790,8 @@ export default function ActionsScreen({
                 looksDone={offerOf(entry.task.id)}
                 closedAfter={allClosedAfter[entry.task.id] ?? null}
                 looksDoneHandlers={looksDoneHandlers}
+                agentInline={view === "agent"}
+                handOver
               />
             ),
           )}

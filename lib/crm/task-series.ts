@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "@/lib/db/pool";
 import { query } from "@/lib/db/pool";
 import { withActor } from "@/lib/crm/context";
+import { afterCommit } from "@/lib/crm/after-commit";
 import { memberActor } from "@/lib/crm/conversations";
 import { CrmError, notFound } from "@/lib/crm/errors";
 import { iso, isUuid, recordAudit, replayOrRun, requestHash, type MutationOptions, type MutationOutcome } from "@/lib/crm/mutate";
@@ -656,6 +657,10 @@ async function insertOccurrence(
     repeat: { seriesId: row.id, occursOn: occurrence.occursOn, after: previous?.id ?? null, ...(passed.length ? { kind: "missed", passed } : {}), ...(consumed.length ? { consumed } : {}) },
   });
   if (ownerId !== row.owner_id && ownsSeries(actor, row)) await db.query("update crm.task_series set owner_id = $2 where id = $1", [row.id, ownerId]);
+  afterCommit(db, async () => {
+    const { handOccurrenceToAgent } = await import("@/lib/assistant/task-run");
+    await handOccurrenceToAgent(id);
+  });
   return { id, task };
 }
 

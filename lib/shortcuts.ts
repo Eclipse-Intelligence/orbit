@@ -148,9 +148,9 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "task-undo", label: "Undo", group: "Tasks", combos: [{ key: "z" }] },
   { id: "task-hand", label: "Hand to Orbit Agent", group: "Tasks", combos: [{ key: "a" }] },
   { id: "task-collapse", label: "Collapse or close", group: "Tasks", combos: [{ key: "Escape" }], priority: true },
-  ...[1, 2, 3, 4, 5, 6].map((index) => ({
+  ...[1, 2, 3, 4, 5, 6, 7].map((index) => ({
     id: `tab-${index}`,
-    label: index === 1 ? "Switch tab (1 to 6)" : `Tab ${index}`,
+    label: index === 1 ? "Switch tab (1 to 7)" : `Tab ${index}`,
     group: "Tasks" as const,
     combos: [{ key: String(index) }],
     target: `tab-${index}`,

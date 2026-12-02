@@ -47,11 +47,13 @@ import {
   DECLINED_SILENTLY,
   TASK_RUN_ASK_FIRST,
   TASK_RUN_NO_COMPLETE,
+  TASK_RUN_NO_HAND,
   TASK_RUN_NO_UNDO,
   TASK_RUN_OFFERED,
   closeOfferReply,
   completedTaskId,
   completesTask,
+  handsTaskOver,
   notifyNeedsYouLater,
   postsRunDiscussion,
   refusedInTaskRun,
@@ -851,6 +853,7 @@ async function orbitPermission(
     return { decision: { behavior: "deny", message: toolJson({ error: reply }) } };
   }
   if (job.task_run && undoesChange(name, withoutMarkers(permission.input))) return { decision: { behavior: "deny", message: toolJson({ error: TASK_RUN_NO_UNDO }) } };
+  if (job.task_run && handsTaskOver(name, withoutMarkers(permission.input))) return { decision: { behavior: "deny", message: toolJson({ error: TASK_RUN_NO_HAND }) } };
   const rows = await conversationRows(actor, conversationId);
   const proposed = await actionCard(actor, call, rows);
   const card = permission.subagent ? { ...proposed, lines: [...proposed.lines, SUBAGENT_LINE] } : proposed;

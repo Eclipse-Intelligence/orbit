@@ -15,18 +15,22 @@ import {
   dismissTaskRunOutputAction,
   handTaskToAgentAction,
   postTaskRunOutputAction,
+  postTaskRunSummaryAction,
   stopTaskRunAction,
+  taskRunHistoryAction,
   taskRunAction,
 } from "@/app/(crm)/tasks/agent";
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
-import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, MAC_NOT_RUNNING_RESUMES, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
+import type { TaskRunRecord, TaskRunView } from "@/lib/assistant/task-run";
+import { RUN_OUTCOME_LABELS, RUN_VIA_LABELS, MAC_NOT_RUNNING, MAC_NOT_RUNNING_RESUMES, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunText } from "@/components/crm/task-run-chip";
+import { formatTaskWhen } from "@/components/crm/task-fields";
 import type { Task, TaskWithAgent } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 import OrbitAgentIcon from "@/public/assets/images/assistant/orbit-agent.svg";
 import StopIcon from "@/public/assets/images/assistant/stop.svg";
+import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 
 const POLL_MS = 4_000;
 
@@ -108,7 +112,7 @@ export function agentOf(task: Task, control: TaskRunControl, viewer: { id: strin
     const state = control.run ? publicRunState(control.run.state) : null;
     return state ? { state, since: control.run?.since ?? null, forUserId: viewer.id, forName: viewer.name } : null;
   }
-  return task.withAgent ?? null;
+  return task.withAgent && task.withAgent.state !== "done" ? task.withAgent : null;
 }
 
 export function handable(task: Task, done: boolean, control: TaskRunControl) {
@@ -307,6 +311,118 @@ export default function TaskAgent({ task, done, control }: { task: Task; done: b
       {error && (
         <p role="alert" className="caption-style text-danger">
           {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function RowTaskAgent({ task, viewerId }: { task: Task; viewerId: string }) {
+  const control = useTaskRun(task, viewerId);
+  return <TaskAgent task={task} done={false} control={control} />;
+}
+
+const HISTORY_FAILED = "Couldn't load Orbit Agent's runs. Try again.";
+
+const RUN_WHEN: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
+
+function runLine(run: TaskRunRecord) {
+  return [
+    `${formatTaskWhen(RUN_WHEN, run.startedAt)}${run.endedAt ? ` to ${formatTaskWhen(RUN_WHEN, run.endedAt)}` : ""}`,
+    run.outcome ? RUN_OUTCOME_LABELS[run.outcome] : null,
+    run.model,
+    run.via ? RUN_VIA_LABELS[run.via] : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function TaskAgentRuns({ task, control }: { task: Task; control: TaskRunControl }) {
+  const router = useRouter();
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const [runs, setRuns] = useState<TaskRunRecord[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [posting, setPosting] = useState<string | null>(null);
+  const taskId = task.id;
+  const owner = control.enabled;
+  const state = control.run?.state ?? null;
+  const outputId = control.run?.output?.id ?? null;
+  useEffect(() => {
+    if (!owner) return;
+    let cancelled = false;
+    void taskRunHistoryAction(taskId)
+      .catch((): { runs?: TaskRunRecord[]; error?: string } => ({ error: HISTORY_FAILED }))
+      .then((result) => {
+        if (cancelled) return;
+        if (result.runs) {
+          setRuns(result.runs);
+          setLoadError(null);
+        } else setLoadError(result.error ?? HISTORY_FAILED);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [owner, taskId, state, outputId]);
+  if (!owner) return null;
+  if (!runs?.length) {
+    return loadError ? (
+      <p role="alert" className="caption-style text-danger">
+        {loadError}
+      </p>
+    ) : null;
+  }
+
+  async function post(run: TaskRunRecord) {
+    if (posting) return;
+    setPosting(run.jobId);
+    setError(null);
+    const result: { runs?: TaskRunRecord[]; error?: string } = await postTaskRunSummaryAction(taskId, run.jobId).catch(() => ({ error: "Couldn't post it. Try again." }));
+    setPosting(null);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    if (result.runs) setRuns(result.runs);
+    control.reload();
+    router.refresh();
+  }
+
+  return (
+    <section aria-label="Orbit Agent runs" className="flex flex-col gap-2">
+      <Button variant="ghost" size="none" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((value) => !value)} className="hit eyebrow-style text-foreground -mx-1 self-start px-1 py-0.5">
+        Orbit Agent runs
+        <span className="text-subtle tabular-nums">{runs.length}</span>
+        <ChevronDownIcon aria-hidden className={cn("text-subtle size-3 transition-transform duration-150", open && "rotate-180")} />
+      </Button>
+      {open && (
+        <ol id={listId} className="flex flex-col gap-3">
+          {runs.map((run) => (
+            <li key={run.jobId} className="flex flex-col gap-2 rounded-xl bg-white/[0.04] p-3">
+              <p className="caption-style text-subtle [overflow-wrap:anywhere]">{runLine(run)}</p>
+              {run.error && <p className="caption-style text-danger [overflow-wrap:anywhere]">{run.error}</p>}
+              {run.summary ? (
+                <div className="max-h-60 overflow-y-auto text-[13.5px]">
+                  <Markdown text={run.summary.text} />
+                </div>
+              ) : (
+                <p className="caption-style text-subtle">No summary.</p>
+              )}
+              {run.summary && !run.posted && (
+                <div className="flex">
+                  <Button variant="secondary" size="sm" disabled={posting !== null} onClick={() => void post(run)} className="hit">
+                    {posting === run.jobId ? "Posting…" : "Post to discussion"}
+                  </Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {(error ?? loadError) && (
+        <p role="alert" className="caption-style text-danger">
+          {error ?? loadError}
         </p>
       )}
     </section>

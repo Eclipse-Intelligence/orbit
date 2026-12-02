@@ -135,6 +135,14 @@ export async function listAttention(actor: Actor) {
   };
 }
 
+function agentWaitingSql(actor: Actor, values: unknown[]) {
+  if (actor.type !== "user") return "false";
+  values.push(actor.userId);
+  return `coalesce(t.owner_id, t.created_by_user_id) = $${values.length} and exists (
+    select 1 from crm.task_agent_runs waiting where waiting.task_id = t.id and waiting.state in ('needs_you', 'looks_done')
+  )`;
+}
+
 export async function countTaskViews(actor: Actor, options: { mine?: boolean; tagged?: boolean } = {}): Promise<Record<TaskView, number>> {
   assertScope(actor.scopes, "crm:read");
   const window = dayWindow();
@@ -148,6 +156,7 @@ export async function countTaskViews(actor: Actor, options: { mine?: boolean; ta
     const scope = options.tagged
       ? taggedFilter(actor, values)
       : [directTaskSql("t"), options.mine ? mineFilter(actor, values) : null].filter(Boolean).join(" and ");
+    const waitingOnViewer = agentWaitingSql(actor, values);
     const result = await db.query<Record<TaskView, number>>(
       `select
          count(*) filter (where t.completed_at is null)::int as "all",
@@ -157,6 +166,7 @@ export async function countTaskViews(actor: Actor, options: { mine?: boolean; ta
          )::int as today,
          count(*) filter (where t.completed_at is null and t.due_at >= $3)::int as upcoming,
          count(*) filter (where t.completed_at >= $4)::int as completed,
+         count(*) filter (where t.completed_at is null and ${waitingOnViewer})::int as agent,
          (
            select count(*)::int
            from crm.companies c

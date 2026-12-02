@@ -215,7 +215,7 @@ export type TaskBoardColumn = {
 export const TASK_LAYOUTS = ["list", "board"] as const;
 export type TaskLayout = (typeof TASK_LAYOUTS)[number];
 
-export const TASK_VIEWS = ["all", "overdue", "today", "upcoming", "completed", "none"] as const;
+export const TASK_VIEWS = ["all", "overdue", "today", "upcoming", "completed", "none", "agent"] as const;
 export type TaskView = (typeof TASK_VIEWS)[number];
 
 export type Contact = {
@@ -490,7 +490,7 @@ export type TaskRepeat = {
 
 export type TaskChecklistCount = { done: number; total: number };
 
-export const TASK_AGENT_STATES = ["queued", "working", "needs_you", "failed", "offline", "stopped", "looks_done"] as const;
+export const TASK_AGENT_STATES = ["queued", "working", "needs_you", "failed", "offline", "stopped", "looks_done", "done"] as const;
 
 export type TaskAgentState = (typeof TASK_AGENT_STATES)[number];
 
