@@ -261,6 +261,7 @@ function chatMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
     kind: "message",
     author: { id: "u1", name: "Sam" },
     via: null,
+    agent: null,
     clientKey: null,
     body: "https://a.test/",
     format: "plain",

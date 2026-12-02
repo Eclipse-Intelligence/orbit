@@ -46,6 +46,7 @@ function message(input: Partial<ChatMessage> & { at: string }): ChatMessage {
     kind: "message",
     author: { id: SAM, name: "Sam Okafor" },
     via: null,
+    agent: null,
     clientKey: null,
     body: "Hello",
     format: "plain",

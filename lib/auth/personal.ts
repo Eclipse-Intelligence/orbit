@@ -93,12 +93,13 @@ export async function authenticatePersonal(token: string): Promise<{ actor: User
   }>("select * from private.authenticate_personal_token($1)", [hashToken(token)]);
   const row = result.rows[0];
   if (!row) throw new CrmError("unauthorized", "Invalid credentials.", 401);
-  const actor = memberActor(row);
-  const canSend = await withActor(actor, async (db) => {
-    const found = await db.query<{ can_send: boolean }>("select can_send from crm.personal_tokens where id = $1 and user_id = $2", [row.token_id, actor.userId]);
-    return found.rows[0]?.can_send === true;
+  const member = memberActor(row);
+  const found = await withActor(member, async (db) => {
+    const token = await db.query<{ can_send: boolean; name: string }>("select can_send, name from crm.personal_tokens where id = $1 and user_id = $2", [row.token_id, member.userId]);
+    return token.rows[0] ?? null;
   });
-  return { actor, tokenId: row.token_id, canSend };
+  const actor: UserActor = { ...member, token: { id: row.token_id, name: found?.name?.trim() || "Personal token" } };
+  return { actor, tokenId: row.token_id, canSend: found?.can_send === true };
 }
 
 export async function consumePersonalRateLimit(tokenId: string, cost = 1) {

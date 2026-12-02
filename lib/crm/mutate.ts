@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { actorWriter } from "@/lib/authorship";
 import type { Db } from "@/lib/db/pool";
 import { actorKey, withActor } from "@/lib/crm/context";
 import { CrmError, isPgError, pgFailure } from "@/lib/crm/errors";
@@ -76,8 +77,8 @@ export async function recordAudit(
     `insert into crm.audit_events (
       workspace_id, event_type, entity_type, entity_id, actor_type,
       actor_user_id, actor_agent_id, credential_id, source, source_url,
-      operation, changes
-    ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+      operation, changes, actor_token_name
+    ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
     returning id`,
     [
       actor.workspaceId,
@@ -92,6 +93,7 @@ export async function recordAudit(
       provenance?.sourceUrl ?? null,
       provenance?.operation ?? eventType,
       JSON.stringify(provenance?.workflowStep ? { ...changes, workflowStep: provenance.workflowStep } : changes),
+      actorWriter(actor)?.name ?? null,
     ],
   );
   const eventId = inserted.rows[0]?.id;

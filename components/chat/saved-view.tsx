@@ -4,15 +4,17 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/_ui/dropdown-menu";
+import { MessageAuthor, MessageAvatar } from "@/components/chat/message-author";
 import { MessageAttachments } from "@/components/chat/attachments";
-import { ChatAvatar, useChat } from "@/components/chat/chat-context";
+import { useChat } from "@/components/chat/chat-context";
 import { useChatEvents } from "@/components/chat/chat-live";
-import { HookAvatar, HookCardBody } from "@/components/chat/hook-message";
+import { HookCardBody } from "@/components/chat/hook-message";
 import MessageLinks from "@/components/chat/link-previews";
 import MessageBody from "@/components/chat/message-body";
 import QuotedMessage from "@/components/chat/quoted-message";
 import { PhoneBack } from "@/components/chat/room-view";
 import { REMIND_CHOICES } from "@/components/chat/use-saved";
+import { bylineText } from "@/lib/authorship";
 import { chatApi } from "@/lib/chat/client";
 import { discussionHref } from "@/lib/chat/discussions";
 import { fullTime, stampWhen } from "@/lib/chat/format";
@@ -24,7 +26,6 @@ function Row({ item }: { item: ChatSavedItem }) {
   const { go, viewer, now, memberNames, saved } = useChat();
   const router = useRouter();
   const { message, conversation, subject } = item;
-  const author = { id: message.author.id ?? `former:${message.author.name}`, name: message.author.name };
 
   function open() {
     if (subject) {
@@ -36,13 +37,10 @@ function Row({ item }: { item: ChatSavedItem }) {
 
   return (
     <li className="border-border flex gap-3 border-b px-5 py-3 last:border-b-0 max-md:px-3.5">
-      {message.hook ? <HookAvatar /> : <ChatAvatar person={author} size="lg" />}
-      <article aria-label={`Saved message from ${message.author.name}`} className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <MessageAvatar message={message} />
+      <article aria-label={`Saved message from ${bylineText(message.author.name, message.agent)}`} className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <span className="truncate text-[14px] font-medium">
-            {message.author.name}
-            {message.via && <span className="text-subtle font-normal"> via {message.via.name}</span>}
-          </span>
+          <MessageAuthor message={message} className="text-[14px]" />
           <span className="caption-style text-subtle min-w-0 truncate">{savedPlace(conversation)}</span>
           <time dateTime={message.createdAt} title={fullTime(message.createdAt)} className="caption-style text-subtle shrink-0 tabular-nums">
             {stampWhen(message.createdAt, now)}

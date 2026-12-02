@@ -472,6 +472,7 @@ describe("discussion helpers", () => {
       format: "plain",
       mentions: [],
       via: null,
+      agent: null,
       hook: null,
       attachments: [],
       replyCount: 0,

@@ -4,6 +4,7 @@ import { checkChatPost, getConversation, listChatPeople, listConversations, list
 import { searchChat } from "@/lib/crm/chat-search";
 import { CrmError } from "@/lib/crm/errors";
 import type { UserActor } from "@/lib/crm/types";
+import type { Writer } from "@/lib/authorship";
 
 export type ChatTargetInput = { conversationId?: string | null; person?: string | null; threadId?: string | null };
 
@@ -20,7 +21,7 @@ export type ChatSearchToolInput = {
 
 export type ChatReadInput = { conversationId?: string | null; threadId?: string | null; before?: string | null; after?: string | null; fromUnread?: boolean; limit?: number };
 
-type PostOptions = { charge?: () => Promise<void> };
+type PostOptions = { charge?: () => Promise<void>; writer?: Writer | null };
 
 const NO_TEAMMATE = () => new CrmError("not_found", "Couldn't find that teammate.", 404, { field: "person" });
 
@@ -59,6 +60,7 @@ export function chatMessage(message: ChatMessage) {
     threadId: message.parentId,
     ...(message.kind === "event" ? { event: true } : {}),
     author: { id: message.author.id, name: message.author.name },
+    ...(message.agent ? { writtenBy: { kind: message.agent.kind, name: message.agent.name } } : {}),
     ...(message.via ? { via: { workflowId: message.via.workflowId, name: message.via.name } } : {}),
     ...(message.hook ? { fromWebhook: true, webhook: { title: message.hook.title, url: message.hook.url, formatted: message.hook.block } } : {}),
     text: message.deletedAt ? null : message.body,
@@ -132,6 +134,7 @@ export function chatHit(hit: ChatSearchHit) {
     threadId: hit.parentId,
     conversation: { id: hit.conversationId, kind: hit.conversation.kind, name: chatLabel(hit.conversation) },
     author: { id: hit.author.id, name: hit.author.name },
+    ...(hit.agent ? { writtenBy: { kind: hit.agent.kind, name: hit.agent.name } } : {}),
     text: hit.text ?? hit.excerpt,
     ...(hit.files.length > 0 ? { attachments: hit.files.map((file) => ({ name: file.name })) } : {}),
     at: hit.createdAt,
@@ -196,7 +199,11 @@ export async function postChat(actor: UserActor, input: ChatTargetInput & { text
   const body = checkChatPost(input.text, "markdown");
   const key = cleanChatKey(input.key);
   const target = await chatTarget(actor, input, key, options);
-  const posted = await postMessage(actor, { conversationId: target.conversationId, parentId: target.parentId, body, format: "markdown", clientKey: key ?? undefined }, { charge: target.charge });
+  const posted = await postMessage(
+    actor,
+    { conversationId: target.conversationId, parentId: target.parentId, body, format: "markdown", clientKey: key ?? undefined },
+    { charge: target.charge, ...(options.writer !== undefined ? { writer: options.writer } : {}) },
+  );
   return { posted: !posted.duplicate, duplicate: posted.duplicate, conversationId: posted.message.conversationId, message: chatMessage(posted.message) };
 }
 

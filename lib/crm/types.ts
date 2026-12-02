@@ -34,6 +34,7 @@ export type UserActor = {
   workspaceName: string;
   role: WorkspaceRole;
   scopes: Scope[];
+  token?: { id: string; name: string };
 };
 
 export type AgentActor = {

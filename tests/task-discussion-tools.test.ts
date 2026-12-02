@@ -305,7 +305,7 @@ describe("task discussions for agents", () => {
     const posted = (await runTool(mark, "post_task_discussion", args, { callId: "call-workshop" })) as Posted;
     assert.equal(posted.posted, true);
     assert.ok((await participants(task.id)).includes(priya.userId));
-    assert.deepEqual((await alertsFor(priya)).map((alert) => alert.title), ["Mark Ridgeon tagged you in a task"]);
+    assert.deepEqual((await alertsFor(priya)).map((alert) => alert.title), ["Orbit Agent (asked by Mark Ridgeon) tagged you in a task"]);
     const replay = (await runTool(mark, "post_task_discussion", args, { callId: "call-workshop" })) as Posted;
     assert.equal(replay.duplicate, true);
     const audit = await sql<{ source: string }>(

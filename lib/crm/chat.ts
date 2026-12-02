@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { alertMembers, type TeamAlert } from "@/lib/alerts";
+import { actorWriter, bylineText, writerOf, type Writer } from "@/lib/authorship";
 import {
   CHAT_BODY_MAX,
   CHAT_CLIENT_KEY_MAX,
@@ -80,6 +81,8 @@ export type MessageRow = {
   author_name: string;
   via_workflow_id: string | null;
   via_workflow_name: string | null;
+  via_agent: string | null;
+  via_agent_name: string | null;
   client_key: string | null;
   body: string;
   format: string | null;
@@ -152,7 +155,7 @@ function millis(value: Stamp) {
 }
 
 export function messageColumns(alias = "m") {
-  return `${alias}.id, ${alias}.conversation_id, ${alias}.parent_id, ${alias}.kind, ${alias}.author_user_id, ${alias}.author_name, ${alias}.via_workflow_id, ${alias}.via_workflow_name, ${alias}.client_key, ${alias}.body, ${alias}.format,
+  return `${alias}.id, ${alias}.conversation_id, ${alias}.parent_id, ${alias}.kind, ${alias}.author_user_id, ${alias}.author_name, ${alias}.via_workflow_id, ${alias}.via_workflow_name, ${alias}.via_agent, ${alias}.via_agent_name, ${alias}.client_key, ${alias}.body, ${alias}.format,
     ${alias}.mentions::text[] as mentions, ${alias}.reply_count, ${alias}.last_reply_at, ${alias}.edited_at, ${alias}.deleted_at, ${alias}.created_at, ${alias}.hook, ${alias}.quoted_message_id as quoted_id,
     case when ${alias}.reply_count > 0 then coalesce((
       select json_agg(json_build_object('id', a.author_user_id, 'name', a.author_name) order by a.latest desc)
@@ -213,6 +216,7 @@ export function toMessage(row: MessageRow, viewerId: string): ChatMessage {
     kind: row.kind === "event" ? "event" : "message",
     author: { id: row.author_user_id, name: row.author_name || FORMER },
     via: row.via_workflow_name ? { workflowId: row.via_workflow_id, name: row.via_workflow_name } : null,
+    agent: writerOf(row.via_agent, row.via_agent_name),
     clientKey: row.author_user_id === viewerId ? row.client_key : null,
     body: row.body,
     format: cleanFormat(row.format),
@@ -1130,8 +1134,13 @@ function roomWide(conversation: ConversationRow, message: Pick<ChatMessage, "eve
   return conversation.kind === "room" && !message.parentId && !message.hook && !message.via && message.everyone === true;
 }
 
+function senderName(name: string, message: Pick<ChatMessage, "via" | "agent">) {
+  if (message.via) return `${name} via ${message.via.name}`;
+  return bylineText(name, message.agent);
+}
+
 function mentionAlert(actor: UserActor, conversation: ConversationRow, message: ChatMessage, recipients: string[], options: { everyone?: boolean } = {}) {
-  const sender = message.via ? `${firstName(actor)} via ${message.via.name}` : firstName(actor);
+  const sender = senderName(firstName(actor), message);
   const room = `#${conversation.name ?? ""}`;
   return alertJob(
     actor,
@@ -1161,7 +1170,7 @@ function mentionJobs(actor: UserActor, conversation: ConversationRow, members: M
 }
 
 function postAlerts(actor: UserActor, conversation: ConversationRow, members: MemberRow[], message: ChatMessage): AlertJob[] {
-  const name = firstName(actor);
+  const name = bylineText(firstName(actor), message.agent);
   const tag = `chat:${conversation.id}`;
   const dm = isDirect(conversation.kind);
   const group = conversation.kind === "group_dm";
@@ -1169,7 +1178,7 @@ function postAlerts(actor: UserActor, conversation: ConversationRow, members: Me
   const { reached, jobs } = mentionJobs(actor, conversation, members, message, dm ? [] : message.mentions);
   if (!message.parentId) {
     const filesOnly = !message.body.trim() && message.attachments.length > 0;
-    const sender = message.via ? `${name} via ${message.via.name}` : name;
+    const sender = senderName(firstName(actor), message);
     for (const other of others) {
       if (reached.has(other.user_id) || memberLevel(conversation, other) !== "all") continue;
       jobs.push(
@@ -1344,7 +1353,7 @@ export async function checkScheduledPost(
   return { conversationId, parentId, body, format };
 }
 
-const WEB_POST = { roomMention: true, linkPreviews: {} } as const;
+const WEB_POST = { roomMention: true, linkPreviews: {}, writer: null } as const;
 
 export function postFromWeb(actor: UserActor, input: PostInput, overrides: { linkPreviews?: PreviewTransport; markRead?: boolean } = {}) {
   return postMessage(actor, input, { ...WEB_POST, ...overrides });
@@ -1353,8 +1362,9 @@ export function postFromWeb(actor: UserActor, input: PostInput, overrides: { lin
 export async function postMessage(
   actor: UserActor,
   input: PostInput,
-  options: { viaWorkflowId?: string; charge?: () => Promise<void>; roomMention?: boolean; fetchImpl?: typeof fetch; linkPreviews?: PreviewTransport; markRead?: boolean } = {},
+  options: { viaWorkflowId?: string; writer?: Writer | null; charge?: () => Promise<void>; roomMention?: boolean; fetchImpl?: typeof fetch; linkPreviews?: PreviewTransport; markRead?: boolean } = {},
 ): Promise<ChatPost> {
+  const writer = options.viaWorkflowId ? null : options.writer !== undefined ? options.writer : actorWriter(actor);
   const conversationId = checkId(input.conversationId, "conversation");
   const parentId = input.parentId ? checkId(input.parentId, "thread") : null;
   const attachmentIds = cleanAttachmentIds(input.attachmentIds);
@@ -1408,11 +1418,11 @@ export async function postMessage(
       await assertReachable(db, conversation);
       const via = options.viaWorkflowId ?? null;
       const inserted = await db.query<{ id: string }>(
-        `insert into crm.chat_messages (conversation_id, parent_id, author_user_id, client_key, body, format, mentions, attachment_ids, quoted_message_id${via ? ", via_workflow_id" : ""})
-         values ($1, $2, $3, $4, $5, $6, $7::uuid[], $8::uuid[], $9::uuid${via ? ", $10" : ""})
+        `insert into crm.chat_messages (conversation_id, parent_id, author_user_id, client_key, body, format, mentions, attachment_ids, quoted_message_id, via_agent, via_agent_name${via ? ", via_workflow_id" : ""})
+         values ($1, $2, $3, $4, $5, $6, $7::uuid[], $8::uuid[], $9::uuid, $10, $11${via ? ", $12" : ""})
          on conflict on constraint chat_messages_author_client_key do nothing
          returning id`,
-        [conversationId, parentId, actor.userId, clientKey, body, format, mentions, attachmentIds, quotedId, ...(via ? [via] : [])],
+        [conversationId, parentId, actor.userId, clientKey, body, format, mentions, attachmentIds, quotedId, writer?.kind ?? null, writer?.kind === "token" ? writer.name : null, ...(via ? [via] : [])],
       );
       if (!inserted.rows[0]) {
         const raced = await existingPost(db, actor, clientKey, conversationId, parentId, repeatCheck);
@@ -1495,6 +1505,7 @@ export async function editMessage(
     const edited = await withActor(actor, async (db) => {
       const current = await ownMessage(db, actor, messageId);
       if (current.via) throw new CrmError("invalid_input", "Messages sent by a workflow can't be edited. Delete it instead.", 400);
+      if (current.agent) throw new CrmError("invalid_input", `Messages written by ${current.agent.name} can't be edited. Delete it instead.`, 400);
       const kept = current.attachments.filter((file) => !removing.includes(file.id));
       if (!text && kept.length === 0 && !current.quotedId) throw new CrmError("invalid_input", "Delete the message instead.", 400, { field: "body" });
       const conversation = await readConversation(db, actor, current.conversationId);
@@ -1899,7 +1910,7 @@ async function tagFromDiscussion(db: Db, actor: UserActor, conversation: Convers
 }
 
 function mailThreadAlerts(actor: UserActor, shareId: string, message: ChatMessage): AlertJob[] {
-  const name = firstName(actor);
+  const name = bylineText(firstName(actor), message.agent);
   const base = { source: "mail_share" as const, href: sharedThreadHref(shareId, { notes: true }), tag: `mail_share:${shareId}`, body: null };
   const mentioned = message.mentions.filter((person) => person !== actor.userId);
   const jobs: AlertJob[] = [];
@@ -1936,7 +1947,7 @@ function subjectAlerts(actor: UserActor, conversation: ConversationRow, message:
   const workspaceId = conversation.subject_workspace_id ?? null;
   if (!subject || subject.kind === "mail_thread" || !workspaceId) return [];
   const task = subject.kind === "task";
-  const name = task ? actor.fullName?.trim() || actor.email || "A teammate" : firstName(actor);
+  const name = bylineText(task ? actor.fullName?.trim() || actor.email || "A teammate" : firstName(actor), message.agent);
   const base = { source: subject.kind, href: discussionHref(subject), tag: `${subject.kind}:${subject.id}`, body: task ? conversation.name : null, workspaceId };
   const fresh = new Set(tagged);
   const mentioned = message.mentions.filter((person) => person !== actor.userId && !fresh.has(person));

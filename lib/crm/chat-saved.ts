@@ -9,6 +9,7 @@ import {
   type ChatSavedState,
   type ChatSubject,
 } from "@/lib/chat/types";
+import { writerOf, type Writer } from "@/lib/authorship";
 import { discussionHref } from "@/lib/chat/discussions";
 import { messageHref } from "@/lib/chat/routes";
 import { checkId, CURSOR_TIME, directName, GROUP_PEOPLE, iso, MEMBER_NAME, messageColumns, toMessage, type MessageRow, type PeopleRow } from "@/lib/crm/chat";
@@ -61,11 +62,11 @@ function savedMessageHref(conversationId: string, message: { id: string; parentI
   return subject ? discussionHref(subject) : messageHref(conversationId, message);
 }
 
-type Readable = SubjectColumns & { id: string; conversation_id: string; parent_id: string | null; author_name: string; msg_kind: string; deleted_at: Date | string | null };
+type Readable = SubjectColumns & { id: string; conversation_id: string; parent_id: string | null; author_name: string; via_agent: string | null; via_agent_name: string | null; msg_kind: string; deleted_at: Date | string | null };
 
 async function readableMessage(db: Db, messageId: string) {
   const result = await db.query<Readable>(
-    `select m.id, m.conversation_id, m.parent_id, m.author_name, m.kind as msg_kind, m.deleted_at, c.kind as conversation_kind, c.task_id, c.page_id, c.mail_share_id
+    `select m.id, m.conversation_id, m.parent_id, m.author_name, m.via_agent, m.via_agent_name, m.kind as msg_kind, m.deleted_at, c.kind as conversation_kind, c.task_id, c.page_id, c.mail_share_id
      from crm.chat_messages m
      join crm.chat_conversations c on c.id = m.conversation_id
      where m.id = $1`,
@@ -157,7 +158,8 @@ export async function listSaved(actor: UserActor, options: { cursor?: string | n
   });
 }
 
-function reminderTitle(authorName: string) {
+function reminderTitle(authorName: string, writer: Writer | null) {
+  if (writer) return `Chat message from ${writer.name.slice(0, REMINDER_NAME_MAX)}`;
   const first = authorName.replace(/\s+/g, " ").trim().split(" ")[0]?.slice(0, REMINDER_NAME_MAX) ?? "";
   return first ? `Chat message from ${first}` : "Chat message";
 }
@@ -179,5 +181,5 @@ export async function remindAboutMessage(
   const row = await withActor(actor, (db) => readableMessage(db, messageId));
   const link = savedMessageHref(row.conversation_id, { id: row.id, parentId: row.parent_id }, subjectOf(row));
   const timing = wanted === "hour" ? { dueAt: new Date(now + HOUR_MS).toISOString() } : wanted === "tomorrow" ? { dueOn: shiftDay(dayKeyAt(new Date(now)), 1) } : {};
-  return createReminder(actor, { title: reminderTitle(row.author_name), ...timing }, { now, idempotencyKey: options.idempotencyKey ?? null, link, fingerprint: { messageId, when: wanted } });
+  return createReminder(actor, { title: reminderTitle(row.author_name, writerOf(row.via_agent, row.via_agent_name)), ...timing }, { now, idempotencyKey: options.idempotencyKey ?? null, link, fingerprint: { messageId, when: wanted } });
 }

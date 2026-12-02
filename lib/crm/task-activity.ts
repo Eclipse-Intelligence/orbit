@@ -1,5 +1,6 @@
 import type { Db } from "@/lib/db/pool";
-import { isAssistantSource } from "@/lib/assistant/source";
+import type { ActorKind } from "@/lib/authorship";
+import { AUDIT_ACTOR_COLUMNS, auditWho } from "@/lib/crm/audit-actor";
 import { withActor } from "@/lib/crm/context";
 import { notFound } from "@/lib/crm/errors";
 import { iso, isUuid } from "@/lib/crm/mutate";
@@ -11,7 +12,8 @@ export type TaskActivityItem = {
   id: string;
   at: string;
   who: string;
-  agent: boolean;
+  kind: ActorKind;
+  askedBy: string | null;
   text: string;
 };
 
@@ -20,6 +22,7 @@ type AuditRow = {
   event_type: string;
   actor_type: string;
   source: string | null;
+  actor_token_name: string | null;
   changes: Record<string, unknown> | null;
   created_at: Date | string;
   user_name: string | null;
@@ -115,7 +118,7 @@ function personIds(rows: AuditRow[]) {
 
 export async function taskActivityInDb(db: Db, actor: Actor, taskId: string, limit = 50): Promise<TaskActivityItem[]> {
   const result = await db.query<AuditRow>(
-    `select e.id, e.event_type, e.actor_type, e.source, e.changes, e.created_at,
+    `select e.id, e.event_type, ${AUDIT_ACTOR_COLUMNS}, e.changes, e.created_at,
        coalesce(nullif(p.full_name, ''), p.email) as user_name, a.name as agent_name
      from crm.audit_events e
      left join crm.profiles p on p.id = e.actor_user_id
@@ -137,9 +140,8 @@ export async function taskActivityInDb(db: Db, actor: Actor, taskId: string, lim
   return result.rows.flatMap((row) => {
     const text = describe(row, names);
     if (!text) return [];
-    const agent = row.actor_type === "agent" || isAssistantSource(row.source);
-    const who = row.actor_type === "agent" ? (row.agent_name ?? "An agent") : (row.user_name ?? (row.actor_type === "system" ? "Orbit" : "Someone"));
-    return [{ id: row.id, at: iso(row.created_at) ?? new Date(0).toISOString(), who, agent, text }];
+    const { kind, who, askedBy } = auditWho(row);
+    return [{ id: row.id, at: iso(row.created_at) ?? new Date(0).toISOString(), who, kind, askedBy, text }];
   });
 }
 

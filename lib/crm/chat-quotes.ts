@@ -1,3 +1,4 @@
+import { writerOf } from "@/lib/authorship";
 import { CHAT_QUOTES_MAX, type ChatKind, type ChatQuote, type ChatQuotes } from "@/lib/chat/types";
 import { discussionHref } from "@/lib/chat/discussions";
 import { cleanFormat } from "@/lib/chat/markdown";
@@ -16,6 +17,8 @@ type QuoteRow = {
   parent_id: string | null;
   author_user_id: string | null;
   author_name: string;
+  via_agent: string | null;
+  via_agent_name: string | null;
   body: string;
   format: string | null;
   created_at: Date | string;
@@ -57,7 +60,7 @@ export async function getMessages(actor: UserActor, ids: unknown): Promise<ChatQ
   if (wanted.length === 0) return { quotes: [] };
   return withActor(actor, async (db) => {
     const result = await db.query<QuoteRow>(
-      `select m.id, m.conversation_id, m.parent_id, m.author_user_id, m.author_name, m.body, m.format, m.created_at, m.attachment_count,
+      `select m.id, m.conversation_id, m.parent_id, m.author_user_id, m.author_name, m.via_agent, m.via_agent_name, m.body, m.format, m.created_at, m.attachment_count,
          c.kind as conversation_kind, c.name as c_name, c.task_id, c.page_id, c.mail_share_id, t.title as task_title, d.title as page_title,
          case when c.kind = 'dm' then (
            select ${MEMBER_NAME("o", "op")} from crm.chat_members o left join crm.profiles op on op.id = o.user_id
@@ -75,6 +78,7 @@ export async function getMessages(actor: UserActor, ids: unknown): Promise<ChatQ
       id: row.id,
       conversationId: row.conversation_id,
       author: { id: row.author_user_id, name: row.author_name || FORMER },
+      agent: writerOf(row.via_agent, row.via_agent_name),
       excerpt: searchExcerpt(row.body, cleanFormat(row.format), ""),
       files: row.attachment_count,
       createdAt: iso(row.created_at),

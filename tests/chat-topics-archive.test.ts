@@ -72,6 +72,7 @@ function event(overrides: Partial<ChatMessage>): ChatMessage {
     kind: "message",
     author: { id: "me", name: "Mark Ridgeon" },
     via: null,
+    agent: null,
     clientKey: null,
     body: "Hello",
     format: "markdown",

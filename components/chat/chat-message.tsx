@@ -9,11 +9,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import Tag from "@/components/_ui/tag";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/_ui/sheet";
 import { MessageAttachments, UploadQueue } from "@/components/chat/attachments";
-import { AvatarStack, ChatAvatar, useChat, type ChatPane } from "@/components/chat/chat-context";
+import { AvatarStack, useChat, type ChatPane } from "@/components/chat/chat-context";
 import type { ChatInputHandle } from "@/components/chat/chat-input";
 import { ComposerBox, focusComposer } from "@/components/chat/composer";
 import EmojiPopover from "@/components/chat/emoji-popover";
-import { HookAvatar, HookCardBody } from "@/components/chat/hook-message";
+import { HookCardBody } from "@/components/chat/hook-message";
+import { MessageAuthor, MessageAvatar } from "@/components/chat/message-author";
 import MessageLinks from "@/components/chat/link-previews";
 import MessageBody from "@/components/chat/message-body";
 import { askLabel, CREATE_TASK_LABEL, useOrbitActions } from "@/components/chat/orbit-actions";
@@ -173,7 +174,7 @@ function ChatMessageRow({ message, continuation, inThread, pane, fullStamp, high
   const mentionsMe =
     (!own || Boolean(message.via)) && !deleted && (message.mentions.some((id) => id.toLowerCase() === viewer.id.toLowerCase()) || message.everyone === true);
   const canReply = !inThread && !local && !deleted && !readOnly;
-  const canEdit = own && !local && !deleted && !message.via && !readOnly;
+  const canEdit = own && !local && !deleted && !message.via && !message.agent && !readOnly;
   const canDelete = (own || (Boolean(message.hook) && !local)) && !deleted && (!readOnly || local);
   const canMarkUnread = pane === "room" && !discussion && !inThread && !message.parentId && !local && !deleted && !readOnly && message.kind !== "event";
   const canReact = !local && !deleted && !readOnly;
@@ -183,7 +184,6 @@ function ChatMessageRow({ message, continuation, inThread, pane, fullStamp, high
   const canPin = canSave && !readOnly && !discussion && pins.known(message.conversationId);
   const isPinned = canSave && pins.isPinned(message);
   const pinLabel = isPinned ? "Unpin" : "Pin";
-  const author = { id: message.author.id ?? `former:${message.author.name}`, name: message.author.name };
 
   function startPress(event: PointerEvent<HTMLDivElement>) {
     if (!event.currentTarget.contains(event.target as Node)) return;
@@ -297,18 +297,13 @@ function ChatMessageRow({ message, continuation, inThread, pane, fullStamp, high
             {clockTime(message.createdAt)}
           </time>
         </span>
-      ) : message.hook ? (
-        <HookAvatar />
       ) : (
-        <ChatAvatar person={author} size="lg" />
+        <MessageAvatar message={message} />
       )}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         {!continuation && (
-          <div className="flex items-baseline gap-2">
-            <span className="truncate text-[14px] font-medium">
-              {message.author.name}
-              {message.via && <span className="text-subtle font-normal"> via {message.via.name}</span>}
-            </span>
+          <div className="flex min-w-0 items-baseline gap-2">
+            <MessageAuthor message={message} className="text-[14px]" />
             {message.hook && (
               <Tag size="sm" className="h-[18px] self-center text-[11px]">
                 Hook

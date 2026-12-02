@@ -2,7 +2,7 @@ import { DEFAULT_COMPANY_SORT, defaultCompanyOrder } from "@/lib/sorting";
 import { CrmError } from "@/lib/crm/errors";
 import { GENERIC_ERROR } from "@/lib/utils";
 import { LIFECYCLES, type AccountHealth, type BuiltInLifecycle, type CompanyListQuery, type CompanySort, type Lifecycle } from "@/lib/crm/types";
-import { appTimeZone } from "@/lib/time";
+import { appTimeZone, dayKeyIn } from "@/lib/time";
 import { displayAiValue, type AiCell, type AiField } from "@/lib/ai-fields/types";
 
 export const ANY_LIFECYCLE = "any";
@@ -144,6 +144,15 @@ export function formatDayShort(iso: string, now = new Date()) {
     ...(sameYear(iso, now) ? {} : { year: "numeric" }),
     timeZone: appTimeZone(),
   }).format(new Date(iso));
+}
+
+export function activityDay(iso: string, now = Date.now()) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const days = Math.round((Date.parse(`${dayKeyIn(new Date(now))}T00:00:00Z`) - Date.parse(`${dayKeyIn(date)}T00:00:00Z`)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return formatDayShort(iso, new Date(now));
 }
 
 export function formatMeetingWhen(iso: string, allDay = false) {

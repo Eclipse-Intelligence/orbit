@@ -1,4 +1,5 @@
 import type { ChatFormat } from "@/lib/chat/markdown";
+import type { Writer } from "@/lib/authorship";
 
 export type ChatKind = "room" | "dm" | "group_dm" | "task" | "doc" | "mail_thread";
 
@@ -116,6 +117,7 @@ export type ChatMessage = {
   kind: ChatMessageKind;
   author: { id: string | null; name: string };
   via: ChatVia | null;
+  agent: Writer | null;
   clientKey: string | null;
   body: string;
   format: ChatFormat;
@@ -139,6 +141,7 @@ export type ChatQuote = {
   id: string;
   conversationId: string;
   author: { id: string | null; name: string };
+  agent?: Writer | null;
   excerpt: string;
   files: number;
   createdAt: string;
@@ -267,6 +270,7 @@ export type ChatSearchHit = {
   parentId: string | null;
   createdAt: string;
   author: { id: string | null; name: string };
+  agent?: Writer | null;
   excerpt: string;
   text?: string;
   files: { id: string; name: string }[];

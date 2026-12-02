@@ -271,6 +271,7 @@ export async function postViaHook(
       kind: "message",
       author: { id: null, name: row.author_name ?? "" },
       via: null,
+      agent: null,
       clientKey: null,
       body: row.body ?? "",
       format: "plain",

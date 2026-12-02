@@ -2,11 +2,13 @@
 
 import Button from "@/components/_ui/button";
 import { Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
+import { MessageAuthor, MessageAvatar } from "@/components/chat/message-author";
 import { MessageAttachments } from "@/components/chat/attachments";
-import { ChatAvatar, roomLabel, useChat } from "@/components/chat/chat-context";
-import { HookAvatar, HookCardBody } from "@/components/chat/hook-message";
+import { roomLabel, useChat } from "@/components/chat/chat-context";
+import { HookCardBody } from "@/components/chat/hook-message";
 import MessageBody from "@/components/chat/message-body";
 import QuotedMessage from "@/components/chat/quoted-message";
+import { bylineText } from "@/lib/authorship";
 import { fullTime, stampWhen } from "@/lib/chat/format";
 import type { ChatConversation, ChatPin } from "@/lib/chat/types";
 import { useChatPins } from "@/stores/chat-pins-store";
@@ -14,16 +16,12 @@ import { useChatPins } from "@/stores/chat-pins-store";
 function PinRow({ pin, canUnpin, onOpen }: { pin: ChatPin; canUnpin: boolean; onOpen: (pin: ChatPin) => void }) {
   const { viewer, now, memberNames, pins } = useChat();
   const { message } = pin;
-  const author = { id: message.author.id ?? `former:${message.author.name}`, name: message.author.name };
   return (
     <li className="border-border flex gap-3 border-b px-6 py-3 last:border-b-0 max-md:px-4">
-      {message.hook ? <HookAvatar /> : <ChatAvatar person={author} size="lg" />}
-      <article aria-label={`Pinned message from ${message.author.name}`} className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <MessageAvatar message={message} />
+      <article aria-label={`Pinned message from ${bylineText(message.author.name, message.agent)}`} className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <span className="truncate text-[14px] font-medium">
-            {message.author.name}
-            {message.via && <span className="text-subtle font-normal"> via {message.via.name}</span>}
-          </span>
+          <MessageAuthor message={message} className="text-[14px]" />
           <time dateTime={message.createdAt} title={fullTime(message.createdAt)} className="caption-style text-subtle shrink-0 tabular-nums">
             {stampWhen(message.createdAt, now)}
           </time>
