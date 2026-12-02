@@ -25,12 +25,14 @@ import type { TaskClosedAfter, TaskDoneOffer } from "@/lib/crm/task-done";
 import { useTaskDone } from "@/components/crm/use-task-done";
 import { claimUndoKey, undoLinkChange } from "@/lib/task-link-undo";
 import { taskWindowAction, type TaskWindow } from "@/app/(crm)/tasks/actions";
+import { setTaskLayoutAction } from "@/app/(crm)/tasks/board";
+import TaskBoard, { type TaskBoardHandlers } from "@/components/crm/task-board";
 import { relativeWhen } from "@/lib/companies";
 import type { ClickUpPicker } from "@/lib/crm/clickup";
 import { TASK_PARAM } from "@/lib/chat/discussions";
 import { companyHref } from "@/lib/crm/hrefs";
 import { groupTasksByDue, tasksHref } from "@/lib/crm/task-views";
-import type { Company, Task, TaskView } from "@/lib/crm/types";
+import type { Company, Task, TaskLayout, TaskView } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 
 const MAX_WINDOW_PAGES = 20;
@@ -122,6 +124,8 @@ export default function ActionsScreen({
   openTask = null,
   switchTo = null,
   total = 0,
+  layout = "list",
+  board = null,
 }: {
   viewer: Viewer;
   view: TaskView;
@@ -140,13 +144,18 @@ export default function ActionsScreen({
   openTask?: Task | null;
   switchTo?: string | null;
   total?: number;
+  layout?: TaskLayout;
+  board?: { companyTags: Record<string, string[]>; more: boolean } | null;
 }) {
   const team = members.length > 1;
-  const href = (target: TaskView, person = who) => {
-    const base = tasksHref(target);
-    if (person === "mine" || !team) return base;
-    return `${base}${base.includes("?") ? "&" : "?"}who=${person}`;
+  const onBoard = layout === "board" && board !== null;
+  const withParams = (base: string, params: Record<string, string | null>) => {
+    const extra = Object.entries(params).flatMap(([key, value]) => (value ? [`${key}=${value}`] : []));
+    return extra.length === 0 ? base : `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
   };
+  const href = (target: TaskView, person = who) =>
+    withParams(tasksHref(target), { who: person === "mine" || !team ? null : person, layout: onBoard ? "board" : null });
+  const layoutHref = (next: TaskLayout) => withParams(tasksHref(onBoard ? "all" : view), { who: who === "mine" || !team ? null : who, layout: next });
   const views = who === "tagged" ? VIEWS.filter((item) => item.id !== "none") : VIEWS;
   const router = useRouter();
   const pageKey = `${view}|${who}`;
@@ -223,7 +232,7 @@ export default function ActionsScreen({
       </div>
     ) : undefined;
   const colleagues = useMemo(() => members.map((member) => ({ id: member.id, name: member.name })), [members]);
-  const { done, message, setMessage, complete: markDone, release, settle, abandon, undoLast, remind, reopen } = useTaskDone(allTasks);
+  const { done, message, setMessage, complete: markDone, release, settle, abandon, undo, undoLast, remind, reopen } = useTaskDone(allTasks);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [selected, setSelected] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -266,6 +275,7 @@ export default function ActionsScreen({
   }, []);
 
   const follow = useRef(0);
+  const outcomeAfterOpen = useRef<Task | null>(null);
   const cancelFollow = useCallback(() => window.clearTimeout(follow.current), []);
 
   const closePanel = useCallback(() => {
@@ -363,6 +373,21 @@ export default function ActionsScreen({
     if (outcome) concluding.leave(outcome.task, true);
     markDone(task);
     afterPanelDone(task);
+  }
+
+  function boardComplete(task: Task) {
+    if (concluding.saving === task.id || done.has(task.id)) return;
+    if (hasOutcome(task)) {
+      if (panelId === task.id) {
+        concluding.start(task, finePointer(), "panel");
+        return;
+      }
+      outcomeAfterOpen.current = task;
+      openPanel(task.id);
+      return;
+    }
+    if (outcome) concluding.leave(outcome.task, true);
+    markDone(task);
   }
 
   function afterPanelDone(task: Task) {
@@ -491,10 +516,18 @@ export default function ActionsScreen({
     setExpandedId(next);
   }
 
-  const latest = useRef({ toggle, complete, completeFromPanel, remind, reopen, openPanel, assign, spam, concluding, closeOffer, dismissOffer });
+  const latest = useRef({ toggle, complete, completeFromPanel, boardComplete, undo, remind, reopen, openPanel, assign, spam, concluding, closeOffer, dismissOffer });
   useEffect(() => {
-    latest.current = { toggle, complete, completeFromPanel, remind, reopen, openPanel, assign, spam, concluding, closeOffer, dismissOffer };
+    latest.current = { toggle, complete, completeFromPanel, boardComplete, undo, remind, reopen, openPanel, assign, spam, concluding, closeOffer, dismissOffer };
   });
+  const boardHandlers = useMemo<TaskBoardHandlers>(
+    () => ({
+      open: (task) => latest.current.openPanel(task.id),
+      complete: (task) => latest.current.boardComplete(task),
+      undoDone: (id) => latest.current.undo(id),
+    }),
+    [],
+  );
   const looksDoneHandlers = useMemo<LooksDoneHandlers>(
     () => ({
       close: (task, offer, place) => latest.current.closeOffer(task, offer, place),
@@ -520,6 +553,12 @@ export default function ActionsScreen({
   const onPanelComplete = useCallback((task: Task) => latest.current.completeFromPanel(task), []);
 
   useEffect(() => () => window.clearTimeout(follow.current), []);
+  useEffect(() => {
+    const task = outcomeAfterOpen.current;
+    if (!task || task.id !== panelId) return;
+    outcomeAfterOpen.current = null;
+    latest.current.concluding.start(task, finePointer(), "panel");
+  }, [panelId]);
   useEffect(() => {
     if (outcome?.place === "panel" && outcome.task.id !== panelId) latest.current.concluding.leave(outcome.task, true);
   }, [outcome, panelId]);
@@ -604,10 +643,25 @@ export default function ActionsScreen({
                 </Button>
               </>
             )}
+            <span role="group" aria-label="Layout" className="flex items-center gap-1">
+              {(["list", "board"] as const).map((option) => (
+                <Button
+                  key={option}
+                  variant={(onBoard ? "board" : "list") === option ? "secondary" : "ghost"}
+                  size="sm"
+                  href={layoutHref(option)}
+                  aria-current={(onBoard ? "board" : "list") === option ? "page" : undefined}
+                  onClick={() => void setTaskLayoutAction(option).catch(() => undefined)}
+                >
+                  {option === "list" ? "List" : "Board"}
+                </Button>
+              ))}
+            </span>
             <RecordTransfer resource="tasks" />
           </span>
         }
       />
+      {!onBoard && (
       <div className="flex flex-wrap gap-2 px-4 pt-4">
         {views.map((item, index) => (
           <Button
@@ -624,6 +678,7 @@ export default function ActionsScreen({
           </Button>
         ))}
       </div>
+      )}
       <TaskPad clickup={clickup} members={members} viewerId={viewer.id} className="border-border border-b px-4 py-3" />
       {message && (
         <p role="alert" className="caption-style text-danger px-4 pt-3">
@@ -638,6 +693,18 @@ export default function ActionsScreen({
           </Button>
         </p>
       )}
+      {onBoard && board ? (
+        <TaskBoard
+          tasks={visibleTasks}
+          done={done}
+          viewer={viewer}
+          members={members}
+          companyTags={board.companyTags}
+          now={now}
+          more={board.more}
+          handlers={boardHandlers}
+        />
+      ) : (
       <div
         ref={listRef}
         tabIndex={-1}
@@ -724,6 +791,7 @@ export default function ActionsScreen({
       </KeyboardList>
       {selected && singleKeys && view !== "none" && <KeyStrip completed={view === "completed"} />}
       </div>
+      )}
       <TaskPanel
         task={panelTask ?? kept}
         open={panelVisible}

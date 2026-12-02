@@ -91,6 +91,8 @@ function timedTask(title: string, dueAt: string, durationMinutes = 30): Task {
     scheduledBy: "person",
     remindMinutes: null,
     completedAt: null,
+    status: "todo",
+    checklist: { done: 0, total: 0 },
     priority: "normal",
     ownerId: VIEWER,
     ownerName: null,

@@ -198,6 +198,12 @@ export type OpportunityStatus = (typeof OPPORTUNITY_STATUSES)[number];
 export const TASK_PRIORITIES = ["low", "normal", "high"] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
+export const TASK_STATUSES = ["todo", "doing", "waiting"] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const TASK_LAYOUTS = ["list", "board"] as const;
+export type TaskLayout = (typeof TASK_LAYOUTS)[number];
+
 export const TASK_VIEWS = ["all", "overdue", "today", "upcoming", "completed", "none"] as const;
 export type TaskView = (typeof TASK_VIEWS)[number];
 
@@ -407,6 +413,8 @@ export type Task = {
   scheduledBy: TaskScheduledBy | null;
   remindMinutes: number | null;
   completedAt: string | null;
+  status: TaskStatus;
+  checklist: TaskChecklistCount;
   priority: TaskPriority;
   ownerId: string | null;
   ownerName: string | null;
@@ -466,6 +474,20 @@ export type TaskRepeat = {
   laterFrom: string | null;
 };
 
+export type TaskChecklistCount = { done: number; total: number };
+
+export type TaskChecklistItem = {
+  id: string;
+  taskId: string;
+  body: string;
+  doneAt: string | null;
+  doneByUserId: string | null;
+  doneByName: string | null;
+  doneByAgent: boolean;
+  position: number;
+  createdAt: string;
+};
+
 export type TaskMailThread = { subject: string | null; readable: boolean };
 
 export type TaskDoc = { id: string; title: string | null; readable: boolean };
@@ -490,11 +512,13 @@ export type TaskWrite = {
   mailThreadKey?: string | null;
   docIds?: string[] | null;
   completed?: boolean;
+  status?: TaskStatus;
 };
 
 export type TaskListQuery = {
   query?: string;
   view?: TaskView;
+  status?: TaskStatus;
   mine?: boolean;
   tagged?: boolean;
   companyId?: string;

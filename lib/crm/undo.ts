@@ -1,4 +1,5 @@
 import { durationLabel } from "@/lib/crm/task-time";
+import { taskStatusLabel } from "@/lib/crm/task-status";
 import { isDayKey, shortDay } from "@/lib/task-repeat";
 import type { Db } from "@/lib/db/pool";
 import { formatDate, HEALTH_LABELS, lifecycleLabel } from "@/lib/companies";
@@ -142,6 +143,7 @@ const FIELDS: Record<EntityType, Record<string, string>> = {
     mailThreadKey: "Email",
     docIds: "Docs",
     completedAt: "Done",
+    status: "Status",
   },
 };
 
@@ -273,6 +275,7 @@ function shownValue(field: string, value: unknown, names: Map<string, string>) {
   if (field === "lifecycle" && typeof value === "string") return lifecycleLabel(value);
   if (field === "durationMinutes" && typeof value === "number") return durationLabel(value);
   if (field === "dueHasTime") return value ? "timed" : "date only";
+  if (field === "status") return taskStatusLabel(value);
   if (field === "remindMinutes") return REMINDER_OPTIONS.find((option) => option.minutes === value)?.label ?? String(value);
   if (ID_FIELDS.has(field) && typeof value === "string") return names.get(value) ?? "a record that no longer exists";
   if (DATE_FIELDS.has(field) && typeof value === "string") return formatDate(value);
@@ -620,7 +623,7 @@ async function describeEvent(
     run = restoreActivityFields(db, actor, event.entity_id, fields.before, fields.fields, changes, provenance);
   } else if (updateEntity && updateEntity !== "activity" && fields && fields.fields.every((field) => field in FIELDS[updateEntity])) {
     const labels = FIELDS[updateEntity];
-    const onlyCompletion = updateEntity === "task" && fields.fields.length === 1 && fields.fields[0] === "completedAt";
+    const onlyCompletion = updateEntity === "task" && fields.fields.includes("completedAt") && fields.fields.every((field) => field === "completedAt" || field === "status");
     if (onlyCompletion) {
       const done = Boolean(fields.after.completedAt);
       summary = done ? `Marked task ${entityName} done` : `Reopened task ${entityName}`;
@@ -755,7 +758,7 @@ async function actionIds(db: Db, actor: Actor, eventId: string) {
     `select e.id from crm.audit_events e join crm.audit_events t on t.id = $1 and t.workspace_id = $2 and t.entity_type = 'task'
      where e.workspace_id = t.workspace_id and e.entity_type = 'task' and e.entity_id = t.entity_id and e.created_at = t.created_at
        and e.actor_user_id is not distinct from t.actor_user_id and e.actor_agent_id is not distinct from t.actor_agent_id
-       and e.event_type not like '%.undone' and e.event_type not like 'task.participant_%' and not coalesce((e.changes ->> 'followsChange')::boolean, false)
+       and e.event_type not like '%.undone' and e.event_type not like 'task.participant_%' and e.event_type <> 'task.checklist_changed' and not coalesce((e.changes ->> 'followsChange')::boolean, false)
        and (e.changes ->> 'undoing') is distinct from 'true'
        and not (e.event_type = 'task.archived' and exists (select 1 from crm.audit_events d where d.entity_id = e.entity_id and d.created_at = e.created_at and d.event_type = 'task_series.deleted'))
        and not (e.event_type = 'task.created' and e.changes -> 'after' ->> 'seriesId' is not null)`,
@@ -855,6 +858,7 @@ export async function listRecentChanges(actor: Actor, options: { limit?: number;
       "not (e.event_type = 'activity.created' and coalesce(e.source, '') = any($3::text[]))",
       "e.event_type <> 'company.ai_field_changed'",
       "e.event_type not like 'task.participant_%'",
+      "e.event_type <> 'task.checklist_changed'",
     ];
     if (options.entityType && isEntity(options.entityType)) {
       values.push(options.entityType);

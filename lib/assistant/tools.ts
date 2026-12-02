@@ -150,10 +150,13 @@ import { endWords, occurrenceTiming, ruleWords, shortDay } from "@/lib/task-repe
 import { emailThreadKey } from "@/lib/crm/task-mail";
 import { directTaskSql } from "@/lib/crm/task-access";
 import { logActivity } from "@/lib/crm/activities";
+import { CHECKLIST_ACTIONS, changeTaskChecklist, readChecklistChange, readTaskChecklist } from "@/lib/crm/task-checklist";
+import { TASK_STATUS_LABELS } from "@/lib/crm/task-status";
 import {
   ACTIVITY_TYPES,
   ACCOUNT_HEALTH,
   OPPORTUNITY_STATUSES,
+  TASK_STATUSES,
   TASK_VIEWS,
   type Activity,
   type Company,
@@ -869,6 +872,11 @@ function shown(key: string, value: unknown) {
 const DESCRIPTION_LINE_MAX = 160;
 
 const ID_FIELDS = new Set(["companyId", "contactId", "ownerId", "stageId", "primaryContactId", "taskId", "opportunityId", "boardId", "cardId", "workflowId"]);
+
+function statusLines(args: Args) {
+  const status = oneOf(args.status, TASK_STATUSES);
+  return status ? [`Status: ${TASK_STATUS_LABELS[status]}`] : [];
+}
 
 function fieldLines(args: Args, labels: Record<string, string>, name?: Names) {
   return Object.entries(labels)
@@ -4076,6 +4084,7 @@ const TOOL_LIST: AssistantTool[] = [
         companyId: { type: "string", description: "Company id to link the task to." },
         contactId: { type: "string", description: "Contact id to link the task to. Its company is linked too." },
         opportunityId: { type: "string", description: "Opportunity id to link the task to." },
+        status: { type: "string", enum: [...TASK_STATUSES], description: "todo (the default), doing or waiting: its column on the Tasks board." },
         sendToClickUp: { type: "boolean", description: "Defaults to true." },
         repeat: REPEAT_PARAM,
       },
@@ -4091,6 +4100,7 @@ const TOOL_LIST: AssistantTool[] = [
         ...fieldLines(args, { companyId: "Company", contactId: "Contact", opportunityId: "Opportunity", ownerId: "Owner" }, name),
         ...firstDueLines(taskTimingLines(args, name, null, true), args),
         ...fieldLines(args, { description: "Detail", priority: "Priority" }),
+        ...statusLines(args),
         ...(Object.keys(taskLinkArgs(args)).length === 0 ? ["Linked by name when created"] : []),
         ...taskEmailLines(args),
         ...repeatLines(args),
@@ -4109,6 +4119,7 @@ const TOOL_LIST: AssistantTool[] = [
           ...(typeof args.durationMinutes === "number" ? { durationMinutes: args.durationMinutes } : {}),
           ...(typeof args.remindMinutes === "number" ? { remindMinutes: args.remindMinutes } : {}),
           priority: oneOf(args.priority, ["low", "normal", "high"] as const) ?? "normal",
+          ...(oneOf(args.status, TASK_STATUSES) ? { status: oneOf(args.status, TASK_STATUSES) } : {}),
           ...taskLinkArgs(args),
           ...(await taskEmailArgs(actor, args)),
           ...taskDocArgs(args),
@@ -4126,7 +4137,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Updating a task",
     write: true,
     description:
-      "Change a task's title, detail, due day or time, duration, reminder, priority, assignee, linked docs (docIds) or who it is about (contactId, companyId, opportunityId), or mark it done with completed true (false reopens it). To close a task that has looksDone, send completed true with its activityId from list_tasks and nothing else: the task closes after that call, email or meeting and the offer is answered, with no new activity. ClickUp is updated too. To relink, find the record with search_records and pass its id; null takes that link off and a link left out stays as it is. A person brings their company only when the task has none, so pass companyId too when they're at another company, and opportunityId too (that company's opportunity, or null) when the task has an opportunity, since an opportunity must belong to the task's company. To put several of the user's own tasks on their calendar at once (\"plan my week\"), send schedule instead of taskId: read list_tasks and list_calendar_events first, group calls back to back, then emails, put them in list_calendar_events' preferredTimes first, and keep to the user's working hours. Plan's rules apply: a dated task keeps its day, an overdue one moves only with moveDay naming the new day, a block the user placed never moves, a slot must be inside working hours and clear of Busy meetings and other blocks, and if any entry breaks a rule nothing is applied.",
+      "Change a task's title, detail, due day or time, duration, reminder, priority, assignee, status (todo, doing or waiting: its column on the Tasks board), linked docs (docIds) or who it is about (contactId, companyId, opportunityId), or mark it done with completed true (false reopens it, back to todo unless you send status; status on a done task reopens it with that status). Only the assignee and the creator can change status. To close a task that has looksDone, send completed true with its activityId from list_tasks and nothing else: the task closes after that call, email or meeting and the offer is answered, with no new activity. ClickUp is updated too. To relink, find the record with search_records and pass its id; null takes that link off and a link left out stays as it is. A person brings their company only when the task has none, so pass companyId too when they're at another company, and opportunityId too (that company's opportunity, or null) when the task has an opportunity, since an opportunity must belong to the task's company. To put several of the user's own tasks on their calendar at once (\"plan my week\"), send schedule instead of taskId: read list_tasks and list_calendar_events first, group calls back to back, then emails, put them in list_calendar_events' preferredTimes first, and keep to the user's working hours. Plan's rules apply: a dated task keeps its day, an overdue one moves only with moveDay naming the new day, a block the user placed never moves, a slot must be inside working hours and clear of Busy meetings and other blocks, and if any entry breaks a rule nothing is applied.",
     parameters: {
       type: "object",
       properties: {
@@ -4134,6 +4145,7 @@ const TOOL_LIST: AssistantTool[] = [
         ...TASK_FIELDS,
         ownerId: { type: "string", description: "Team member id from list_team_members to assign it to, or null to unassign it." },
         completed: { type: "boolean", description: "True marks the task done; false reopens a done task." },
+        status: { type: "string", enum: [...TASK_STATUSES], description: "todo, doing or waiting. On a done task it reopens it with that status." },
         activityId: { type: "string", description: "With taskId and completed true only: the looksDone activityId of that task from list_tasks. Closes the task after that call, email or meeting." },
         contactId: { type: "string", description: "Person id the task is about, or null to take the person off." },
         companyId: { type: "string", description: "Company id the task is about, or null to take the company off." },
@@ -4205,6 +4217,7 @@ const TOOL_LIST: AssistantTool[] = [
           ...(args.activityId !== undefined && detail(name, `${id}:after`) ? [detail(name, `${id}:after`)] : []),
           ...taskTimingLines(args, name, current),
           ...fieldLines(args, { priority: "Priority", description: "Detail" }),
+          ...statusLines(args),
           ...clearedLines(args, { description: "Detail" }),
           ...fieldLines(args, { ownerId: "Owner" }, name),
           ...clearedLines(args, { ownerId: "Owner" }),
@@ -4258,6 +4271,7 @@ const TOOL_LIST: AssistantTool[] = [
           ...(args.priority !== undefined ? { priority: oneOf(args.priority, ["low", "normal", "high"] as const) } : {}),
           ...(args.ownerId === null ? { ownerId: null } : optionalStr(args.ownerId) ? { ownerId: str(args.ownerId) } : {}),
           ...(typeof args.completed === "boolean" ? { completed: args.completed } : {}),
+          ...(oneOf(args.status, TASK_STATUSES) ? { status: oneOf(args.status, TASK_STATUSES) } : {}),
           ...taskRelinkArgs(args),
           ...(await taskEmailArgs(actor, args)),
           ...taskDocArgs(args),
@@ -4266,6 +4280,52 @@ const TOOL_LIST: AssistantTool[] = [
       );
       await pushIfLinked(actor, updated.body.task);
       return { task: withTask(updated.body.task) };
+    },
+  },
+  {
+    name: "update_task_checklist",
+    label: "Changing a checklist",
+    write: true,
+    description:
+      "Change one task's checklist: add an item (body), edit an item's text (itemId and body), tick or untick it, or remove it (itemId). list_tasks with taskId shows the items with their ids under checklist. Only the assignee and the creator can change it. Items you tick show the Orbit Agent mark.",
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: idParam("Task id."),
+        action: { type: "string", enum: [...CHECKLIST_ACTIONS], description: "add, edit, tick, untick or remove." },
+        itemId: { type: "string", description: "The checklist item's id, for edit, tick, untick and remove." },
+        body: { type: "string", description: "The item's text, for add and edit. Up to 500 characters." },
+      },
+      required: ["taskId", "action"],
+    },
+    details: async (actor, args) => {
+      const taskId = str(args.taskId);
+      const itemId = str(args.itemId);
+      if (!isUuid(taskId) || !isUuid(itemId)) return {};
+      const items = await readTaskChecklist(actor, taskId).catch(() => []);
+      const item = items.find((entry) => entry.id === itemId.toLowerCase());
+      return item ? { [`${itemId.toLowerCase()}:item`]: item.body } : {};
+    },
+    describe: (args, name) => {
+      const action = str(args.action);
+      const item = detail(name, `${str(args.itemId).toLowerCase()}:item`);
+      const verb = action === "add" ? "Add to checklist" : action === "tick" ? "Tick" : action === "untick" ? "Untick" : action === "remove" ? "Remove from checklist" : "Rename checklist item";
+      return {
+        title: titled(verb, name(args.taskId)),
+        lines: [
+          ...(item ? [`Item: ${item}`] : []),
+          ...(action === "add" || action === "edit" ? fieldLines(args, { body: action === "edit" ? "New text" : "Item" }) : []),
+        ],
+      };
+    },
+    run: async (actor, args, context) => {
+      const result = await changeTaskChecklist(
+        actor,
+        str(args.taskId),
+        readChecklistChange({ action: args.action, itemId: optionalStr(args.itemId), body: args.body }),
+        { provenance: { operation: "change_task_checklist", ...provenanceSource() }, ...(context.callId ? { idempotencyKey: keyFor(context.callId) } : {}) },
+      );
+      return result.body;
     },
   },
   {

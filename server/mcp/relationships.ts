@@ -19,6 +19,7 @@ import {
   ACTIVITY_TYPES,
   OPPORTUNITY_STATUSES,
   TASK_PRIORITIES,
+  TASK_STATUSES,
   TASK_VIEWS,
   type Actor,
   type CompanyWrite,
@@ -405,6 +406,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
         contactId: z.uuid().nullable().optional(),
         opportunityId: z.uuid().nullable().optional(),
         mailThreadKey: z.string().max(500).nullable().optional().describe("Pins the task to an email thread: a thread key from mail_search, in your own mailbox. null unpins it. Agent tokens have no mailbox."),
+        status: z.enum(TASK_STATUSES).optional().describe("todo (the default), doing or waiting: its column on the Tasks board."),
         repeat: repeatSchema.optional().describe("Makes the task repeat on a fixed schedule from its due day (today when it has none). every: day, weekday (Monday to Friday), week, month or year; interval for every 2 weeks and so on; days for weekly (mo, tu, we, th, fr, sa, su); monthDay (1 to 31, the last day in shorter months) or monthWeek ({ n: 1 to 4 or -1 for last, weekday }) for monthly; ends { after: N } or { on: YYYY-MM-DD }. Only the open one is a task; the next is made when it is done, and a missed one moves to the latest date."),
         docIds: z.array(z.uuid()).max(20).nullable().optional().describe("Docs linked to the task: the whole list of doc ids from search_docs or list_docs, in this workspace. [] or null takes them all off. You can only link docs you can read; agent tokens only see shared docs. Docs can also mention a task with @[Title](task:id)."),
         idempotency_key: z
@@ -434,6 +436,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
             opportunityId: args.opportunityId,
             mailThreadKey: args.mailThreadKey,
             docIds: args.docIds,
+            status: args.status,
           },
           { provenance: provenance(args, "create_task"), idempotencyKey: mcpIdempotencyKey(args.idempotency_key) },
         );

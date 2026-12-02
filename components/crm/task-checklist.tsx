@@ -1,0 +1,245 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useRouter } from "next/navigation";
+import Button from "@/components/_ui/button";
+import { Input } from "@/components/_ui/input";
+import { TaskSection } from "@/components/crm/task-fields";
+import { changeTaskChecklistAction, taskPanelExtrasAction } from "@/app/(crm)/tasks/board";
+import { relativeWhen } from "@/lib/companies";
+import type { TaskActivityItem } from "@/lib/crm/task-activity";
+import type { ChecklistChange } from "@/lib/crm/task-checklist";
+import type { Task, TaskChecklistItem } from "@/lib/crm/types";
+import { cn } from "@/lib/utils";
+import CheckIcon from "@/public/assets/images/assistant/check.svg";
+import CloseIcon from "@/public/assets/images/mail/close.svg";
+import PlusIcon from "@/public/assets/images/_common/plus.svg";
+
+const SAVE_FAILED = "Couldn't save. Try again.";
+
+export function AgentMark({ className }: { className?: string }) {
+  return (
+    <span
+      role="img"
+      aria-label="Orbit Agent"
+      title="Orbit Agent"
+      className={cn("bg-surface-selected text-primary inline-flex size-5 shrink-0 items-center justify-center rounded-full text-[9px] leading-none font-semibold", className)}
+    >
+      OA
+    </span>
+  );
+}
+
+export function useTaskExtras(taskId: string) {
+  const [checklist, setChecklist] = useState<TaskChecklistItem[] | null>(null);
+  const [activity, setActivity] = useState<TaskActivityItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const loaded = useRef(0);
+  const load = useCallback(() => {
+    const ticket = ++loaded.current;
+    void taskPanelExtrasAction(taskId)
+      .catch(() => ({ error: "Couldn't load the task. Try again." }))
+      .then((result: { checklist?: TaskChecklistItem[]; activity?: TaskActivityItem[]; error?: string }) => {
+        if (ticket !== loaded.current) return;
+        if (result.error) {
+          setError(result.error);
+          return;
+        }
+        setError(null);
+        setChecklist(result.checklist ?? []);
+        setActivity(result.activity ?? []);
+      });
+  }, [taskId]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  return { checklist, setChecklist, activity, error, setError, reload: load };
+}
+
+type Extras = ReturnType<typeof useTaskExtras>;
+
+export function TaskChecklist({ task, canChange, extras }: { task: Task; canChange: boolean; extras: Extras }) {
+  const router = useRouter();
+  const { checklist, setChecklist } = extras;
+  const [draft, setDraft] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const addRef = useRef<HTMLInputElement>(null);
+  const items = checklist ?? [];
+  const done = items.filter((item) => item.doneAt).length;
+
+  async function send(change: ChecklistChange, optimistic: TaskChecklistItem[] | null) {
+    const previous = checklist;
+    if (optimistic) setChecklist(optimistic);
+    setError(null);
+    const result = await changeTaskChecklistAction(task.id, change).catch(() => ({ error: SAVE_FAILED }) as { checklist?: TaskChecklistItem[]; error?: string });
+    if (result.error || !result.checklist) {
+      setChecklist(previous);
+      setError(result.error ?? SAVE_FAILED);
+      return false;
+    }
+    setChecklist(result.checklist);
+    extras.reload();
+    router.refresh();
+    return true;
+  }
+
+  function toggle(item: TaskChecklistItem) {
+    if (!canChange) return;
+    const next = items.map((entry) => (entry.id === item.id ? { ...entry, doneAt: item.doneAt ? null : new Date().toISOString(), doneByAgent: false } : entry));
+    void send({ action: item.doneAt ? "untick" : "tick", itemId: item.id }, next);
+  }
+
+  function remove(item: TaskChecklistItem) {
+    void send({ action: "remove", itemId: item.id }, items.filter((entry) => entry.id !== item.id));
+  }
+
+  function rename(item: TaskChecklistItem, value: string) {
+    setEditing(null);
+    const body = value.replace(/\s+/g, " ").trim();
+    if (!body || body === item.body) return;
+    void send({ action: "edit", itemId: item.id, body }, items.map((entry) => (entry.id === item.id ? { ...entry, body } : entry)));
+  }
+
+  async function add() {
+    const body = draft.replace(/\s+/g, " ").trim();
+    if (!body || adding) return;
+    setAdding(true);
+    const saved = await send({ action: "add", body }, null);
+    setAdding(false);
+    if (saved) {
+      setDraft("");
+      window.requestAnimationFrame(() => addRef.current?.focus());
+    }
+  }
+
+  function onAddKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void add();
+    }
+  }
+
+  if (checklist === null) return null;
+  if (!canChange && items.length === 0) return null;
+
+  return (
+    <section aria-label="Checklist" className="flex flex-col gap-2">
+      <h3 className="eyebrow-style flex items-center gap-2">
+        Checklist
+        {items.length > 0 && (
+          <span className="text-subtle tabular-nums">
+            {done}/{items.length}
+          </span>
+        )}
+      </h3>
+      {items.length > 0 && (
+        <ul className="flex flex-col">
+          {items.map((item) => (
+            <li key={item.id} className="group/item flex min-h-9 items-center [@media(pointer:coarse)]:min-h-11 gap-2.5 rounded-lg px-1">
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={Boolean(item.doneAt)}
+                aria-label={item.body}
+                disabled={!canChange}
+                onClick={() => toggle(item)}
+                className={cn(
+                  "hit relative flex size-4 shrink-0 items-center justify-center rounded-[5px] transition-colors duration-150 enabled:cursor-pointer disabled:cursor-default",
+                  item.doneAt ? "bg-success text-white" : "border-line-strong border enabled:hover:border-white/40",
+                )}
+              >
+                {item.doneAt && <CheckIcon aria-hidden className="size-2.5" />}
+              </button>
+              {editing === item.id ? (
+                <Input
+                  autoFocus
+                  aria-label="Item"
+                  defaultValue={item.body}
+                  maxLength={500}
+                  className="h-8 flex-1"
+                  onBlur={(event) => rename(item, event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setEditing(null);
+                    }
+                  }}
+                />
+              ) : canChange ? (
+                <button
+                  type="button"
+                  onClick={() => setEditing(item.id)}
+                  aria-label={`Edit “${item.body}”`}
+                  className={cn("min-w-0 flex-1 cursor-text py-1.5 text-left text-[14px] leading-5 break-words", item.doneAt && "text-subtle line-through")}
+                >
+                  {item.body}
+                </button>
+              ) : (
+                <span className={cn("min-w-0 flex-1 py-1.5 text-[14px] leading-5 break-words", item.doneAt && "text-subtle line-through")}>{item.body}</span>
+              )}
+              {item.doneAt && item.doneByAgent && <AgentMark />}
+              {canChange && editing !== item.id && (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Remove “${item.body}”`}
+                  onClick={() => remove(item)}
+                  className="hit shrink-0 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within/item:opacity-100 [@media(hover:hover)]:group-hover/item:opacity-100"
+                >
+                  <CloseIcon aria-hidden className="size-3" />
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canChange && (
+        <div className="flex items-center gap-2.5 px-1">
+          <PlusIcon aria-hidden className="text-subtle size-3 shrink-0" />
+          <Input
+            ref={addRef}
+            aria-label="Add an item"
+            placeholder="Add an item"
+            value={draft}
+            maxLength={500}
+            disabled={adding}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={onAddKey}
+            className="h-8 flex-1"
+          />
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="caption-style text-danger">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function TaskActivity({ extras, now }: { extras: Extras; now: number }) {
+  const { activity } = extras;
+  if (!activity || activity.length === 0) return null;
+  return (
+    <TaskSection label="Activity">
+      <ol className="flex flex-col gap-1.5">
+        {activity.map((item) => (
+          <li key={item.id} className="caption-style text-soft flex items-start gap-2">
+            {item.agent && <AgentMark className="size-4 text-[8px]" />}
+            <span className="min-w-0 flex-1">
+              <span className="text-foreground">{item.who}</span> {item.text.charAt(0).toLowerCase() + item.text.slice(1)}
+            </span>
+            <time dateTime={item.at} className="text-subtle shrink-0 tabular-nums">
+              {relativeWhen(item.at, now)}
+            </time>
+          </li>
+        ))}
+      </ol>
+    </TaskSection>
+  );
+}

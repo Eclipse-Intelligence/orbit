@@ -181,6 +181,8 @@ export function upcomingTask(series: UpcomingSeries, occurrence: UpcomingOccurre
     scheduledBy: occurrence.dueHasTime ? "person" : null,
     remindMinutes: null,
     completedAt: null,
+    status: "todo",
+    checklist: { done: 0, total: 0 },
     priority: "normal",
     ownerId: viewerId,
     ownerName: null,

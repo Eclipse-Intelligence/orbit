@@ -54,6 +54,7 @@ export const WEBHOOK_EVENTS = [
   "task.undone",
   "task.participant_added",
   "task.participant_removed",
+  "task.checklist_changed",
   "task_series.created",
   "task_series.updated",
   "task_series.ended",

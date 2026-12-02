@@ -1,0 +1,97 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+import { getUserActor } from "@/lib/auth/user";
+import { clickupToken } from "@/lib/clickup";
+import { actionError } from "@/lib/companies";
+import { pushClickUpTask } from "@/lib/crm/clickup";
+import { isUuid } from "@/lib/crm/mutate";
+import { taskActivity, type TaskActivityItem } from "@/lib/crm/task-activity";
+import { changeTaskChecklist, readTaskChecklist, type ChecklistChange } from "@/lib/crm/task-checklist";
+import { setTaskLayout } from "@/lib/crm/task-layout";
+import { isTaskStatus } from "@/lib/crm/task-status";
+import { TASKS_PATH } from "@/lib/crm/task-views";
+import { updateTask } from "@/lib/crm/tasks";
+import type { Task, TaskChecklistItem, TaskLayout, TaskStatus, UserActor } from "@/lib/crm/types";
+import { taskActorOrError } from "@/lib/crm/workspaces";
+
+const SESSION_ENDED = "Sign in again.";
+
+async function taskActor(id: unknown): Promise<{ actor: UserActor; error?: undefined } | { actor?: undefined; error: string }> {
+  const user = await getUserActor();
+  if (!user) return { error: SESSION_ENDED };
+  return taskActorOrError(user, id);
+}
+
+function pushLater(actor: UserActor, id: string) {
+  if (!clickupToken()) return;
+  try {
+    after(async () => {
+      try {
+        await pushClickUpTask(actor, id);
+      } catch (error) {
+        console.error("ClickUp push failed", error);
+      }
+    });
+  } catch (error) {
+    console.error("ClickUp push failed", error);
+  }
+}
+
+function refresh() {
+  revalidatePath(TASKS_PATH);
+  revalidatePath("/calendar");
+  revalidatePath("/");
+}
+
+export async function setTaskStatusAction(id: string, status: TaskStatus): Promise<{ task?: Task; error?: string }> {
+  if (!isUuid(String(id)) || !isTaskStatus(status)) return { error: "Couldn't move the task. Try again." };
+  const resolved = await taskActor(id);
+  if (!resolved.actor) return { error: resolved.error };
+  try {
+    const result = await updateTask(resolved.actor, id, { status }, { provenance: { operation: "move_task", source: "web" } });
+    pushLater(resolved.actor, id);
+    refresh();
+    return { task: result.body.task };
+  } catch (error) {
+    return { error: actionError(error).error ?? "Couldn't move the task. Try again." };
+  }
+}
+
+export async function changeTaskChecklistAction(taskId: string, change: ChecklistChange): Promise<{ checklist?: TaskChecklistItem[]; error?: string }> {
+  if (!isUuid(String(taskId))) return { error: "Couldn't save. Try again." };
+  const resolved = await taskActor(taskId);
+  if (!resolved.actor) return { error: resolved.error };
+  try {
+    const result = await changeTaskChecklist(resolved.actor, taskId, change, { provenance: { operation: "change_task_checklist", source: "web" } });
+    refresh();
+    return { checklist: result.body.checklist };
+  } catch (error) {
+    return { error: actionError(error).error ?? "Couldn't save. Try again." };
+  }
+}
+
+export async function taskPanelExtrasAction(taskId: string): Promise<{ checklist?: TaskChecklistItem[]; activity?: TaskActivityItem[]; error?: string }> {
+  if (!isUuid(String(taskId))) return { error: "Couldn't load the task. Try again." };
+  const resolved = await taskActor(taskId);
+  if (!resolved.actor) return { error: resolved.error };
+  try {
+    const checklist = await readTaskChecklist(resolved.actor, taskId);
+    const activity = await taskActivity(resolved.actor, taskId);
+    return { checklist, activity };
+  } catch (error) {
+    return { error: actionError(error).error ?? "Couldn't load the task. Try again." };
+  }
+}
+
+export async function setTaskLayoutAction(layout: TaskLayout): Promise<{ ok?: true; error?: string }> {
+  const user = await getUserActor();
+  if (!user) return { error: SESSION_ENDED };
+  try {
+    await setTaskLayout(user, layout);
+    return { ok: true };
+  } catch (error) {
+    return { error: actionError(error).error ?? "Couldn't save. Try again." };
+  }
+}

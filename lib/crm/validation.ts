@@ -15,6 +15,7 @@ import {
   ACCOUNT_HEALTH,
   OPPORTUNITY_STATUSES,
   TASK_PRIORITIES,
+  TASK_STATUSES,
   TASK_VIEWS,
   type ActivityListQuery,
   type CompanyListQuery,
@@ -23,6 +24,7 @@ import {
   type OpportunityListQuery,
   type Provenance,
   type TaskListQuery,
+  type TaskStatus,
   type TaskView,
 } from "@/lib/crm/types";
 
@@ -307,6 +309,7 @@ const taskWriteSchema = z
     mailThreadKey: z.string().max(500).nullable().optional(),
     docIds: z.array(z.uuid()).max(20).nullable().optional(),
     completed: z.boolean().optional(),
+    status: z.enum(TASK_STATUSES).optional(),
   })
   .strict();
 
@@ -553,6 +556,16 @@ export function taskQueryFromSearchParams(params: URLSearchParams): TaskListQuer
   if (owner) query.ownerId = owner;
   const view = params.get("view");
   if (view && (TASK_VIEWS as readonly string[]).includes(view)) query.view = view as TaskView;
+  const status = params.get("status");
+  if (status && (TASK_STATUSES as readonly string[]).includes(status)) query.status = status as TaskStatus;
   if (params.get("include_archived") === "true") query.includeArchived = true;
   return { ...query, ...paging(params) };
 }
+
+export const checklistAddSchema = z
+  .object({ body: z.string(), provenance: provenanceSchema.optional() })
+  .strict();
+
+export const checklistItemSchema = z
+  .object({ body: z.string().optional(), done: z.boolean().optional(), provenance: provenanceSchema.optional() })
+  .strict();
