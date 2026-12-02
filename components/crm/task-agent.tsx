@@ -140,7 +140,7 @@ function HandButton({ control }: { control: TaskRunControl }) {
       onClick={control.hand}
       aria-label="Hand to Orbit Agent"
       aria-keyshortcuts="a"
-      title="Hand to Orbit Agent"
+      title="Hand to Orbit Agent (A)"
       className="hit size-7"
     >
       <OrbitAgentIcon aria-hidden className="size-[15px]" />
@@ -148,13 +148,13 @@ function HandButton({ control }: { control: TaskRunControl }) {
   );
 }
 
-const TRAIL = "inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4 [@media(pointer:coarse)]:pl-2.5";
+const TRAIL = "inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4 [@media(pointer:coarse)]:gap-y-4 [@media(pointer:coarse)]:pl-2.5";
 
 export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAgent; control: TaskRunControl; viewerId: string }) {
   const working = agent.state === "working";
   const now = useNow(working);
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4">
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4 [@media(pointer:coarse)]:gap-y-4">
       <span className="text-soft inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-white/[0.06] pr-2.5 pl-1.5 text-[12.5px] leading-none">
         <AgentMark size="xs" decorative />
         <span className="truncate">{ORBIT_AGENT_FOR}</span>
@@ -173,9 +173,8 @@ export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAge
 
 export function AgentAssigneeTrail({ task, done, agent, control, viewerId }: { task: Task; done: boolean; agent: TaskWithAgent | null; control: TaskRunControl; viewerId: string }) {
   const canHand = handable(task, done, control);
-  const run = control.enabled ? control.run : null;
-  const ended = run && (run.state === "failed" || run.state === "offline" || run.state === "stopped");
-  if (!canHand && !agent && !ended) return null;
+  const ended = !done && control.enabled && agent && (agent.state === "failed" || agent.state === "offline" || agent.state === "stopped");
+  if (!canHand && !agent) return null;
   return (
     <span className={TRAIL}>
       {canHand && <HandButton control={control} />}

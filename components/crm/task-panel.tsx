@@ -10,6 +10,7 @@ import { useDiscussion } from "@/components/chat/use-discussion";
 import { useKeyboardFit } from "@/components/chat/use-keyboard-fit";
 import type { AssignableMember } from "@/components/crm/assignee-picker";
 import { activateRow } from "@/components/shortcuts/keyboard-list";
+import { useShortcut } from "@/components/shortcuts/shortcuts-provider";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
 import TaskAgent, { AgentAssignee, AgentAssigneeTrail, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
@@ -220,6 +221,13 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
     router.refresh();
   }
 
+  function handOver() {
+    if (agentRun.busy || discussion.threadId || outcome || !handable(task, done, agentRun)) return false;
+    agentRun.hand();
+  }
+
+  useShortcut("task-hand", handOver);
+
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
     const target = event.target as HTMLElement;
@@ -231,7 +239,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
     }
     if (key === "a") {
       event.preventDefault();
-      if (!outcome && handable(task, done, agentRun)) agentRun.hand();
+      if (!event.repeat) handOver();
       return;
     }
     if (key !== "d" && key !== "e") return;

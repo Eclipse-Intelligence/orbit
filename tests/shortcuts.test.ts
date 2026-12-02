@@ -125,7 +125,7 @@ describe("keyboard shortcuts", () => {
   });
 
   it("lets Tasks keys fall through on other pages", () => {
-    for (const id of ["task-open", "task-done", "task-remind", "task-undo", "task-collapse", "task-move"]) {
+    for (const id of ["task-open", "task-done", "task-remind", "task-undo", "task-collapse", "task-move", "task-hand"]) {
       const shortcut = SHORTCUT_BY_ID.get(id)!;
       assert.equal(shortcut.rowKey, undefined, id);
       assert.equal(shortcut.target, undefined, id);
