@@ -120,6 +120,9 @@ begin
   )
   where m.companion_job_id in (select s.id from stopped s)
     and m.actions @> '[{"status":"pending"}]'::jsonb;
+  update crm.task_done_offers
+  set state = 'dismissed', decided_at = now()
+  where task_id = new.id and kind = 'agent' and state = 'offered';
   return new;
 end;
 $$;
@@ -159,7 +162,7 @@ begin
     return false;
   end if;
   if exists (select 1 from crm.task_done_offers o where o.task_id = p_task and o.state = 'offered') then
-    return false;
+    return true;
   end if;
   insert into crm.task_done_offers (task_id, activity_id, kind, note)
   values (p_task, null, 'agent', 'Orbit Agent finished this task.');

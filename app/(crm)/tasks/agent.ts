@@ -8,6 +8,7 @@ import { AssistantError } from "@/lib/assistant/types";
 import {
   answerTaskRunCard,
   closeTaskFromAgentOffer,
+  dismissAgentOffer,
   dismissTaskRunOutput,
   handTaskToAgent,
   postTaskRunOutput,
@@ -19,7 +20,6 @@ import { clickupToken } from "@/lib/clickup";
 import { pushClickUpTask } from "@/lib/crm/clickup";
 import { CrmError } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
-import { dismissTaskDoneOffer } from "@/lib/crm/task-done";
 import { TASKS_PATH } from "@/lib/crm/task-views";
 import type { UserActor } from "@/lib/crm/types";
 import { actorForTask } from "@/lib/crm/workspaces";
@@ -145,11 +145,11 @@ export async function closeFromAgentOfferAction(taskId: string): Promise<RunResu
   }
 }
 
-export async function dismissAgentOfferAction(taskId: string, offerId: string): Promise<RunResult> {
+export async function dismissAgentOfferAction(taskId: string): Promise<RunResult> {
   const user = await signedIn(taskId);
   if (typeof user === "string") return { error: user };
   try {
-    await dismissTaskDoneOffer(await actorForTask(user, taskId), String(offerId));
+    await dismissAgentOffer(user, taskId);
     refresh();
     return { run: await taskRunView(user, taskId) };
   } catch (error) {

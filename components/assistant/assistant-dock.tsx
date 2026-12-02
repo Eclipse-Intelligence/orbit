@@ -392,38 +392,38 @@ export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAns
       )}
       {action.status === "failed" && agent.kind !== "orbit" && action.result && <p className="caption-style text-danger">{action.result}</p>}
       {pending && (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2 pt-1 [@media(pointer:coarse)]:gap-3">
           {agent.kind === "orbit" && (
             <>
-              <Button variant="primary" size="sm" disabled={busy} onClick={() => answer({ approve: true })}>
+              <Button variant="primary" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: true })}>
                 Confirm
               </Button>
               {action.alternative && (
-                <Button variant="secondary" size="sm" disabled={busy} onClick={() => answer({ approve: true, variant: action.alternative!.key })}>
+                <Button variant="secondary" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: true, variant: action.alternative!.key })}>
                   {action.alternative.label}
                 </Button>
               )}
               {action.docId && (
-                <Button variant="secondary" size="sm" href={pageHref(action.docId)}>
+                <Button variant="secondary" size="sm" href={pageHref(action.docId)} className="hit">
                   Open in Docs
                 </Button>
               )}
-              <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
                 Cancel
               </Button>
             </>
           )}
           {agent.kind === "tool" && (
             <>
-              <Button variant="primary" size="sm" disabled={busy} onClick={() => answer({ approve: true })}>
+              <Button variant="primary" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: true })}>
                 Allow
               </Button>
               {(agent.granted ?? []).length > 0 && (
-                <Button variant="secondary" size="sm" disabled={busy} onClick={() => answer({ approve: true, always: true })}>
+                <Button variant="secondary" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: true, always: true })}>
                   {(agent.granted ?? []).some((entry) => entry.type === "codexSession") ? "Allow for this answer" : "Always allow"}
                 </Button>
               )}
-              <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
                 Decline
               </Button>
               {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat and emailed job.</span>}
@@ -431,20 +431,20 @@ export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAns
           )}
           {agent.kind === "question" && (
             <>
-              <Button variant="primary" size="sm" disabled={busy || !answered} onClick={() => answer({ approve: true, answers })}>
+              <Button variant="primary" size="sm" disabled={busy || !answered} className="hit" onClick={() => answer({ approve: true, answers })}>
                 Send
               </Button>
-              <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
                 Decline
               </Button>
             </>
           )}
           {agent.kind === "plan" && (
             <>
-              <Button variant="primary" size="sm" disabled={busy} onClick={() => answer({ approve: true })}>
+              <Button variant="primary" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: true })}>
                 Approve plan
               </Button>
-              <Button variant="ghost" size="sm" disabled={busy} onClick={() => answer({ approve: false })}>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
                 Keep planning
               </Button>
             </>
@@ -453,7 +453,7 @@ export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAns
       )}
       {action.status === "done" && action.docId && (
         <div className="flex pt-1">
-          <Button variant="secondary" size="sm" href={pageHref(action.docId)}>
+          <Button variant="secondary" size="sm" href={pageHref(action.docId)} className="hit">
             Open in Docs
           </Button>
         </div>

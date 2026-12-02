@@ -32,12 +32,12 @@ function useTaskRun(taskId: string, enabled: boolean) {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ticket = useRef(0);
-  const apply = useCallback((result: Result) => {
+  const apply = useCallback((result: Result, acted: boolean) => {
     if (result.error) {
       setError(result.error);
       return false;
     }
-    setError(null);
+    if (acted) setError(null);
     setRun(result.run ?? null);
     setLoaded(true);
     return true;
@@ -47,7 +47,7 @@ function useTaskRun(taskId: string, enabled: boolean) {
     void taskRunAction(taskId)
       .catch((): Result => ({ error: "Couldn't load Orbit Agent. Try again." }))
       .then((result) => {
-        if (mine === ticket.current) apply(result);
+        if (mine === ticket.current) apply(result, false);
       });
   }, [taskId, apply]);
   useEffect(() => {
@@ -65,7 +65,7 @@ function useTaskRun(taskId: string, enabled: boolean) {
     async (work: () => Promise<Result>, fallback: string) => {
       ticket.current += 1;
       const result = await work().catch((): Result => ({ error: fallback }));
-      return apply(result);
+      return apply(result, true);
     },
     [apply],
   );
@@ -74,7 +74,11 @@ function useTaskRun(taskId: string, enabled: boolean) {
 
 function StateLine({ run, now }: { run: TaskRunView; now: number }) {
   const label = run.state === "working" ? `Orbit Agent working${workingFor(run.since, now) ? ` · ${workingFor(run.since, now)}` : ""}` : undefined;
-  return <TaskRunChip badge={run} label={label} className="h-6 px-2 text-[12px]" />;
+  return (
+    <span role="status">
+      <TaskRunChip badge={run} label={label} className="h-6 px-2 text-[12px]" />
+    </span>
+  );
 }
 
 export default function TaskAgent({ task, viewerId, done }: { task: Task; viewerId: string; done: boolean }) {
@@ -149,7 +153,7 @@ export default function TaskAgent({ task, viewerId, done }: { task: Task; viewer
             <Button variant="primary" size="md" disabled={busy} onClick={() => void perform(() => closeFromAgentOfferAction(task.id), "Couldn't close the task. Try again.", true)} className="hit">
               Close
             </Button>
-            <Button variant="ghost" size="md" disabled={busy} onClick={() => void perform(() => dismissAgentOfferAction(task.id, run.offerId!), "Couldn't save. Try again.", true)} className="hit">
+            <Button variant="ghost" size="md" disabled={busy} onClick={() => void perform(() => dismissAgentOfferAction(task.id), "Couldn't save. Try again.", true)} className="hit">
               Not yet
             </Button>
           </div>

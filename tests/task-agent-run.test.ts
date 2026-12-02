@@ -9,6 +9,7 @@ import {
   TASK_RUN_REQUEST,
   answerTaskRunCard,
   closeTaskFromAgentOffer,
+  dismissAgentOffer,
   dismissTaskRunOutput,
   handTaskToAgent,
   postTaskRunOutput,
@@ -29,6 +30,7 @@ import type { UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { savePushSubscription } from "@/lib/push";
+import { createDoc } from "@/lib/docs/store";
 import { createAgent, createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
 import { agentJob, claimJob, pairMac } from "./agent-helpers";
 
@@ -220,6 +222,91 @@ describe("handing a task to Orbit Agent", () => {
     assert.equal((await sql<{ state: string }>("select state from crm.task_done_offers where task_id = $1", [created.id]))[0].state, "closed");
   });
 
+  it("lets only the owner dismiss an agent offer, and never lets one outlive a change to the task or a new hand-over", async () => {
+    const { actor: agent } = await createAgent(mark.workspaceId, ["crm:read", "tasks:write"]);
+    void agent;
+    const offerOn = async (taskId: string) => {
+      await handTaskToAgent(mark, taskId);
+      const work = await claimJob(auth);
+      await work.open();
+      const asked = await work.ask({ toolUseId: `offer-${taskId}`, toolName: "mcp__orbit__update_task", input: { taskId, completed: true } });
+      assert.deepEqual(asked.decision, { behavior: "deny", message: JSON.stringify({ error: TASK_RUN_OFFERED }) });
+      await work.complete();
+      assert.equal((await taskRunView(mark, taskId))?.state, "looks_done");
+    };
+    const open = async (taskId: string) => (await sql("select 1 from crm.task_done_offers where task_id = $1 and kind = 'agent' and state = 'offered'", [taskId])).length;
+
+    const shared = await task(priya, "Offer for the owner", { ownerId: mark.userId });
+    await addTaskParticipants(mark, shared.id, [sam.userId]);
+    await offerOn(shared.id);
+    for (const person of [sam, priya]) await assert.rejects(dismissAgentOffer(person, shared.id), refusal("forbidden"));
+    assert.equal(await open(shared.id), 1);
+    await dismissAgentOffer(mark, shared.id);
+    assert.equal(await open(shared.id), 0);
+
+    const reassigned = await task(mark, "Offer then reassign");
+    await offerOn(reassigned.id);
+    await updateTask(mark, reassigned.id, { ownerId: sam.userId }, { provenance: PROVENANCE });
+    assert.equal(await open(reassigned.id), 0);
+
+    const archived = await task(mark, "Offer then archive");
+    await offerOn(archived.id);
+    await runTool(mark, "archive_records", { taskIds: [archived.id] });
+    assert.equal(await open(archived.id), 0);
+
+    const completed = await task(mark, "Offer then complete");
+    await offerOn(completed.id);
+    await sql("update crm.tasks set completed_at = now() where id = $1", [completed.id]);
+    assert.equal(await open(completed.id), 0);
+
+    const again = await task(mark, "Offer then hand over again");
+    await offerOn(again.id);
+    await handTaskToAgent(mark, again.id);
+    assert.equal(await open(again.id), 0);
+    const retry = await claimJob(auth);
+    await retry.open();
+    const asked = await retry.ask({ toolUseId: "offer-again", toolName: "mcp__orbit__update_task", input: { taskId: again.id, completed: true } });
+    assert.deepEqual(asked.decision, { behavior: "deny", message: JSON.stringify({ error: TASK_RUN_OFFERED }) }, "a retried run can offer again");
+    await stopTaskRun(mark, again.id);
+    assert.equal(await open(again.id), 1, "Stop alone leaves the owner's offer to decide");
+
+    const archivedOffer = await task(mark, "Close an archived one");
+    await offerOn(archivedOffer.id);
+    await sql("update crm.tasks set archived_at = now() where id = $1", [archivedOffer.id]);
+    await assert.rejects(closeTaskFromAgentOffer(mark, archivedOffer.id), refusal("not_found"));
+  });
+
+  it("asks before a doc edit in a task run, even on a doc the assistant may edit", async () => {
+    const doc = await createDoc(mark, { title: "Run notes", content: "Start" });
+    await sql("alter table crm.pages disable trigger user");
+    await sql("update crm.pages set assistant_can_edit = true where id = $1", [doc.id]);
+    await sql("alter table crm.pages enable trigger user");
+    const created = await task(mark, "Doc edit check");
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    const asked = await work.ask({ toolUseId: "doc-1", toolName: "mcp__orbit__save_doc", input: { action: "append", docId: doc.id, content: "More" } });
+    assert.equal(asked.decision, null);
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("keeps a failed card of the running job in view so its reason shows", async () => {
+    const created = await task(mark, "Failed card");
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    await work.ask({ toolUseId: "fails-1", toolName: "mcp__orbit__create_task", input: { title: "x" } });
+    await sql(
+      `update crm.assistant_messages set actions = (select jsonb_agg(card || jsonb_build_object('status', 'failed', 'result', 'Couldn''t save. Try again.')) from jsonb_array_elements(actions) card)
+       where companion_job_id = $1 and actions is not null`,
+      [work.job.id],
+    );
+    const view = await taskRunView(mark, created.id);
+    assert.equal(view?.state, "working");
+    assert.deepEqual(view?.cards.map((card) => [card.status, card.result]), [["failed", "Couldn't save. Try again."]]);
+    await stopTaskRun(mark, created.id);
+  });
+
   it("keeps Looks done's activity rule for every other kind", async () => {
     const created = await task(mark, "Rule check");
     await assert.rejects(sql("insert into crm.task_done_offers (task_id, activity_id, kind) values ($1, null, 'email')", [created.id]), /task_done_offers_activity_for_kind/);
@@ -330,6 +417,37 @@ describe("old Orbit Agents and the queue", () => {
     assert.equal((await taskRunView(mark, created.id))?.agentOutdated, false);
     const current = await nextCompanionJob(auth, 0);
     assert.equal(current?.taskRun, true);
+  });
+
+  it("hands out a chat while a task run is running on the same Mac", async () => {
+    const created = await task(mark, "Long run");
+    await handTaskToAgent(mark, created.id);
+    const run = await nextCompanionJob(auth, 5_000);
+    assert.equal(run?.taskRun, true);
+    const chat = await sql<{ id: string }>(
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Side chat', 'claude/claude-opus-5-5') returning id",
+      [mark.workspaceId, mark.userId],
+    );
+    await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-5", effort: "medium", webSearch: false, system: "", tools: [] });
+    const claimed = await nextCompanionJob(auth, 5_000);
+    assert.equal(claimed?.conversationId, chat[0].id);
+    assert.equal((await jobOf(created.id)).status, "running");
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("refreshes the model on every hand-over, so a retired one never strands the task", async () => {
+    const created = await task(mark, "Model refresh");
+    await handTaskToAgent(mark, created.id);
+    const job = await jobOf(created.id);
+    await stopTaskRun(mark, created.id);
+    await sql("update crm.assistant_conversations set model = 'openai/gpt-4o', agent_provider = 'codex', agent_session_id = 'old-thread' where id = $1", [job.conversation_id]);
+    await handTaskToAgent(mark, created.id);
+    const row = (await sql<{ model: string; agent_provider: string | null; agent_session_id: string | null }>("select model, agent_provider, agent_session_id from crm.assistant_conversations where id = $1", [job.conversation_id]))[0];
+    assert.equal(row.model, "claude/claude-opus-5-5");
+    assert.equal(row.agent_provider, null);
+    assert.equal(row.agent_session_id, null);
+    assert.equal((await jobOf(created.id)).status, "queued");
+    await stopTaskRun(mark, created.id);
   });
 
   it("refuses a hand-off when every paired Mac is too old", async () => {

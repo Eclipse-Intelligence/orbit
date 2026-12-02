@@ -749,7 +749,7 @@ async function orbitPermission(
   const fence = turnFence(rows, conversationId);
   const agent: AgentCard = { jobId, kind: "orbit", call: { name, arguments: call.function.arguments }, ...(permission.subagent ? { subagent: true } : {}) };
   const executed = withoutMarkers(permission.input);
-  const unattended = await editsWithoutApproval(actor, name, executed).catch(() => false);
+  const unattended = !job.task_run && (await editsWithoutApproval(actor, name, executed).catch(() => false));
   const ticking = !unattended && runTask !== null && ticksRunChecklist(name, executed, runTask);
   const resolved = resolveToolCall(name, executed);
   const allowed =

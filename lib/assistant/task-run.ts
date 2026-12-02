@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { answerAgentCard, type AgentAnswer } from "@/lib/assistant/agent";
 import { CONVERSATION_COLUMNS, chatDefaults, taskRunJob, type AssistantAction, type ConversationRow } from "@/lib/assistant/chat";
-import { PAIR_FIRST } from "@/lib/assistant/models";
+import { PAIR_FIRST, agentProvider } from "@/lib/assistant/models";
 import { taskDetailLines } from "@/lib/assistant/page-context";
 import { fenceText, messageFence } from "@/lib/assistant/untrusted";
 import { readTaskDiscussion, postTaskDiscussion } from "@/lib/chat/task-discussion";
@@ -100,9 +100,25 @@ async function runConversation(db: Db, home: UserActor, taskId: string, lock = f
 }
 
 async function openRunConversation(home: UserActor, task: Task) {
-  const existing = await withActor(home, (db) => runConversation(db, home, task.id));
-  if (existing) return existing;
   const settings = (await chatDefaults(home)).settings;
+  const existing = await withActor(home, (db) => runConversation(db, home, task.id));
+  if (existing) {
+    const moves = existing.agent_provider && agentProvider(settings.model) !== existing.agent_provider;
+    return withActor(home, async (db) => {
+      await db.query(
+        `update crm.assistant_conversations set model = $2, reasoning = $3,
+           agent_session_id = case when $4 then null else agent_session_id end,
+           agent_watermark = case when $4 then 0 else agent_watermark end,
+           agent_notes = case when $4 then null else agent_notes end,
+           agent_prompt_hash = case when $4 then null else agent_prompt_hash end,
+           agent_session_pending = case when $4 then false else agent_session_pending end,
+           agent_provider = case when $4 then null else agent_provider end
+         where id = $1`,
+        [existing.id, settings.model, settings.reasoning, Boolean(moves)],
+      );
+      return (await runConversation(db, home, task.id)) ?? existing;
+    });
+  }
   return withActor(home, async (db) => {
     await db.query(
       `insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search, task_id)
@@ -137,6 +153,10 @@ export async function handTaskToAgent(actor: UserActor, taskId: string, options:
       [messageId, current.id, home.workspaceId, home.userId, TASK_RUN_REQUEST, context],
     );
     await db.query("update crm.assistant_conversations set updated_at = now(), stopped_at = null where id = $1", [current.id]);
+    await db.query(
+      "update crm.task_done_offers set state = 'dismissed', decided_at = now(), decided_by = $2 where task_id = $1 and kind = 'agent' and state = 'offered'",
+      [task.id, home.userId],
+    );
     return insertCompanionJob(db, home, current.id, job.request, job.options);
   });
   if (queued) answerExpiredLater(home, queued.expired);
@@ -237,7 +257,7 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
     since: iso(found.state.task_run_at),
     macRunning: state === "queued" ? companions.some((companion) => companion.online) : true,
     agentOutdated: state === "queued" && companions.length > 0 && !(companions.some((companion) => companion.online) ? companions.filter((companion) => companion.online) : companions).some((companion) => companion.taskRuns),
-    cards: open ? found.cards.filter((card) => card.agent && (card.status === "pending" || card.status === "running")) : [],
+    cards: open ? found.cards.filter((card) => card.agent && (card.status === "pending" || card.status === "running" || card.status === "failed")) : [],
     output,
     offerId: found.state.offer_id,
   };
@@ -285,9 +305,21 @@ export async function answerTaskRunCard(actor: UserActor, taskId: string, cardId
   return answerAgentCard(home, { conversationId: conversation.id, id: cardId, ...answer });
 }
 
-export async function closeTaskFromAgentOffer(actor: UserActor, taskId: string) {
+export async function dismissAgentOffer(actor: UserActor, taskId: string) {
   const home = await homeFor(actor, taskId);
   await ownTask(home, taskId);
+  await withActor(home, (db) =>
+    db.query(
+      "update crm.task_done_offers set state = 'dismissed', decided_at = now(), decided_by = $2 where task_id = $1 and kind = 'agent' and state = 'offered'",
+      [taskId, home.userId],
+    ),
+  );
+}
+
+export async function closeTaskFromAgentOffer(actor: UserActor, taskId: string) {
+  const home = await homeFor(actor, taskId);
+  const owned = await ownTask(home, taskId);
+  if (owned.archivedAt) throw notFound("task");
   return withActor(home, async (db) => {
     await db.query("select 1 from crm.tasks where id = $1 for no key update", [taskId]);
     const closed = await db.query(
