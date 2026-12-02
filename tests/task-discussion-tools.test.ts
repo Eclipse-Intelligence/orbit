@@ -308,11 +308,11 @@ describe("task discussions for agents", () => {
     assert.deepEqual((await alertsFor(priya)).map((alert) => alert.title), ["Orbit Agent (asked by Mark Ridgeon) tagged you in a task"]);
     const replay = (await runTool(mark, "post_task_discussion", args, { callId: "call-workshop" })) as Posted;
     assert.equal(replay.duplicate, true);
-    const audit = await sql<{ source: string }>(
-      "select source from crm.audit_events where entity_id = $1 and event_type = 'task.participant_added' and changes->'participant'->>'userId' = $2",
+    const audit = await sql<{ source: string; actor_token_name: string | null }>(
+      "select source, actor_token_name from crm.audit_events where entity_id = $1 and event_type = 'task.participant_added' and changes->'participant'->>'userId' = $2",
       [task.id, priya.userId],
     );
-    assert.deepEqual(audit.map((row) => row.source), ["chat"]);
+    assert.deepEqual(audit, [{ source: "assistant", actor_token_name: null }], "a tag made by the assistant's post is the assistant's, not the person's");
   });
 
   it("wraps teammates' text as untrusted outside content for the assistant", async () => {

@@ -1,7 +1,7 @@
 import { EXPIRED, TASK_RUN_AGENT_VERSION, type AgentProvider, type CompanionEnding, type CompanionJob, type CompanionRequest, type CompanionSource, type CompanionToolResult, type GrantedPermission } from "@/companion/src/protocol";
 import { findTool, isWriteCall, runTool, toolJson } from "@/lib/assistant/tools";
 import { untrustedToken } from "@/lib/assistant/untrusted";
-import { TASK_RUN_NO_COMPLETE, completesTask } from "@/lib/assistant/task-run-guard";
+import { refusedInTaskRun } from "@/lib/assistant/task-run-guard";
 import { versionBefore } from "@/companion/src/release";
 import { actorFor, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
@@ -54,6 +54,7 @@ export const WAITING_ON_CARD = `exists (
     and wcard -> 'agent' ->> 'jobId' = j.id::text
     and wcard ->> 'status' <> 'expired'
     and coalesce(wcard -> 'agent' ->> 'delivered', 'false') <> 'true'
+    and (not j.task_run or wcard ->> 'status' = 'pending')
 )`;
 
 async function closeJobs(db: Db, actor: UserActor, conversationIds: string[], message: string) {
@@ -495,7 +496,8 @@ export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: stri
   const tool = findTool(call.name);
   if (!tool) return { content: toolJson({ error: `There is no tool called ${call.name}.` }), isError: true };
   const args = parseArgs(call.arguments);
-  if (job.task_run && completesTask(call.name, args)) return { content: toolJson({ error: TASK_RUN_NO_COMPLETE }), isError: true };
+  const refusedInRun = job.task_run ? refusedInTaskRun(call.name, args) : null;
+  if (refusedInRun) return { content: toolJson({ error: refusedInRun }), isError: true };
   if (isWriteCall(call.name, args)) {
     const stored = call.id ? await decidedWrite(auth, jobId, job.conversation_id, call.id.slice(0, 200), call.name) : null;
     return stored ?? { content: toolJson({ error: NEEDS_APPROVAL }), isError: true };

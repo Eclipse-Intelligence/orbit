@@ -14,6 +14,7 @@ import { CrmError } from "@/lib/crm/errors";
 import { opportunityHref } from "@/lib/crm/hrefs";
 import { archiveOpportunity, createOpportunity, listOpportunities, listPipeline, updateOpportunity } from "@/lib/crm/opportunities";
 import { SCOPES, scopesForRole } from "@/lib/crm/scopes";
+import { fieldCommitValue } from "@/lib/crm/field-commit";
 import { exportOpportunitiesCsv } from "@/lib/crm/spreadsheet";
 import { addTaskParticipants, completeTask, createTask } from "@/lib/crm/tasks";
 import type { AgentActor, Board, Opportunity, PipelineStage, UserActor, WorkspaceRole } from "@/lib/crm/types";
@@ -174,6 +175,9 @@ describe("opportunity description", () => {
     const moved = (await runTool(mark, "move_card", { cardId: card.card.id, description: "Tracking live." })) as { card: Opportunity };
     assert.equal(moved.card.description, "Tracking live.");
     assert.ok(describeAction("move_card", { cardId: card.card.id, description: "Tracking live." }).lines.includes("Description: Tracking live."));
+    const board = (await runTool(mark, "get_board", { boardId: delivery.id })) as { stages: { cards: { cardId: string; description: string | null; ownerId: string | null; ownerName: string | null }[] }[] };
+    const listed = board.stages.flatMap((stage) => stage.cards).find((item) => item.cardId === card.card.id);
+    assert.deepEqual(listed && { description: listed.description, ownerId: listed.ownerId, ownerName: listed.ownerName }, { description: "Tracking live.", ownerId: moved.card.ownerId, ownerName: moved.card.ownerName });
     await archiveOpportunity(mark, card.card.id);
   });
 
@@ -363,5 +367,23 @@ describe("board changes", () => {
     await boardChangeMarker(samHome, homeBoard.id);
     await assert.rejects(boardChangeMarker(sam, homeBoard.id), notFound);
     await assert.rejects(boardChangeMarker(mark, "nope"), notFound);
+  });
+});
+
+describe("card text fields", () => {
+  it("never saves what was shown at focus over a newer value when nothing was typed", () => {
+    assert.equal(fieldCommitValue({ draft: "Old note", shownAtFocus: "Old note", base: "Newer note from a teammate" }), null);
+    assert.equal(fieldCommitValue({ draft: "Old note", shownAtFocus: "Old note", base: "Old note" }), null);
+  });
+
+  it("saves what was typed, trimmed, unless it matches what is already saved", () => {
+    assert.equal(fieldCommitValue({ draft: " Typed note ", shownAtFocus: "Old note", base: "Newer note" }), "Typed note");
+    assert.equal(fieldCommitValue({ draft: "Newer note ", shownAtFocus: "Old note", base: "Newer note" }), null);
+    assert.equal(fieldCommitValue({ draft: "", shownAtFocus: "Old note", base: "Old note" }), "");
+    assert.equal(fieldCommitValue({ draft: " ", shownAtFocus: "Acme", base: "Acme", required: true }), null);
+  });
+
+  it("retries a failed save on blur even when nothing changed", () => {
+    assert.equal(fieldCommitValue({ draft: "Unsaved", shownAtFocus: "Unsaved", base: "Unsaved", failed: true }), "Unsaved");
   });
 });

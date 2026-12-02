@@ -37,7 +37,7 @@ import type { ToolCall } from "@/lib/assistant/types";
 import { approvalNote, turnContext } from "@/lib/assistant/prompt";
 import { ACTION_ALTERNATIVES, findTool, isWriteCall, resolveToolCall, runTool, toolJson, toolLabel } from "@/lib/assistant/tools";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
-import { TASK_RUN_NO_COMPLETE, TASK_RUN_OFFERED, completedTaskId, completesTask, notifyNeedsYouLater, offerToCloseFromRun, runTaskOf, ticksRunChecklist } from "@/lib/assistant/task-run-guard";
+import { TASK_RUN_NO_COMPLETE, TASK_RUN_NO_UNDO, TASK_RUN_OFFERED, completedTaskId, completesTask, notifyNeedsYouLater, offerToCloseFromRun, refusedInTaskRun, runTaskOf, ticksRunChecklist, undoesChange } from "@/lib/assistant/task-run-guard";
 import { ORBIT_NOTICE_MODEL, lockJobConversation, addEvents, companionJob as jobOf, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
 import { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX } from "@/lib/agent-mail/limits";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
@@ -745,6 +745,7 @@ async function orbitPermission(
     const offered = runTask !== null && completedTaskId(name, withoutMarkers(permission.input)) === runTask && (await offerToCloseFromRun(actor, runTask).catch(() => false));
     return { decision: { behavior: "deny", message: toolJson({ error: offered ? TASK_RUN_OFFERED : TASK_RUN_NO_COMPLETE }) } };
   }
+  if (job.task_run && undoesChange(name, withoutMarkers(permission.input))) return { decision: { behavior: "deny", message: toolJson({ error: TASK_RUN_NO_UNDO }) } };
   const rows = await conversationRows(actor, conversationId);
   const proposed = await actionCard(actor, call, rows);
   const card = permission.subagent ? { ...proposed, lines: [...proposed.lines, SUBAGENT_LINE] } : proposed;
@@ -831,10 +832,11 @@ type Claimed =
 export async function answerAgentCard(
   actor: UserActor,
   input: { conversationId: string; id: string } & AgentAnswer,
-  options: { source?: "email"; agentMailId?: string | null } = {},
+  options: { source?: "email"; agentMailId?: string | null; taskRun?: boolean } = {},
 ) {
   const claimed = await withActor(actor, async (db): Promise<Claimed> => {
-    await readConversation(db, actor, input.conversationId);
+    const conversation = await readConversation(db, actor, input.conversationId);
+    if (conversation.task_id && !options.taskRun) throw new CrmError("not_found", "Conversation not found.", 404);
     await db.query("select 1 from crm.assistant_conversations where id = $1 for update", [input.conversationId]);
     const owner = await db.query<{ job_id: string | null }>(
       `select card -> 'agent' ->> 'jobId' as job_id from crm.assistant_messages m cross join lateral jsonb_array_elements(m.actions) card
@@ -862,9 +864,10 @@ export async function answerAgentCard(
         const decision: CompanionDecision = { behavior: "deny", message: CANT_RUN };
         return { state: "settled", actions: await patchCard(db, row.id, input.id, { status: "failed", result: CANT_RUN, agent: { decision } }) };
       }
-      if (job.rows[0].task_run && completesTask(agent.call.name, args(agent.call.arguments))) {
-        const decision: CompanionDecision = { behavior: "deny", message: toolJson({ error: TASK_RUN_NO_COMPLETE }) };
-        return { state: "settled", actions: await patchCard(db, row.id, input.id, { status: "failed", result: TASK_RUN_NO_COMPLETE, agent: { decision } }) };
+      const refusedInRun = job.rows[0].task_run ? refusedInTaskRun(agent.call.name, args(agent.call.arguments)) : null;
+      if (refusedInRun) {
+        const decision: CompanionDecision = { behavior: "deny", message: toolJson({ error: refusedInRun }) };
+        return { state: "settled", actions: await patchCard(db, row.id, input.id, { status: "failed", result: refusedInRun, agent: { decision } }) };
       }
       if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [agent.jobId, options.agentMailId]);
       const actions = await patchCard(db, row.id, input.id, { status: "running", startedAt: new Date().toISOString() });

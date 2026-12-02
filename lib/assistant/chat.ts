@@ -1048,7 +1048,7 @@ export async function chatDefaults(actor: UserActor) {
 
 export async function stopConversation(actor: UserActor, id: string) {
   await withActor(actor, async (db) => {
-    await readConversation(db, actor, id);
+    await readChat(db, actor, id);
     await db.query("update crm.assistant_conversations set stopped_at = now(), turn_runner = null, turn_until = null where id = $1", [id]);
     await cancelConversationJobs(db, id);
     await expireAgentCards(db, { conversationId: id });
@@ -1249,7 +1249,7 @@ export async function decideActions(
   options: Pick<TurnOptions, "headless">,
 ) {
   const { conversation, rows } = await withActor(actor, async (db) => ({
-    conversation: await readConversation(db, actor, input.conversationId),
+    conversation: await readChat(db, actor, input.conversationId),
     rows: await readMessages(db, input.conversationId),
   }));
   emit({ type: "conversation", conversation: summary(conversation) });

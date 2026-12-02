@@ -5,12 +5,12 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { POST as mcpRoute } from "@/app/api/mcp/route";
 import { createPersonalToken } from "@/lib/auth/personal";
 import { runTool } from "@/lib/assistant/tools";
-import { alertTitle, byline, bylineText, ORBIT_AGENT_NAME, writerOf } from "@/lib/authorship";
+import { alertTitle, ASSISTANT_WRITER, byline, bylineText, ORBIT_AGENT_NAME, writerOf } from "@/lib/authorship";
 import { startsGroup } from "@/lib/chat/timeline";
 import type { ChatMessage } from "@/lib/chat/types";
 import { activityDay } from "@/lib/companies";
 import { auditWho } from "@/lib/crm/audit-actor";
-import { chatWorkSettled, createRoom, editMessage, getDiscussion, postFromWeb, postMessage } from "@/lib/crm/chat";
+import { chatWorkSettled, createRoom, editMessage, getDiscussion, openDiscussion, postFromWeb, postMessage } from "@/lib/crm/chat";
 import { CrmError } from "@/lib/crm/errors";
 import { remindAboutMessage } from "@/lib/crm/chat-saved";
 import { taskActivity } from "@/lib/crm/task-activity";
@@ -182,6 +182,58 @@ describe("who really wrote it", () => {
     const byAgent = (await taskActivity(mark, made.task.id)).find((item) => item.text === "Created the task");
     assert.deepEqual(byAgent && { who: byAgent.who, kind: byAgent.kind, askedBy: byAgent.askedBy }, { who: "Orbit Agent", kind: "assistant", askedBy: "Mark Ridgeon" });
     assert.deepEqual(await alertTitles(sam, "%assigned you%"), ["Orbit Agent (asked by Mark Ridgeon) assigned you a task"]);
+  });
+
+  it("records every change an agent's post makes to a task as the agent, asked by the person, and a person's post as the person", async () => {
+    const asked = `@[Sam Okafor](member:${sam.userId}) can you check?`;
+    const discussionOf = async (taskId: string) => (await openDiscussion(mark, { kind: "task", id: taskId })).conversationId;
+    const cases: { label: string; post: (taskId: string) => Promise<unknown>; want: { who: string; kind: string; askedBy: string | null } }[] = [
+      {
+        label: "the assistant's tool",
+        post: (taskId) => runTool(mark, "post_task_discussion", { taskId, text: asked }, { callId: `call-tag-${taskId}` }),
+        want: { who: ORBIT_AGENT_NAME, kind: "assistant", askedBy: "Mark Ridgeon" },
+      },
+      {
+        label: "a post written by Orbit Agent",
+        post: async (taskId) => postMessage(mark, { conversationId: await discussionOf(taskId), body: asked }, { writer: ASSISTANT_WRITER }),
+        want: { who: ORBIT_AGENT_NAME, kind: "assistant", askedBy: "Mark Ridgeon" },
+      },
+      {
+        label: "a personal token",
+        post: async (taskId) => postMessage({ ...mark, token: { id: randomUUID(), name: "Claude Code" } }, { conversationId: await discussionOf(taskId), body: asked }),
+        want: { who: "Claude Code", kind: "token", askedBy: "Mark Ridgeon" },
+      },
+      {
+        label: "a post naming a token as its writer",
+        post: async (taskId) => postMessage(mark, { conversationId: await discussionOf(taskId), body: asked }, { writer: { kind: "token", name: "Cursor" } }),
+        want: { who: "Cursor", kind: "token", askedBy: "Mark Ridgeon" },
+      },
+      {
+        label: "the person in the app",
+        post: async (taskId) => postFromWeb(mark, { conversationId: await discussionOf(taskId), body: asked, clientKey: randomUUID() }),
+        want: { who: "Mark Ridgeon", kind: "person", askedBy: null },
+      },
+    ];
+    for (const { label, post, want } of cases) {
+      const task = (await createTask(mark, { title: `Tagged by ${label}`, ownerId: mark.userId }, { provenance: { operation: "create_task", source: "web" } })).body.task;
+      const before = new Set((await sql<{ id: string }>("select id from crm.audit_events where entity_id = $1", [task.id])).map((row) => row.id));
+      await post(task.id);
+      const written = (
+        await sql<{ id: string; actor_type: string; source: string | null; actor_token_name: string | null; user_name: string | null }>(
+          `select e.id, e.actor_type, e.source, e.actor_token_name, p.full_name as user_name
+           from crm.audit_events e left join crm.profiles p on p.id = e.actor_user_id where e.entity_id = $1`,
+          [task.id],
+        )
+      ).filter((row) => !before.has(row.id));
+      assert.ok(written.length > 0, `${label}: tagging Sam writes an audit row`);
+      for (const row of written) {
+        const who = auditWho({ ...row, agent_name: null });
+        assert.deepEqual({ who: who.who, kind: who.kind, askedBy: who.askedBy }, want, `${label}: audit row ${row.id}`);
+      }
+      const activity = (await taskActivity(mark, task.id)).filter((item) => written.some((row) => row.id === item.id));
+      assert.ok(activity.length > 0, `${label}: the tag shows in task activity`);
+      for (const item of activity) assert.deepEqual({ who: item.who, kind: item.kind, askedBy: item.askedBy }, want, `${label}: ${item.text}`);
+    }
   });
 
   it("names the writer and keeps agent posts out of the person's group", () => {

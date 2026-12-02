@@ -11,6 +11,7 @@ import { pushToUser, type PushSender } from "@/lib/push";
 export const TASK_RUN_NO_COMPLETE = "Orbit Agent can't complete tasks. The user closes them.";
 export const TASK_RUN_OFFERED =
   "Orbit Agent can't complete tasks, so Orbit has offered the user to close this one. Don't ask again: finish with a short summary of what you did and anything left for them.";
+export const TASK_RUN_NO_UNDO = "Orbit Agent can't undo changes while working on a task.";
 export const NEEDS_YOU_TITLE = `${ORBIT_AGENT_NAME} needs you`;
 
 type Args = Record<string, unknown>;
@@ -18,6 +19,16 @@ type Args = Record<string, unknown>;
 export function completesTask(name: string, args: Args) {
   const resolved = resolveToolCall(name, args);
   return resolved?.name === "update_task" && resolved.args.completed === true;
+}
+
+export function undoesChange(name: string, args: Args) {
+  return resolveToolCall(name, args)?.name === "undo_change";
+}
+
+export function refusedInTaskRun(name: string, args: Args) {
+  if (completesTask(name, args)) return TASK_RUN_NO_COMPLETE;
+  if (undoesChange(name, args)) return TASK_RUN_NO_UNDO;
+  return null;
 }
 
 export function ticksRunChecklist(name: string, args: Args, taskId: string) {

@@ -2563,7 +2563,7 @@ const TOOL_LIST: AssistantTool[] = [
   {
     name: "get_board",
     label: "Reviewing a board",
-    description: "One board: its stages in order, and the companies (cards) in each stage with their main contact and due date.",
+    description: "One board: its stages in order, and the companies (cards) in each stage with their main contact, description, owner and due date.",
     parameters: {
       type: "object",
       properties: { boardId: idParam("Board id from list_boards.") },
@@ -2594,6 +2594,9 @@ const TOOL_LIST: AssistantTool[] = [
               companyHref: companyHref(card.companyId),
               primaryContactId: card.primaryContactId,
               primaryContactName: card.primaryContactName,
+              description: card.description,
+              ownerId: card.ownerId,
+              ownerName: card.ownerName,
               due: card.expectedCloseDate,
             })),
         })),

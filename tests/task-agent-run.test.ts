@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { DELETE as deleteTaskRoute, PATCH as patchTaskRoute } from "@/app/api/v1/tasks/[id]/route";
-import { lastChatSettings, listConversations, getConversation } from "@/lib/assistant/chat";
+import { answerCard, lastChatSettings, listConversations, getConversation, stopConversation } from "@/lib/assistant/chat";
 import { runTool } from "@/lib/assistant/tools";
-import { TASK_RUN_NO_COMPLETE, TASK_RUN_OFFERED, notifyNeedsYou } from "@/lib/assistant/task-run-guard";
+import { TASK_RUN_NO_COMPLETE, TASK_RUN_NO_UNDO, TASK_RUN_OFFERED, notifyNeedsYou } from "@/lib/assistant/task-run-guard";
 import {
   ONLY_OWNER_RUN,
   TASK_RUN_REQUEST,
@@ -41,7 +41,7 @@ import { chatWorkSettled, createRoom, openDiscussion, postMessage, reactToMessag
 import { reactChat } from "@/lib/chat/tools";
 import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { createAgent, createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
-import { agentJob, claimJob, pairMac } from "./agent-helpers";
+import { agentJob, claimJob, pairMac, runningJob } from "./agent-helpers";
 
 const PROVENANCE = { operation: "test", source: "web" } as const;
 
@@ -833,5 +833,130 @@ describe("how a run ends", () => {
     const again = agentJob(auth, (await nextCompanionJob(auth, 5_000))!);
     assert.equal(again.job.conversationId, work.job.conversationId);
     await stopTaskRun(mark, created.id);
+  });
+});
+
+describe("keeping a run to the task panel, the task and the rules", () => {
+  let mark: UserActor;
+  let sam: UserActor;
+  let auth: AuthenticatedCompanion;
+
+  before(async () => {
+    mark = await createUser("run-rules@orbit.test", "Mark Ridgeon");
+    sam = await join(await createUser("run-rules-sam@orbit.test", "Sam Taylor"), mark, "member");
+    auth = (await pairMac(mark)).auth;
+  });
+
+  useServerlessPool();
+
+  async function running(title: string) {
+    const created = await task(mark, title);
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    return { created, work };
+  }
+
+  async function liveJobs(taskId: string) {
+    return sql(
+      `select j.id from crm.ai_companion_jobs j join crm.assistant_conversations c on c.id = j.conversation_id
+       where c.task_id = $1 and j.status in ('queued', 'running') and j.finished_at is null`,
+      [taskId],
+    );
+  }
+
+  async function age(jobId: string) {
+    await sql("alter table crm.ai_companion_jobs disable trigger ai_companion_jobs_set_updated_at");
+    await sql("update crm.ai_companion_jobs set updated_at = now() - interval '4 minutes' where id = $1", [jobId]);
+    await sql("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
+  }
+
+  it("never leaves a live run on a task completed, archived or reassigned while it is being handed over", async () => {
+    const changes = [
+      (id: string) => updateTask(mark, id, { completed: true }, { provenance: PROVENANCE }),
+      (id: string) => archiveTask(mark, id, { provenance: PROVENANCE }),
+      (id: string) => updateTask(mark, id, { ownerId: sam.userId }, { provenance: PROVENANCE }),
+    ];
+    for (let round = 0; round < 18; round += 1) {
+      const created = await task(mark, `Hand-off race ${round}`);
+      const change = changes[round % changes.length];
+      const [handed, changed] = await Promise.allSettled([
+        handTaskToAgent(mark, created.id),
+        new Promise((resolve) => setTimeout(resolve, Math.floor(round / changes.length) * 4)).then(() => change(created.id)),
+      ]);
+      assert.equal(changed.status, "fulfilled", changed.status === "rejected" ? String(changed.reason) : "");
+      if (handed.status === "rejected") assert.ok(handed.reason instanceof CrmError, String(handed.reason));
+      assert.deepEqual(await liveJobs(created.id), [], `round ${round}: a changed task keeps no live run`);
+      assert.equal((await getTask(mark, created.id)).withAgent ?? null, null);
+    }
+  });
+
+  it("ends a run whose answered card never reached the Mac, and keeps one waiting on a pending card", async () => {
+    const answered = await running("Answered, then the Mac went quiet");
+    await answered.work.ask({ toolUseId: "answered-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
+    await answerTaskRunCard(mark, answered.created.id, "answered-card", { approve: false });
+    await age(answered.work.job.id);
+    const waiting = await running("Still waiting on the user");
+    await waiting.work.ask({ toolUseId: "pending-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
+    await age(waiting.work.job.id);
+    await query("select private.expire_stale_task_runs()");
+    assert.deepEqual([(await jobOf(answered.created.id)).status, (await jobOf(answered.created.id)).end_reason], ["cancelled", "lost"]);
+    assert.equal((await getTask(mark, answered.created.id)).withAgent?.state, "offline");
+    assert.equal((await jobOf(waiting.created.id)).status, "running");
+    assert.equal((await taskRunView(mark, waiting.created.id))?.state, "needs_you");
+    await stopTaskRun(mark, waiting.created.id);
+
+    const viaApp = await running("Answered, swept by the app");
+    await viaApp.work.ask({ toolUseId: "app-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
+    await answerTaskRunCard(mark, viaApp.created.id, "app-card", { approve: false });
+    await age(viaApp.work.job.id);
+    await expireStaleJobs(mark);
+    assert.deepEqual([(await jobOf(viaApp.created.id)).status, (await jobOf(viaApp.created.id)).end_reason], ["cancelled", "lost"]);
+  });
+
+  it("still keeps a chat job alive while an answered card waits to reach the Mac", async () => {
+    const chat = await sql<{ id: string }>(
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat', 'claude/claude-opus-5-5') returning id",
+      [mark.workspaceId, mark.userId],
+    );
+    const work = await runningJob(auth, chat[0].id);
+    await work.ask({ toolUseId: "chat-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
+    await answerCard(mark, { conversationId: chat[0].id, id: "chat-card", approve: false });
+    await age(work.job.id);
+    await expireStaleJobs(mark);
+    assert.equal((await sql<{ status: string }>("select status from crm.ai_companion_jobs where id = $1", [work.job.id]))[0].status, "running");
+    await cancelCompanionJob(mark, work.job.id);
+  });
+
+  it("never lets a run undo a change, so it can't complete a task that way", async () => {
+    const created = await task(mark, "Reopened by hand");
+    await updateTask(mark, created.id, { completed: true }, { provenance: PROVENANCE });
+    await updateTask(mark, created.id, { completed: false }, { provenance: PROVENANCE });
+    const reopened = await sql<{ id: string }>("select id from crm.audit_events where entity_id = $1 order by created_at desc, id desc limit 1", [created.id]);
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    const asked = await work.ask({ toolUseId: "undo-1", toolName: "mcp__orbit__undo_change", input: { changeId: reopened[0].id } });
+    assert.deepEqual(asked.decision, { behavior: "deny", message: JSON.stringify({ error: TASK_RUN_NO_UNDO }) });
+    const direct = await work.tool("undo-2", "undo_change", { changeId: reopened[0].id });
+    assert.equal(direct.isError, true);
+    assert.match(direct.content, /can't undo changes/);
+    assert.equal((await taskRunView(mark, created.id))?.cards.length ?? 0, 0);
+    assert.equal((await getTask(mark, created.id)).completedAt, null);
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("keeps chat actions away from a run's conversation, while the task panel still answers and stops it", async () => {
+    const { created, work } = await running("Only from the panel");
+    await work.ask({ toolUseId: "panel-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
+    const conversationId = (await jobOf(created.id)).conversation_id;
+    await assert.rejects(answerCard(mark, { conversationId, id: "panel-card", approve: true }), refusal("not_found"));
+    await assert.rejects(stopConversation(mark, conversationId), refusal("not_found"));
+    assert.equal((await jobOf(created.id)).status, "running");
+    assert.equal((await taskRunView(mark, created.id))?.cards[0]?.status, "pending");
+    const answered = await answerTaskRunCard(mark, created.id, "panel-card", { approve: false });
+    assert.equal(answered.find((card) => card.id === "panel-card")?.status, "declined");
+    await stopTaskRun(mark, created.id);
+    assert.deepEqual([(await jobOf(created.id)).status, (await jobOf(created.id)).end_reason], ["cancelled", "stopped"]);
   });
 });
