@@ -41,7 +41,7 @@ import { imageBlock } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
 import { cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
-import { CHECK_IN_HOOK_SECONDS, CHECK_IN_WAIT_MS, CLOCK_TICK_MAX_MS, TIMER_MAX_MS, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock } from "@/companion/src/check-in";
+import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, CLOCK_TICK_MAX_MS, TIMER_MAX_MS, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock } from "@/companion/src/check-in";
 
 const WHOLE = { ticking: false, maxTickMs: Number.MAX_SAFE_INTEGER };
 import { CHECK_IN_TOOL, NOTHING_TO_DO } from "@/companion/src/protocol";
@@ -1101,6 +1101,27 @@ describe("Orbit Agent session runner", () => {
     now += 8 * 60 * 60_000;
     assert.equal(clock.elapsed(), 60_000 + CLOCK_TICK_MAX_MS, "eight hours asleep count as one tick at most");
     clock.stop();
+  });
+
+  it("fails the run when nobody answers the check before the hook would time out", async () => {
+    let now = 0;
+    const clock = createWorkClock(() => now, WHOLE);
+    const outcomes: Record<string, unknown>[] = [];
+    const { sdk, sessionExists } = fakeSdk(async function* (options) {
+      now = 31 * 60_000;
+      outcomes.push(await preToolUse(options)!.hooks[0]({}, "t1", { signal: new AbortController().signal }));
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "Done", usage: {} });
+    });
+    const api = fakeApi();
+    api.wait = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { decision: null };
+    };
+    await assert.rejects(
+      runSession(job({ taskRun: true, request: { ...job().request, checkInAfterMs: 30 * 60_000 } }), { sdk, sessionExists, api, folder, env: {}, clock, checkInWaitMs: 40 }),
+      (error) => error instanceof Error && error.message === CHECK_IN_UNANSWERED,
+    );
+    assert.deepEqual(outcomes, [{ continue: false, stopReason: CHECK_IN_UNANSWERED }]);
   });
 
   it("settles a wait that outlasts its deadline", async () => {

@@ -241,6 +241,34 @@ describe("a task run while the Mac sleeps", () => {
     await stopTaskRun(mark, created.id);
   });
 
+  it("never reuses an approval for a Codex run, a call with no input or a later run of the same task", async () => {
+    const { created, work } = await working("Reuse limits");
+    await work.ask({ toolUseId: "limits-tool", toolName: "Bash", input: { command: "npm test" } });
+    await answerTaskRunCard(mark, created.id, "limits-tool", { approve: true });
+    await work.ask({ toolUseId: "limits-empty", toolName: "mcp_confirm", input: {} });
+    await answerTaskRunCard(mark, created.id, "limits-empty", { approve: true });
+    await startCompanion(auth);
+    const again = await claimJob(auth);
+    await again.open(true);
+    assert.equal((await again.ask({ toolUseId: "limits-empty-2", toolName: "mcp_confirm", input: {} })).decision, null, "a call with no input always asks");
+    await stopTaskRun(mark, created.id);
+    await handTaskToAgent(mark, created.id);
+    const later = await claimJob(auth);
+    await later.open(true);
+    assert.equal((await later.ask({ toolUseId: "limits-later", toolName: "Bash", input: { command: "npm test" } })).decision, null, "a later run asks again");
+    await stopTaskRun(mark, created.id);
+
+    const codex = await working("Codex reuse");
+    await sql("update crm.ai_companion_jobs set request = request || '{\"provider\": \"codex\"}'::jsonb where id = $1", [codex.work.job.id]);
+    await codex.work.ask({ toolUseId: "codex-tool", toolName: "exec_command", input: { command: "npm test" } });
+    await answerTaskRunCard(mark, codex.created.id, "codex-tool", { approve: true });
+    await startCompanion(auth);
+    const codexAgain = await claimJob(auth);
+    await codexAgain.open(true);
+    assert.equal((await codexAgain.ask({ toolUseId: "codex-tool-2", toolName: "exec_command", input: { command: "npm test" } })).decision, null, "a Codex card is never reused");
+    await stopTaskRun(mark, codex.created.id);
+  });
+
   it("lets only one of two Macs carry on a run when one wakes as the other claims it", async () => {
     const other = (await pairMac(mark, "Mark's laptop")).auth;
     for (let round = 0; round < 8; round += 1) {

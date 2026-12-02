@@ -124,6 +124,10 @@ export class StoppedInOrbit extends Error {
   }
 }
 
+export function stopIfStopped(signal: AbortSignal) {
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Stopped.");
+}
+
 export const TIMER_MAX_MS = 2 ** 31 - 1;
 
 export const CHECK_IN_HOOK_SECONDS = 14 * 24 * 60 * 60;

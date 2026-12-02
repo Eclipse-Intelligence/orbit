@@ -765,7 +765,7 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
       ...(plan !== undefined ? { plan } : {}),
     },
   };
-  if (job.task_run && kind === "tool") {
+  if (job.task_run && job.provider === "claude" && kind === "tool" && Object.keys(permission.input).length > 0) {
     const reused = await reuseAllowedTool(auth, jobId, conversationId, permission);
     if (reused) return { decision: reused };
   }

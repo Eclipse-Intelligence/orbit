@@ -398,7 +398,10 @@ async function converse(
   const decide = async (permission: CompanionPermission) => {
     await outbox.flush();
     let { decision } = await retrying(() => deps.api.permission(permission), guard);
-    while (!decision) ({ decision } = await retrying(() => deps.api.wait(permission.toolUseId), guard));
+    while (!decision) {
+      stopIfAborted(abort.signal);
+      ({ decision } = await retrying(() => deps.api.wait(permission.toolUseId), guard));
+    }
     return decision;
   };
   const checkIn = createCheckIn({ jobId: job.id, afterMs: request.checkInAfterMs, clock, ask: decide });

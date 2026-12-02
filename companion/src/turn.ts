@@ -1,6 +1,6 @@
 import type { CanUseTool, Options, PermissionResult, PermissionUpdate, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
-import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, STOPPED_IN_ORBIT, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock, holding, type WorkClock } from "./check-in";
+import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, STOPPED_IN_ORBIT, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock, holding, stopIfStopped, type WorkClock } from "./check-in";
 import { imageBlock, type ConvertImage, type ImageBlock, type TextBlock } from "./images";
 import { createOutbox, type Outbox } from "./outbox";
 import type {
@@ -50,6 +50,7 @@ export type SessionDeps = {
   convert?: ConvertImage | null;
   outbox?: { partChars?: number; batchBytes?: number };
   clock?: WorkClock;
+  checkInWaitMs?: number;
 };
 
 export type SessionEnding = CompanionEnding & { reply: string | null };
@@ -251,7 +252,10 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const clock = deps.clock ?? createWorkClock();
   const decide = async (permission: CompanionPermission) => {
     let { decision } = await retrying(() => deps.api.permission(permission), guard);
-    while (!decision) ({ decision } = await retrying(() => deps.api.wait(permission.toolUseId), guard));
+    while (!decision) {
+      stopIfStopped(abort.signal);
+      ({ decision } = await retrying(() => deps.api.wait(permission.toolUseId), guard));
+    }
     return decision;
   };
   const checkIn = createCheckIn({
@@ -325,7 +329,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
 
   const pause = async () => {
     try {
-      const going = await beforeDeadline<boolean | null>(checkIn.pass(), CHECK_IN_WAIT_MS, () => null);
+      const going = await beforeDeadline<boolean | null>(checkIn.pass(), deps.checkInWaitMs ?? CHECK_IN_WAIT_MS, () => null);
       if (going === null) {
         abort.abort(new Error(CHECK_IN_UNANSWERED));
         return { continue: false, stopReason: CHECK_IN_UNANSWERED };

@@ -102,6 +102,7 @@ const REQUEUE_ELSEWHERE = `${REQUEUE}, companion_id = null`;
 const QUEUED_SINCE = "coalesce(j.queued_at, j.created_at)";
 
 const WAITING_FOR_SLOT = `w.user_id = $1 and w.task_run and w.status = 'queued'
+  and coalesce(w.queued_at, w.created_at) < now() - interval '1 hour'
   and (select count(*) from crm.ai_companion_jobs r where r.user_id = w.user_id and r.task_run and r.status = 'running' and r.finished_at is null) >= ${TASK_RUNS_AT_ONCE}`;
 const QUEUED_STALE = `j.user_id = $1 and j.status = 'queued' and ${QUEUED_SINCE} < now() - ${QUEUE_LIMIT}`;
 const RUNNING_STALE = `j.user_id = $1 and j.status = 'running' and j.finished_at is null and j.updated_at < now() - interval '${SILENT_LIMIT}'`;

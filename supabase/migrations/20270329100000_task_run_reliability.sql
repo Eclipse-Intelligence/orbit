@@ -78,6 +78,7 @@ begin
   where j.id in (
     select w.id from crm.ai_companion_jobs w
     where w.task_run and w.status = 'queued'
+      and coalesce(w.queued_at, w.created_at) < now() - interval '1 hour'
       and (
         select count(*) from crm.ai_companion_jobs r
         where r.user_id = w.user_id and r.task_run and r.status = 'running' and r.finished_at is null
