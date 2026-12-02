@@ -4420,6 +4420,26 @@ const TOOL_LIST: AssistantTool[] = [
       ),
   },
   {
+    name: "hand_task_to_orbit_agent",
+    label: "Handing a task to Orbit Agent",
+    write: true,
+    description:
+      "Hand one of the user's open tasks to Orbit Agent, which works on it on their Mac as they would from the task panel: it reads the task, does what it can with Orbit's tools (every change needs their approval) and ends with a summary only they see. Only for a task the user owns (its assignee, or its creator when nobody is assigned). Closed tasks are refused. Handing over a task Orbit Agent is already working on changes nothing.",
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: idParam("Task id."),
+      },
+      required: ["taskId"],
+    },
+    describe: (args, name) => ({ title: titled("Hand to Orbit Agent", name(args.taskId)), lines: [] }),
+    run: async (actor, args) => {
+      const { handTaskToAgent } = await import("@/lib/assistant/task-run");
+      const run = await handTaskToAgent(actor, str(args.taskId), { provenance: { operation: "assistant_hand_task_to_agent", source: toolSource() }, via: "assistant" });
+      return { handed: true, state: run?.state ?? null, model: run?.model ?? null };
+    },
+  },
+  {
     name: "log_activity",
     label: "Logging activity",
     write: true,
