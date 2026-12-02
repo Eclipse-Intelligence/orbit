@@ -12,9 +12,8 @@ export async function PATCH(request: Request, context: Context) {
     const { id, itemId } = await context.params;
     const parsed = parseInput(checklistItemSchema, await readJson(request));
     const { write, provenance } = takeProvenance(parsed, "change_task_checklist");
-    if ((write.body === undefined) === (write.done === undefined)) {
-      throw new CrmError("invalid_input", "Send body or done, not both.", 400, { field: write.body === undefined ? "body" : "done" });
-    }
+    if (write.body === undefined && write.done === undefined) throw new CrmError("invalid_input", "Send body or done.", 400, { field: "body" });
+    if (write.body !== undefined && write.done !== undefined) throw new CrmError("invalid_input", "Send body or done, not both.", 400, { field: "done" });
     const change: ChecklistChange = write.body !== undefined ? { action: "edit", itemId, body: write.body } : { action: write.done ? "tick" : "untick", itemId };
     const result = await changeTaskChecklist(actor, id, change, { idempotencyKey: idempotencyKey(request), provenance });
     return Response.json(result.body, { status: result.status });

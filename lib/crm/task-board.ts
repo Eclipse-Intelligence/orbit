@@ -10,7 +10,7 @@ export const BOARD_DONE_LIMIT = 200;
 export type TaskBoardData = {
   tasks: Task[];
   companyTags: Record<string, string[]>;
-  more: boolean;
+  more: { open: boolean; done: boolean };
 };
 
 export async function taskBoard(actor: Actor, scope: { mine?: boolean; tagged?: boolean }): Promise<TaskBoardData> {
@@ -29,5 +29,5 @@ export async function taskBoard(actor: Actor, scope: { mine?: boolean; tagged?: 
       for (const row of result.rows) if (row.tags?.length) companyTags[row.id] = row.tags;
     });
   }
-  return { tasks, companyTags, more: open.total > open.data.length || done.total > done.data.length };
+  return { tasks, companyTags, more: { open: open.total > open.data.length, done: done.total > done.data.length } };
 }

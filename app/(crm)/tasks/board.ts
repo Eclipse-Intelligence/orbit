@@ -5,6 +5,7 @@ import { after } from "next/server";
 import { getUserActor } from "@/lib/auth/user";
 import { clickupToken } from "@/lib/clickup";
 import { actionError } from "@/lib/companies";
+import { CrmError } from "@/lib/crm/errors";
 import { pushClickUpTask } from "@/lib/crm/clickup";
 import { isUuid } from "@/lib/crm/mutate";
 import { taskActivity, type TaskActivityItem } from "@/lib/crm/task-activity";
@@ -45,16 +46,21 @@ function refresh() {
   revalidatePath("/");
 }
 
-export async function setTaskStatusAction(id: string, status: TaskStatus): Promise<{ task?: Task; error?: string }> {
+export type MoveResult = { task?: Task; error?: string; shown?: boolean };
+
+export async function setTaskStatusAction(id: string, status: TaskStatus, options: { reopen?: boolean } = {}): Promise<MoveResult> {
   if (!isUuid(String(id)) || !isTaskStatus(status)) return { error: "Couldn't move the task. Try again." };
-  const resolved = await taskActor(id);
+  const user = await getUserActor();
+  if (!user) return { error: SESSION_ENDED, shown: true };
+  const resolved = await taskActorOrError(user, id);
   if (!resolved.actor) return { error: resolved.error };
   try {
-    const result = await updateTask(resolved.actor, id, { status }, { provenance: { operation: "move_task", source: "web" } });
+    const result = await updateTask(resolved.actor, id, { status, ...(options.reopen === true ? { completed: false } : {}) }, { provenance: { operation: "move_task", source: "web" } });
     pushLater(resolved.actor, id);
     refresh();
     return { task: result.body.task };
   } catch (error) {
+    if (error instanceof CrmError && error.status === 403) return { error: error.message, shown: true };
     return { error: actionError(error).error ?? "Couldn't move the task. Try again." };
   }
 }

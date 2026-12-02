@@ -17,7 +17,8 @@ import { taskBoard } from "@/lib/crm/task-board";
 import { changeTaskChecklist, readTaskChecklist } from "@/lib/crm/task-checklist";
 import { taskDetail } from "@/lib/crm/task-detail";
 import { taskLayout, setTaskLayout } from "@/lib/crm/task-layout";
-import { createRepeatingTask } from "@/lib/crm/task-series";
+import { createRepeatingTask, updateTaskFromApi } from "@/lib/crm/task-series";
+import { createWebhook } from "@/lib/crm/webhooks";
 import { addTaskParticipantsInDb, completeTask, createTask, getTask, listTasks, reopenTask, updateTask } from "@/lib/crm/tasks";
 import { removeMember } from "@/lib/crm/team";
 import { describeUndo, listRecentChanges, undoAuditEvent } from "@/lib/crm/undo";
@@ -139,14 +140,48 @@ describe("task status", () => {
     assert.equal(viaPatch.status, "todo");
   });
 
-  it("reopens a done task to the status it is moved to", async () => {
+  it("refuses a status alone on a done task, on every route, and reopens into a status sent with completed false", async () => {
     const task = (await createTask(mark, { title: "Chase the contract" })).body.task;
     await completeTask(mark, task.id);
-    const moved = (await updateTask(mark, task.id, { status: "waiting" })).body.task;
+    const refusedLib = (error: unknown) => error instanceof CrmError && error.status === 400 && error.message === "This task is done. Reopen it first.";
+    await assert.rejects(updateTask(mark, task.id, { status: "waiting" }), refusedLib);
+    await assert.rejects(updateTaskFromApi(mark, { taskId: task.id }, { status: "waiting" }), refusedLib);
+    const viaMcp = await mcpCall(mark, "update_next_action", { id: task.id, status: "waiting" });
+    assert.match(viaMcp.text, /This task is done. Reopen it first./);
+    const viaAssistant = (await runTool(mark, "update_task", { taskId: task.id, status: "waiting" })) as { error?: string };
+    assert.match(String(viaAssistant.error), /This task is done. Reopen it first./);
+    assert.ok((await getTask(mark, task.id)).completedAt);
+    const sameStatus = (await updateTask(mark, task.id, { status: "todo" })).body.task;
+    assert.ok(sameStatus.completedAt);
+    const moved = (await updateTask(mark, task.id, { completed: false, status: "waiting" })).body.task;
     assert.equal(moved.completedAt, null);
     assert.equal(moved.status, "waiting");
     const reopenedEvent = (await events(task.id)).at(-1)!;
     assert.equal(reopenedEvent.event_type, "task.reopened");
+    const doneWithStatus = (await updateTask(mark, task.id, { completed: true, status: "doing" })).body.task;
+    assert.ok(doneWithStatus.completedAt);
+    assert.equal(doneWithStatus.status, "doing");
+  });
+
+  it("keeps status off upcoming dates of a repeating task", async () => {
+    const task = (await createRepeatingTask(mark, { title: "Weekly status call", dueAt: "2027-05-04T10:00" }, { every: "week" })).body.task;
+    const invalid = (error: unknown) => error instanceof CrmError && error.status === 400;
+    await assert.rejects(updateTaskFromApi(mark, { taskId: task.id, occursOn: "2027-05-18" }, { status: "doing", repeatScope: "this" }), invalid);
+    await assert.rejects(updateTaskFromApi(mark, { taskId: task.id, occursOn: "2027-05-18" }, { status: "doing", title: "Weekly status call, later", repeatScope: "following" }), invalid);
+    const moved = (await updateTaskFromApi(mark, { taskId: task.id }, { status: "doing" })).body.task;
+    assert.equal(moved.status, "doing");
+  });
+
+  it("refuses status from a series owner who is only tagged on the open date", async () => {
+    const task = (await createRepeatingTask(mark, { title: "Monthly invoice run", dueAt: "2027-06-01T09:00" }, { every: "month" })).body.task;
+    await admin().query("update crm.tasks set owner_id = $2, created_by_user_id = $2 where id = $1", [task.id, sam.userId]);
+    await admin().query("insert into crm.task_participants (task_id, user_id, added_by) values ($1, $2, $3) on conflict do nothing", [task.id, mark.userId, sam.userId]);
+    await assert.rejects(updateTask(mark, task.id, { status: "doing" }), forbidden);
+    await assert.rejects(updateTaskFromApi(mark, { taskId: task.id }, { status: "doing" }), forbidden);
+    assert.equal((await getTask(sam, task.id)).status, "todo");
+    const sql = await queryAsUser<{ id: string }>(mark.userId, "update crm.tasks set status = 'doing' where id = $1 returning id", [task.id]);
+    assert.equal(sql.length, 1, "tasks_update_series_member lets the series owner update the row in SQL; the app refuses status");
+    await admin().query("update crm.tasks set status = 'todo' where id = $1", [task.id]);
   });
 
   it("never loses status on other edits", async () => {
@@ -262,6 +297,96 @@ describe("task checklists", () => {
     await assert.rejects(readTaskChecklist(otherAgent, own.id), hidden);
     const leaked = await withActor(otherAgent, (db) => db.query("select 1 from crm.task_checklist_items where task_id = any($1::uuid[])", [[own.id, marks.id]]));
     assert.equal(leaked.rowCount, 0);
+  });
+
+  it("lets anyone who may change the task rename or remove any item, whoever ticked it", async () => {
+    const task = (await createTask(mark, { title: "Shared checklist", ownerId: priya.userId })).body.task;
+    const first = (await changeTaskChecklist(mark, task.id, { action: "add", body: "Ticked by Priya" })).body.item!;
+    const second = (await changeTaskChecklist(mark, task.id, { action: "add", body: "Ticked by Priya too" })).body.item!;
+    await changeTaskChecklist(priya, task.id, { action: "tick", itemId: first.id });
+    await changeTaskChecklist(priya, task.id, { action: "tick", itemId: second.id });
+    const renamed = (await changeTaskChecklist(mark, task.id, { action: "edit", itemId: first.id, body: "Renamed by Mark" })).body.item!;
+    assert.equal(renamed.body, "Renamed by Mark");
+    assert.equal(renamed.doneByUserId, priya.userId);
+    await changeTaskChecklist(mark, task.id, { action: "remove", itemId: second.id });
+    await changeTaskChecklist(mark, task.id, { action: "untick", itemId: first.id });
+    assert.equal((await readTaskChecklist(mark, task.id))[0].doneByUserId, null);
+
+    const robots = (await createTask(agent, { title: "Agent and Mark checklist", ownerId: mark.userId })).body.task;
+    const byAgent = (await changeTaskChecklist(agent, robots.id, { action: "add", body: "Agent ticks" })).body.item!;
+    const byMark = (await changeTaskChecklist(mark, robots.id, { action: "add", body: "Mark ticks" })).body.item!;
+    await changeTaskChecklist(agent, robots.id, { action: "tick", itemId: byAgent.id });
+    await changeTaskChecklist(mark, robots.id, { action: "tick", itemId: byMark.id });
+    assert.equal((await changeTaskChecklist(mark, robots.id, { action: "edit", itemId: byAgent.id, body: "Agent ticked, Mark renamed" })).body.item!.doneByAgent, true);
+    assert.equal((await changeTaskChecklist(agent, robots.id, { action: "edit", itemId: byMark.id, body: "Mark ticked, agent renamed" })).body.item!.doneByUserId, mark.userId);
+    await changeTaskChecklist(agent, robots.id, { action: "remove", itemId: byMark.id });
+    await changeTaskChecklist(mark, robots.id, { action: "remove", itemId: byAgent.id });
+    assert.equal((await readTaskChecklist(mark, robots.id)).length, 0);
+  });
+
+  it("records only the person themselves as ticking an item, and never a person for an agent token", async () => {
+    const task = (await createTask(mark, { title: "Who ticked it", ownerId: priya.userId })).body.task;
+    const item = (await changeTaskChecklist(mark, task.id, { action: "add", body: "Guarded" })).body.item!;
+    const refused = (error: unknown) => (error as { code?: string }).code === "42501";
+    await assert.rejects(queryAsUser(mark.userId, "update crm.task_checklist_items set done_at = now(), done_by_user_id = $2 where id = $1", [item.id, priya.userId]), refused);
+    await assert.rejects(queryAsUser(mark.userId, "insert into crm.task_checklist_items (task_id, body, done_at, done_by_user_id) values ($1, 'Forged', now(), $2)", [task.id, priya.userId]), refused);
+    const own = await queryAsUser(mark.userId, "update crm.task_checklist_items set done_at = now(), done_by_user_id = $2 where id = $1 returning id", [item.id, mark.userId]);
+    assert.equal(own.length, 1);
+    const robots = (await createTask(agent, { title: "Agent guard" })).body.task;
+    await assert.rejects(
+      withActor(agent, (db) => db.query("insert into crm.task_checklist_items (task_id, body, done_at, done_by_user_id) values ($1, 'Forged', now(), $2)", [robots.id, mark.userId])),
+      refused,
+    );
+  });
+
+  it("refuses a tagged person's direct delete of an item", async () => {
+    const task = (await createTask(mark, { title: "Tagged delete" })).body.task;
+    await changeTaskChecklist(mark, task.id, { action: "add", body: "Keep me" });
+    await tagged(task, sam.userId);
+    const deleted = await queryAsUser(sam.userId, "delete from crm.task_checklist_items where task_id = $1 returning id", [task.id]);
+    assert.equal(deleted.length, 0);
+    assert.equal((await readTaskChecklist(mark, task.id)).length, 1);
+  });
+
+  it("delivers checklist events only to webhooks whose creator can see the task", async () => {
+    const network = { lookup: async () => ["93.184.216.34"] };
+    const marks = (await createWebhook(mark, { url: "https://hooks.example.com/board-mark", events: ["task.checklist_changed"] }, network)).endpoint;
+    const priyas = (await createWebhook(priya, { url: "https://hooks.example.com/board-priya", events: ["*"] }, network)).endpoint;
+    const agents = (await createWebhook({ ...agent, scopes: [...SCOPES] }, { url: "https://hooks.example.com/board-agent", events: ["task.checklist_changed"] }, network)).endpoint;
+    const private_ = (await createTask(mark, { title: "Hooked private checklist" })).body.task;
+    await changeTaskChecklist(mark, private_.id, { action: "add", body: "Private item" });
+    const robots = (await createTask(agent, { title: "Hooked agent checklist" })).body.task;
+    await changeTaskChecklist(agent, robots.id, { action: "add", body: "Agent item" });
+    const deliveries = await admin().query<{ endpoint_id: string; entity: string; event_type: string }>(
+      "select endpoint_id, payload -> 'entity' ->> 'id' as entity, event_type from crm.webhook_deliveries where endpoint_id = any($1::uuid[]) and event_type = 'task.checklist_changed'",
+      [[marks.id, priyas.id, agents.id]],
+    );
+    const to = (endpoint: string) => deliveries.rows.filter((row) => row.endpoint_id === endpoint).map((row) => row.entity).sort();
+    assert.deepEqual(to(marks.id), [private_.id, robots.id].sort());
+    assert.deepEqual(to(priyas.id), []);
+    assert.deepEqual(to(agents.id), [robots.id]);
+  });
+
+  it("never shows an agent token the activity of a task it didn't create", async () => {
+    const marks = (await createTask(mark, { title: "Activity hidden from agents" })).body.task;
+    await assert.rejects(taskActivity(agent, marks.id), hidden);
+    const own = (await createTask(agent, { title: "Agent activity" })).body.task;
+    assert.ok((await taskActivity(agent, own.id)).length >= 1);
+    await assert.rejects(taskActivity(otherAgent, own.id), hidden);
+  });
+
+  it("refuses an unknown status in the assistant before the card, and shows a reopen with status as Reopen task", async () => {
+    const task = (await createTask(mark, { title: "Assistant status rules" })).body.task;
+    const made = (await runTool(mark, "create_task", { title: "Blocked status", status: "blocked", sendToClickUp: false })) as { error?: string };
+    assert.equal(made.error, "Status is todo, doing or waiting. Send completed true to mark it done.");
+    const updated = (await runTool(mark, "update_task", { taskId: task.id, status: "done" })) as { error?: string };
+    assert.equal(updated.error, "Status is todo, doing or waiting. Send completed true to mark it done.");
+    const args = { taskId: task.id, completed: false, status: "doing" };
+    const card = describeAction("update_task", args, await recordNames(mark, [args], ["update_task"]));
+    assert.equal(card.title, "Reopen task: Assistant status rules");
+    assert.ok(card.lines.includes("Status: Doing"));
+    const listed = (await runTool(mark, "list_tasks", { status: "doing", query: "Board" })) as { data: Task[] };
+    assert.ok(listed.data.every((item) => item.status === "doing"));
   });
 
   it("marks items the assistant ticks as done by Orbit Agent", async () => {

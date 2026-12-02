@@ -23,10 +23,10 @@ import type { Viewer } from "@/components/crm/viewer";
 import { isRepeating, RepeatEarlier, runsSeries, SkipButton } from "@/components/crm/task-repeat";
 import TaskDocs, { othersSeeTask } from "@/components/crm/task-docs";
 import { untagTaskAction } from "@/app/(crm)/discussions";
-import { setTaskStatusAction } from "@/app/(crm)/tasks/board";
+import { setTaskStatusAction, type MoveResult } from "@/app/(crm)/tasks/board";
 import FilterChip from "@/components/_ui/filter-chip";
 import { TaskActivity, TaskChecklist, useTaskExtras } from "@/components/crm/task-checklist";
-import { moveFailed } from "@/components/crm/task-board";
+import { moveError, moveFailed } from "@/components/crm/task-board";
 import { TASK_STATUS_LABELS } from "@/lib/crm/task-status";
 import { TASK_STATUSES, type TaskStatus } from "@/lib/crm/types";
 import type { Task } from "@/lib/crm/types";
@@ -165,10 +165,10 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
     const previous = status;
     setStatus(next);
     setError(null);
-    const result = await setTaskStatusAction(task.id, next).catch(() => ({ error: moveFailed(task.title) }) as { error?: string });
+    const result = await setTaskStatusAction(task.id, next).catch((): MoveResult => ({ error: moveFailed(task.title) }));
     if (result.error) {
       setStatus(previous);
-      setError(moveFailed(task.title));
+      setError(moveError(task.title, result));
       return;
     }
     extras.reload();

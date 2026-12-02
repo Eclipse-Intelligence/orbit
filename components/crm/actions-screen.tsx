@@ -145,7 +145,7 @@ export default function ActionsScreen({
   switchTo?: string | null;
   total?: number;
   layout?: TaskLayout;
-  board?: { companyTags: Record<string, string[]>; more: boolean } | null;
+  board?: { companyTags: Record<string, string[]>; more: { open: boolean; done: boolean } } | null;
 }) {
   const team = members.length > 1;
   const onBoard = layout === "board" && board !== null;
@@ -154,11 +154,11 @@ export default function ActionsScreen({
     return extra.length === 0 ? base : `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
   };
   const href = (target: TaskView, person = who) =>
-    withParams(tasksHref(target), { who: person === "mine" || !team ? null : person, layout: onBoard ? "board" : null });
+    withParams(tasksHref(target), { who: person === "mine" || !team ? null : person, layout: onBoard ? "board" : "list" });
   const layoutHref = (next: TaskLayout) => withParams(tasksHref(onBoard ? "all" : view), { who: who === "mine" || !team ? null : who, layout: next });
   const views = who === "tagged" ? VIEWS.filter((item) => item.id !== "none") : VIEWS;
   const router = useRouter();
-  const pageKey = `${view}|${who}`;
+  const pageKey = `${view}|${who}|${onBoard ? "board" : "list"}`;
   const [windowed, setWindowed] = useState<{ key: string; data: TaskWindow } | null>(null);
   const [loading, startLoading] = useTransition();
   const [moreError, setMoreError] = useState<string | null>(null);
@@ -168,7 +168,7 @@ export default function ActionsScreen({
     setWindowed(null);
     setMoreError(null);
   }
-  const current = windowed && windowed.key === pageKey && windowed.data.pages > 1 ? windowed.data : null;
+  const current = windowed && !onBoard && windowed.key === pageKey && windowed.data.pages > 1 ? windowed.data : null;
   const allTasks = unique(current ? current.tasks : tasks);
   const allCompanies = unique(current ? current.companies : companies);
   const allTagged = current ? { ...tagged, ...current.tagged } : tagged;

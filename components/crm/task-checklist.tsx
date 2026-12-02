@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import HoldButton from "@/components/_ui/hold-button";
 import { Input } from "@/components/_ui/input";
 import { TaskSection } from "@/components/crm/task-fields";
 import { changeTaskChecklistAction, taskPanelExtrasAction } from "@/app/(crm)/tasks/board";
@@ -63,7 +64,7 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
   const { checklist, setChecklist } = extras;
   const [draft, setDraft] = useState("");
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; value: string; saving: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const addRef = useRef<HTMLInputElement>(null);
   const items = checklist ?? [];
@@ -95,11 +96,15 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
     void send({ action: "remove", itemId: item.id }, items.filter((entry) => entry.id !== item.id));
   }
 
-  function rename(item: TaskChecklistItem, value: string) {
-    setEditing(null);
+  async function rename(item: TaskChecklistItem, value: string) {
     const body = value.replace(/\s+/g, " ").trim();
-    if (!body || body === item.body) return;
-    void send({ action: "edit", itemId: item.id, body }, items.map((entry) => (entry.id === item.id ? { ...entry, body } : entry)));
+    if (!body || body === item.body) {
+      setEditing(null);
+      return;
+    }
+    setEditing({ id: item.id, value, saving: true });
+    const saved = await send({ action: "edit", itemId: item.id, body }, null);
+    setEditing((current) => (current?.id !== item.id ? current : saved ? null : { ...current, saving: false }));
   }
 
   async function add() {
@@ -121,8 +126,16 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
     }
   }
 
-  if (checklist === null) return null;
-  if (!canChange && items.length === 0) return null;
+  const failed = extras.error ? (
+    <p role="alert" className="caption-style text-danger">
+      Couldn&apos;t load the checklist.{" "}
+      <Button variant="link" size="none" onClick={extras.reload} className="hit text-danger caption-style">
+        Try again.
+      </Button>
+    </p>
+  ) : null;
+  if (checklist === null) return failed;
+  if (!canChange && items.length === 0) return failed;
 
   return (
     <section aria-label="Checklist" className="flex flex-col gap-2">
@@ -152,14 +165,18 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
               >
                 {item.doneAt && <CheckIcon aria-hidden className="size-2.5" />}
               </button>
-              {editing === item.id ? (
+              {editing?.id === item.id ? (
                 <Input
                   autoFocus
                   aria-label="Item"
-                  defaultValue={item.body}
+                  value={editing.value}
+                  readOnly={editing.saving}
                   maxLength={500}
                   className="h-8 flex-1"
-                  onBlur={(event) => rename(item, event.target.value)}
+                  onChange={(event) => setEditing({ id: item.id, value: event.target.value, saving: false })}
+                  onBlur={(event) => {
+                    if (!editing.saving) void rename(item, event.target.value);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
                     if (event.key === "Escape") {
@@ -172,7 +189,7 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
               ) : canChange ? (
                 <button
                   type="button"
-                  onClick={() => setEditing(item.id)}
+                  onClick={() => setEditing({ id: item.id, value: item.body, saving: false })}
                   aria-label={`Edit “${item.body}”`}
                   className={cn("min-w-0 flex-1 cursor-text py-1.5 text-left text-[14px] leading-5 break-words", item.doneAt && "text-subtle line-through")}
                 >
@@ -182,16 +199,18 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
                 <span className={cn("min-w-0 flex-1 py-1.5 text-[14px] leading-5 break-words", item.doneAt && "text-subtle line-through")}>{item.body}</span>
               )}
               {item.doneAt && item.doneByAgent && <AgentMark />}
-              {canChange && editing !== item.id && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Remove “${item.body}”`}
-                  onClick={() => remove(item)}
-                  className="hit shrink-0 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within/item:opacity-100 [@media(hover:hover)]:group-hover/item:opacity-100"
-                >
-                  <CloseIcon aria-hidden className="size-3" />
-                </Button>
+              {canChange && editing?.id !== item.id && (
+                <span className="flex shrink-0 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within/item:opacity-100 [@media(hover:hover)]:group-hover/item:opacity-100">
+                  <HoldButton
+                    tone="neutral"
+                    onConfirm={() => remove(item)}
+                    holding={<CloseIcon aria-hidden className="size-3" />}
+                    className="h-7 px-2 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:px-3"
+                  >
+                    <CloseIcon aria-hidden className="size-3" />
+                    <span className="sr-only">Hold to remove “{item.body}”</span>
+                  </HoldButton>
+                </span>
               )}
             </li>
           ))}
@@ -218,6 +237,7 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
           {error}
         </p>
       )}
+      {failed}
     </section>
   );
 }

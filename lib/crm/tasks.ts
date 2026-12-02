@@ -414,6 +414,8 @@ export const REMINDER_TIME_PASSED = "That time has passed. Move the task to a la
 
 export const CREATE_OPEN = "Create the task, then complete it.";
 
+export const DONE_REOPEN_FIRST = "This task is done. Reopen it first.";
+
 function assertReminderCanFire(dueAt: string | null | undefined, remindMinutes: number | null | undefined, now = Date.now()) {
   if (typeof remindMinutes !== "number" || !dueAt || new Date(dueAt).getTime() > now) return;
   throw new CrmError("invalid_input", REMINDER_TIME_PASSED, 400, { field: "remindMinutes" });
@@ -715,7 +717,9 @@ async function applyTask(
       opportunityId: current.opportunity_id,
     },
   );
-  if (write.status !== undefined && write.completed === undefined && write.completedAt === undefined && current.completed_at && !options.restoring) write.completed = false;
+  if (write.status !== undefined && write.status !== current.status && current.completed_at && write.completed !== false && write.completedAt === undefined && !options.restoring) {
+    throw new CrmError("invalid_input", DONE_REOPEN_FIRST, 400, { field: "status" });
+  }
   const settled = write.completedAt === undefined && write.completed !== undefined && Boolean(current.completed_at) === write.completed;
   const completedAt =
     write.completedAt !== undefined

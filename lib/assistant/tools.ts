@@ -764,8 +764,11 @@ function hasTime(value: unknown) {
   return !reading.ok || !reading.dateOnly;
 }
 
+export const UNKNOWN_STATUS = "Status is todo, doing or waiting. Send completed true to mark it done.";
+
 export function taskTimingRefusal(name: string, args: Args): { error: string; field: string } | null {
   if (!TASK_TIMING_TOOLS.has(name)) return null;
+  if (args.status !== undefined && args.status !== null && !oneOf(args.status, TASK_STATUSES)) return { error: UNKNOWN_STATUS, field: "status" };
   const date = typeof args.dueDate === "string" && args.dueDate.trim() !== "";
   const at = typeof args.dueAt === "string" && args.dueAt.trim() !== "";
   if (date && at) return { error: "Send dueDate for a day or dueAt for a time, not both.", field: "dueDate" };
@@ -2414,6 +2417,7 @@ const TOOL_LIST: AssistantTool[] = [
           description: "all (every open task, the default), overdue, today (due today), upcoming (due later) or completed.",
         },
         query: { type: "string", description: "One phrase, matched as written against the task's title, detail or company name, for example \"proposal\"." },
+        status: { type: "string", enum: [...TASK_STATUSES], description: "Only open tasks with this status: todo, doing or waiting." },
         companyId: { type: "string", description: "Only tasks on this company, by company id." },
         contactId: { type: "string", description: "Only tasks on this person, by contact id." },
         limit: { ...limitParam, description: "How many to return, up to 100. Defaults to 100." },
@@ -2430,6 +2434,7 @@ const TOOL_LIST: AssistantTool[] = [
         mine: args.mine === true,
         view: oneOf(args.view, TASK_VIEWS) ?? "all",
         query: optionalStr(args.query),
+        status: oneOf(args.status, TASK_STATUSES),
         companyId: optionalStr(args.companyId),
         contactId: optionalStr(args.contactId),
         limit: int(args.limit, 100, 1, 100),
@@ -4137,7 +4142,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Updating a task",
     write: true,
     description:
-      "Change a task's title, detail, due day or time, duration, reminder, priority, assignee, status (todo, doing or waiting: its column on the Tasks board), linked docs (docIds) or who it is about (contactId, companyId, opportunityId), or mark it done with completed true (false reopens it, back to todo unless you send status; status on a done task reopens it with that status). Only the assignee and the creator can change status. To close a task that has looksDone, send completed true with its activityId from list_tasks and nothing else: the task closes after that call, email or meeting and the offer is answered, with no new activity. ClickUp is updated too. To relink, find the record with search_records and pass its id; null takes that link off and a link left out stays as it is. A person brings their company only when the task has none, so pass companyId too when they're at another company, and opportunityId too (that company's opportunity, or null) when the task has an opportunity, since an opportunity must belong to the task's company. To put several of the user's own tasks on their calendar at once (\"plan my week\"), send schedule instead of taskId: read list_tasks and list_calendar_events first, group calls back to back, then emails, put them in list_calendar_events' preferredTimes first, and keep to the user's working hours. Plan's rules apply: a dated task keeps its day, an overdue one moves only with moveDay naming the new day, a block the user placed never moves, a slot must be inside working hours and clear of Busy meetings and other blocks, and if any entry breaks a rule nothing is applied.",
+      "Change a task's title, detail, due day or time, duration, reminder, priority, assignee, status (todo, doing or waiting: its column on the Tasks board), linked docs (docIds) or who it is about (contactId, companyId, opportunityId), or mark it done with completed true (false reopens it, back to todo unless you send status with it; to move a done task to another status send completed false with that status). Only the assignee and the creator can change status. To close a task that has looksDone, send completed true with its activityId from list_tasks and nothing else: the task closes after that call, email or meeting and the offer is answered, with no new activity. ClickUp is updated too. To relink, find the record with search_records and pass its id; null takes that link off and a link left out stays as it is. A person brings their company only when the task has none, so pass companyId too when they're at another company, and opportunityId too (that company's opportunity, or null) when the task has an opportunity, since an opportunity must belong to the task's company. To put several of the user's own tasks on their calendar at once (\"plan my week\"), send schedule instead of taskId: read list_tasks and list_calendar_events first, group calls back to back, then emails, put them in list_calendar_events' preferredTimes first, and keep to the user's working hours. Plan's rules apply: a dated task keeps its day, an overdue one moves only with moveDay naming the new day, a block the user placed never moves, a slot must be inside working hours and clear of Busy meetings and other blocks, and if any entry breaks a rule nothing is applied.",
     parameters: {
       type: "object",
       properties: {
@@ -4145,7 +4150,7 @@ const TOOL_LIST: AssistantTool[] = [
         ...TASK_FIELDS,
         ownerId: { type: "string", description: "Team member id from list_team_members to assign it to, or null to unassign it." },
         completed: { type: "boolean", description: "True marks the task done; false reopens a done task." },
-        status: { type: "string", enum: [...TASK_STATUSES], description: "todo, doing or waiting. On a done task it reopens it with that status." },
+        status: { type: "string", enum: [...TASK_STATUSES], description: "todo, doing or waiting. On a done task send it with completed false to reopen it with that status." },
         activityId: { type: "string", description: "With taskId and completed true only: the looksDone activityId of that task from list_tasks. Closes the task after that call, email or meeting." },
         contactId: { type: "string", description: "Person id the task is about, or null to take the person off." },
         companyId: { type: "string", description: "Company id the task is about, or null to take the company off." },

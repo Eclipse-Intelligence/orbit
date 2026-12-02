@@ -64,7 +64,6 @@ create policy task_checklist_items_write_member on crm.task_checklist_items
           or t.created_by_user_id = (select private.session_user_id())
         )
     )
-    and (done_by_user_id is null or done_by_user_id = (select private.session_user_id()))
   );
 
 drop policy if exists task_checklist_items_write_agent on crm.task_checklist_items;
@@ -85,8 +84,35 @@ create policy task_checklist_items_write_agent on crm.task_checklist_items
         and t.workspace_id = (select private.request_workspace_id())
         and t.created_by_agent_id = (select nullif(current_setting('app.agent_id', true), '')::uuid)
     )
-    and done_by_user_id is null
   );
+
+create or replace function private.task_checklist_done_by_guard()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_session uuid := (nullif(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub')::uuid;
+begin
+  if tg_op = 'UPDATE' and new.done_by_user_id is not distinct from old.done_by_user_id then
+    return new;
+  end if;
+  if new.done_by_user_id is null then
+    return new;
+  end if;
+  if current_user = 'crm_agent' or (current_user = 'authenticated' and new.done_by_user_id is distinct from v_session) then
+    raise exception 'Only you can be recorded as ticking an item.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists task_checklist_items_done_by on crm.task_checklist_items;
+create trigger task_checklist_items_done_by
+  before insert or update of done_by_user_id on crm.task_checklist_items
+  for each row execute function private.task_checklist_done_by_guard();
+
+revoke all on function private.task_checklist_done_by_guard() from public;
 
 revoke all on crm.task_checklist_items from anon, authenticated, crm_agent;
 grant select, insert, delete on crm.task_checklist_items to authenticated, crm_agent;

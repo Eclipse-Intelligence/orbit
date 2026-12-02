@@ -107,6 +107,7 @@ export const EMAIL_POLICY: Record<string, EmailRule> = {
   file_conversation: "auto",
   create_task: "auto",
   update_task: (args) => args.schedule !== undefined && args.schedule !== null,
+  update_task_checklist: "auto",
   log_activity: "auto",
   update_activity: "auto",
   create_company: "auto",

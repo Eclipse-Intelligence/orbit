@@ -9,7 +9,7 @@ import { MemberAvatar, type AssignableMember } from "@/components/crm/assignee-p
 import { canChangeTaskAs } from "@/components/crm/task-fields";
 import { TagChip } from "@/components/crm/tags";
 import type { Viewer } from "@/components/crm/viewer";
-import { setTaskStatusAction } from "@/app/(crm)/tasks/board";
+import { setTaskStatusAction, type MoveResult } from "@/app/(crm)/tasks/board";
 import { TASK_COLUMNS, type TaskColumn } from "@/lib/crm/task-status";
 import { taskDueLabel, taskDueState } from "@/lib/crm/task-views";
 import type { Task, TaskStatus } from "@/lib/crm/types";
@@ -40,6 +40,10 @@ export function moveFailed(title: string) {
   return `Couldn't move ${title}. Try again.`;
 }
 
+export function moveError(title: string, result: { error?: string; shown?: boolean }) {
+  return result.shown && result.error ? result.error : moveFailed(title);
+}
+
 export default function TaskBoard({
   tasks,
   done,
@@ -56,7 +60,7 @@ export default function TaskBoard({
   members: AssignableMember[];
   companyTags: Record<string, string[]>;
   now: number;
-  more: boolean;
+  more: { open: boolean; done: boolean };
   handlers: TaskBoardHandlers;
 }) {
   const router = useRouter();
@@ -73,6 +77,7 @@ export default function TaskBoard({
   const canChange = (task: Task) => canChangeTaskAs(viewer, task);
   const byColumn = new Map<TaskColumn, Task[]>(TASK_COLUMNS.map((column) => [column.id, []]));
   for (const task of tasks) byColumn.get(columnOf(task))?.push(task);
+  byColumn.set("done", doneOrder(byColumn.get("done") ?? []));
 
   const [seen, setSeen] = useState({ tasks, done });
   if (seen.tasks !== tasks || seen.done !== done) {
@@ -93,14 +98,14 @@ export default function TaskBoard({
     });
   }
 
-  function saveStatus(task: Task, status: TaskStatus) {
+  function saveStatus(task: Task, status: TaskStatus, reopen = false) {
     setPending((current) => ({ ...current, [task.id]: status }));
-    void setTaskStatusAction(task.id, status)
-      .catch(() => ({ error: moveFailed(task.title) }))
-      .then((result: { error?: string }) => {
+    void setTaskStatusAction(task.id, status, { reopen })
+      .catch((): MoveResult => ({ error: moveFailed(task.title) }))
+      .then((result: MoveResult) => {
         if (result.error) {
           forget(task.id);
-          setError(moveFailed(task.title));
+          setError(moveError(task.title, result));
           return;
         }
         router.refresh();
@@ -117,10 +122,10 @@ export default function TaskBoard({
       return;
     }
     if (from === "done" && done.has(task.id) && !task.completedAt && handlers.undoDone(task.id)) {
-      if (target !== task.status) saveStatus(task, target);
+      if (target !== task.status) saveStatus(task, target, true);
       return;
     }
-    saveStatus(task, target);
+    saveStatus(task, target, from === "done");
   }
 
   function columnAt(clientX: number, clientY: number): TaskColumn | null {
@@ -256,14 +261,15 @@ export default function TaskBoard({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {(error || more) && (
+      {(error || more.open || more.done) && (
         <div className="flex flex-col gap-1 px-4 pt-3">
           {error && (
             <p role="alert" className="caption-style text-danger">
               {error}
             </p>
           )}
-          {more && <p className="caption-style text-subtle">Showing your first 500 open tasks.</p>}
+          {more.open && <p className="caption-style text-subtle">Showing your first 500 open tasks.</p>}
+          {more.done && <p className="caption-style text-subtle">Showing the last 200 done.</p>}
         </div>
       )}
       <div className="flex min-h-0 flex-1 flex-col md:hidden">
@@ -347,6 +353,11 @@ export default function TaskBoard({
       </Sheet>
     </div>
   );
+}
+
+function doneOrder(tasks: Task[]) {
+  const at = (task: Task) => (task.completedAt ? Date.parse(task.completedAt) : Number.MAX_SAFE_INTEGER);
+  return [...tasks].sort((left, right) => at(right) - at(left) || left.id.localeCompare(right.id));
 }
 
 function boardCards(column: Element | null | undefined) {

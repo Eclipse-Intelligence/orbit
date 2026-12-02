@@ -136,7 +136,7 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
   server.registerTool(
     "update_next_action",
     {
-      description: "Update a task. Omitted fields stay unchanged. dueDate makes it date only; dueAt gives it a time. completed true marks it done. status moves an open task between todo, doing and waiting (its column on the Tasks board); sending status for a done task reopens it with that status, and reopening without one sets it back to todo. Only the assignee and the creator can change status. ownerId reassigns it; the assignee can hand it on and stays tagged. companyId, contactId and opportunityId relink it (null takes a link off); look the record up first, and pass companyId too when the person or opportunity is at another company.",
+      description: "Update a task. Omitted fields stay unchanged. dueDate makes it date only; dueAt gives it a time. completed true marks it done. status moves an open task between todo, doing and waiting (its column on the Tasks board); a done task needs completed false with the status to reopen into it (a status alone is refused), and reopening without one sets it back to todo. Only the assignee and the creator can change status. ownerId reassigns it; the assignee can hand it on and stays tagged. companyId, contactId and opportunityId relink it (null takes a link off); look the record up first, and pass companyId too when the person or opportunity is at another company.",
       inputSchema: {
         id: z.uuid(),
         title: z.string().optional(),

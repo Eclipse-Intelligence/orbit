@@ -67,7 +67,8 @@ export function readChecklistChange(input: unknown): ChecklistChange {
   }
   if (action === "add") return { action, body: readBody(value.body) };
   const itemId = typeof value.itemId === "string" ? value.itemId.trim() : "";
-  if (!isUuid(itemId)) throw new CrmError("invalid_input", "Send the checklist item's itemId.", 400, { field: "itemId" });
+  if (!itemId) throw new CrmError("invalid_input", "Send the checklist item's itemId.", 400, { field: "itemId" });
+  if (!isUuid(itemId)) throw notFound("checklist item");
   if (action === "edit") return { action, itemId, body: readBody(value.body) };
   return { action: action as "tick" | "untick" | "remove", itemId };
 }
