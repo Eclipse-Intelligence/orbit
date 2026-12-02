@@ -49,7 +49,7 @@ export default function OpportunityComposer({
   useEffect(() => {
     if (!autoFocus) return;
     companyInput.current?.focus({ preventScroll: true });
-    const list = root.current?.closest<HTMLElement>("[data-stage-cards]");
+    const list = root.current?.closest<HTMLElement>("[data-board-cards]");
     if (list && root.current) list.scrollTop += root.current.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
   }, [autoFocus]);
 
