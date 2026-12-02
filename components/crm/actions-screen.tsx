@@ -667,7 +667,7 @@ export default function ActionsScreen({
       />
       {!onBoard && (
       <div className="px-4 pt-4">
-        <ChipStrip label="Task views" role="navigation">
+        <ChipStrip label="Task views" role="navigation" className="gap-2">
         {views.map((item, index) => (
           <Button
             key={item.id}
