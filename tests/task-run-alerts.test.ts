@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { notifyNeedsYou, notifyTaskRunEnded } from "@/lib/assistant/task-run-guard";
+import { notifyNeedsYou, notifyTaskRunEnded, sweepStaleTaskRuns } from "@/lib/assistant/task-run-guard";
 import { handTaskToAgent, stopTaskRun, taskAgentStates } from "@/lib/assistant/task-run";
-import { cancelCompanionJob, failCompanionJob } from "@/lib/companion/jobs";
+import { cancelCompanionJob, expireStaleJobs, failCompanionJob } from "@/lib/companion/jobs";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { scopesForRole } from "@/lib/crm/scopes";
 import { addTaskParticipants, createTask, updateTask } from "@/lib/crm/tasks";
@@ -168,6 +168,89 @@ describe("Orbit Agent alerts on a task run", () => {
     await updateTask(mark, created.id, { completed: true }, { provenance: PROVENANCE });
     assert.equal(await notifyTaskRunEnded(mark, work.job.conversationId, { send: pushes().send }), false);
     assert.deepEqual(await bells(mark.userId), []);
+  });
+});
+
+async function bellsSoon(userId: string, count: number) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const found = await bells(userId);
+    if (found.length >= count) return found;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return bells(userId);
+}
+
+async function goSilent(jobId: string) {
+  await sql("alter table crm.ai_companion_jobs disable trigger ai_companion_jobs_set_updated_at");
+  await sql("update crm.ai_companion_jobs set updated_at = now() - interval '4 minutes' where id = $1", [jobId]);
+  await sql("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
+}
+
+describe("Orbit Agent alerts from the real routes", () => {
+  let grace: UserActor;
+  let auth: AuthenticatedCompanion;
+
+  before(async () => {
+    grace = await createUser("wired-grace@orbit.test", "Grace Hall");
+    auth = (await pairMac(grace)).auth;
+  });
+
+  useServerlessPool();
+
+  it("rings the bell for each card a run asks for, once per card", async () => {
+    const created = await task(grace, "Call the Leeds office");
+    await handTaskToAgent(grace, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    assert.equal((await work.ask({ toolUseId: "wired-card-1", toolName: "mcp__orbit__create_task", input: { title: "Follow up" } })).decision, null);
+    assert.deepEqual((await bellsSoon(grace.userId, 1)).map((bell) => [bell.title, bell.body]), [["Orbit Agent needs you", "Call the Leeds office"]]);
+    await work.ask({ toolUseId: "wired-card-1", toolName: "mcp__orbit__create_task", input: { title: "Follow up" } });
+    await work.ask({ toolUseId: "wired-card-2", toolName: "mcp__orbit__create_task", input: { title: "Book the room" } });
+    const rung = await bellsSoon(grace.userId, 2);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal((await bells(grace.userId)).length, 2, "the repeated card rang nothing");
+    assert.match(rung[1].href ?? "", new RegExp(`task=${created.id}`));
+    await stopTaskRun(grace, created.id);
+  });
+
+  it("says a run couldn't finish when its Mac goes silent, from the cron sweep and from a check", async () => {
+    const swept = await task(grace, "Swept by the cron");
+    await handTaskToAgent(grace, swept.id);
+    const sweptWork = await claimJob(auth);
+    await sweptWork.open();
+    await goSilent(sweptWork.job.id);
+    const result = await sweepStaleTaskRuns();
+    assert.ok(result.ended >= 1);
+    assert.equal(result.alerted, 1);
+    assert.deepEqual((await bells(grace.userId)).map((bell) => [bell.title, bell.body]), [["Orbit Agent couldn't finish", "Swept by the cron"]]);
+    assert.equal((await sweepStaleTaskRuns()).alerted, 0);
+
+    const checked = await task(grace, "Found by a check");
+    await handTaskToAgent(grace, checked.id);
+    const checkedWork = await claimJob(auth);
+    await checkedWork.open();
+    await goSilent(checkedWork.job.id);
+    await expireStaleJobs(grace);
+    assert.deepEqual((await bellsSoon(grace.userId, 2)).map((bell) => bell.body), ["Swept by the cron", "Found by a check"]);
+  });
+
+  it("sends nothing for needs you on a closed task or a stopped run", async () => {
+    const { sent, send } = pushes();
+    const closed = await task(grace, "Closed under the agent");
+    await handTaskToAgent(grace, closed.id);
+    const closedWork = await claimJob(auth);
+    await closedWork.open();
+    await updateTask(grace, closed.id, { completed: true }, { provenance: PROVENANCE });
+    assert.equal(await notifyNeedsYou(grace, closedWork.job.conversationId, closedWork.job.id, "late-card", { send }), false);
+
+    const stopped = await task(grace, "Stopped under the agent");
+    await handTaskToAgent(grace, stopped.id);
+    const stoppedWork = await claimJob(auth);
+    await stoppedWork.open();
+    await stopTaskRun(grace, stopped.id);
+    assert.equal(await notifyNeedsYou(grace, stoppedWork.job.conversationId, stoppedWork.job.id, "late-card", { send }), false);
+    assert.equal(sent.length, 0);
+    assert.deepEqual(await bells(grace.userId), []);
   });
 });
 

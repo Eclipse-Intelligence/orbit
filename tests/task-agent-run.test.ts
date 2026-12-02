@@ -424,8 +424,8 @@ describe("handing a task to Orbit Agent", () => {
     await sql("alter table crm.ai_companion_jobs disable trigger ai_companion_jobs_set_updated_at");
     await sql("update crm.ai_companion_jobs set updated_at = now() - interval '4 minutes' where id = $1", [work.job.id]);
     await sql("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
-    const swept = await query<{ count: number }>("select private.expire_stale_task_runs() as count");
-    assert.ok(swept.rows[0].count >= 1);
+    const swept = await query<{ conversation_id: string }>("select * from private.expire_stale_task_runs()");
+    assert.ok(swept.rows.some((row) => row.conversation_id === work.job.conversationId));
     assert.deepEqual([(await jobOf(created.id)).status, (await jobOf(created.id)).end_reason], ["cancelled", "lost"]);
     assert.equal((await getTask(sam, created.id)).withAgent?.state, "offline");
     await assert.rejects(queryAsUser(sam.userId, "select private.expire_stale_task_runs()"), /permission denied/);

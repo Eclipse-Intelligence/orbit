@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { sendAlert } from "@/lib/alerts";
 import { resolveToolCall } from "@/lib/assistant/tools";
 import { taskPanelHref } from "@/lib/chat/discussions";
+import { actorFor } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
 import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
@@ -67,7 +68,8 @@ type AlertOptions = { send?: PushSender };
 type RunTask = { task_id: string; title: string; workspace_id: string };
 
 async function alertTaskRun(actor: UserActor, task: RunTask, title: string, key: string | null, options: AlertOptions) {
-  const home = await actorForWorkspace(actor, task.workspace_id).catch(() => actor);
+  const home = await actorForWorkspace(actor, task.workspace_id).catch(() => null);
+  if (!home) return false;
   const href = taskPanelHref(task.task_id);
   const result = await sendAlert(
     home,
@@ -85,8 +87,10 @@ export async function notifyNeedsYou(actor: UserActor, conversationId: string, j
     const result = await db.query<RunTask>(
       `select c.task_id, t.title, c.workspace_id
        from crm.assistant_conversations c
-       join crm.tasks t on t.id = c.task_id
-       where c.id = $1 and c.user_id = $2 and c.task_run_job_id = $3`,
+       join crm.tasks t on t.id = c.task_id and t.workspace_id = c.workspace_id
+       where c.id = $1 and c.user_id = $2 and c.task_run_job_id = $3 and c.task_run_state = 'running'
+         and t.completed_at is null and t.archived_at is null
+         and coalesce(t.owner_id, t.created_by_user_id) = c.user_id`,
       [conversationId, actor.userId, jobId],
     );
     return result.rows[0] ?? null;
@@ -112,6 +116,24 @@ export async function notifyTaskRunEnded(actor: UserActor, conversationId: strin
   if (!ended) return false;
   const title = ended.task_run_state === "done" ? FINISHED_TITLE : COULDNT_FINISH_TITLE;
   return alertTaskRun(actor, ended, title, `task-run-ended:${ended.task_run_job_id}`, options);
+}
+
+type SweptRun = { user_id?: unknown; workspace_id?: unknown; conversation_id?: unknown };
+
+function isSwept(row: SweptRun): row is { user_id: string; workspace_id: string; conversation_id: string } {
+  return typeof row.user_id === "string" && typeof row.workspace_id === "string" && typeof row.conversation_id === "string";
+}
+
+export async function sweepStaleTaskRuns(options: AlertOptions = {}) {
+  const swept = await query<SweptRun>("select * from private.expire_stale_task_runs()");
+  const ended = swept.rows.filter(isSwept);
+  let alerted = 0;
+  for (const row of ended) {
+    const owner = await actorFor(row.user_id, row.workspace_id).catch(() => null);
+    if (!owner) continue;
+    if (await notifyTaskRunEnded(owner, row.conversation_id, options).catch(failedAlert)) alerted += 1;
+  }
+  return { ended: ended.length, alerted };
 }
 
 function failedAlert(error: unknown) {
