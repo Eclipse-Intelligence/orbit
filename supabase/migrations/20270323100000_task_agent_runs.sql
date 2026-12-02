@@ -343,6 +343,17 @@ as $$
 declare
   v_count integer;
 begin
+  perform 1 from crm.assistant_conversations c
+  where c.id in (
+    select j.conversation_id from crm.ai_companion_jobs j
+    where j.task_run and j.finished_at is null and j.status in ('queued', 'running')
+      and (
+        (j.status = 'queued' and j.created_at < now() - interval '24 hours')
+        or (j.status = 'running' and j.updated_at < now() - interval '3 minutes')
+      )
+  )
+  order by c.id
+  for update;
   with ended as (
     update crm.ai_companion_jobs j
     set status = 'cancelled', finished_at = now(),

@@ -88,7 +88,11 @@ export async function expireAgentCards(db: Db, scope: { jobIds?: string[]; conve
 
 type Expired = { conversationId: string; workspaceId: string };
 
+const QUEUED_STALE = `j.user_id = $1 and j.status = 'queued' and j.created_at < now() - ${QUEUE_LIMIT}`;
+const RUNNING_STALE = `j.user_id = $1 and j.status = 'running' and j.finished_at is null and j.updated_at < now() - interval '${SILENT_LIMIT}' and not ${WAITING_ON_CARD}`;
+
 async function expireStale(db: Db, actor: UserActor): Promise<Expired[]> {
+  await lockConversationsOf(db, `(${QUEUED_STALE}) or (${RUNNING_STALE})`, [actor.userId]);
   const expired = await db.query<{ conversation_id: string; workspace_id: string }>(
     `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now(), end_reason = 'expired'
      where j.user_id = $1 and j.status = 'queued'
@@ -162,6 +166,7 @@ export type JobSwitches = { multiWorkspace?: boolean; eclipse?: boolean; linear?
 const NO_SWITCHES: JobSwitches = { multiWorkspace: false, eclipse: false, linear: false, mcp: false };
 
 export async function cancelConversationJobs(db: Db, conversationId: string) {
+  await lockConversation(db, conversationId);
   const cancelled = await db.query<{ id: string }>(
     `update crm.ai_companion_jobs set status = 'cancelled', finished_at = now(), end_reason = 'stopped'
      where conversation_id = $1 and status in ('queued', 'running') and finished_at is null returning id`,
@@ -262,6 +267,7 @@ export async function companionWorking(actor: UserActor) {
 
 export async function cancelCompanionJob(actor: UserActor, jobId: string, reason: EndReason = "stopped") {
   await withActor(actor, async (db) => {
+    await lockJobConversation(db, jobId, actor.userId);
     const cancelled = await db.query<{ id: string }>(
       "update crm.ai_companion_jobs set status = 'cancelled', finished_at = now(), end_reason = $2 where id = $1 and status in ('queued', 'running') and finished_at is null returning id",
       [jobId, reason],
@@ -274,30 +280,52 @@ function grantedFrom(value: unknown): GrantedPermission[] {
   return Array.isArray(value) ? (value as GrantedPermission[]) : [];
 }
 
+export async function lockConversation(db: Db, conversationId: string) {
+  await db.query("select 1 from crm.assistant_conversations where id = $1 for update", [conversationId]);
+}
+
+export async function lockJobConversation(db: Db, jobId: string, userId: string) {
+  const found = await db.query<{ conversation_id: string }>("select conversation_id from crm.ai_companion_jobs where id = $1 and user_id = $2", [jobId, userId]);
+  if (found.rows[0]) await lockConversation(db, found.rows[0].conversation_id);
+}
+
+async function lockConversationsOf(db: Db, jobFilter: string, values: unknown[]) {
+  await db.query(
+    `select 1 from crm.assistant_conversations c
+     where c.id in (select j.conversation_id from crm.ai_companion_jobs j where ${jobFilter})
+     order by c.id for update`,
+    values,
+  );
+}
+
 export function runsTasks(version: string | null) {
   return !versionBefore(version, TASK_RUN_AGENT_VERSION);
 }
 
+const REHANDED = `j.user_id = $1 and j.companion_id = $2 and j.status = 'running' and j.finished_at is null and j.post_seq = 0
+  and j.updated_at = j.claimed_at and j.claimed_at < now() - interval '${UNOPENED_AFTER}'`;
+const CLAIMABLE = `j.user_id = $1 and j.status = 'queued' and (not j.task_run or $3)`;
+
 async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null> {
   const { job, expired } = await withActor(auth.actor, async (db) => {
     const expired = await expireStale(db, auth.actor);
+    const values = [auth.actor.userId, auth.companionId, runsTasks(auth.version)];
+    const candidate = await db.query<{ id: string; conversation_id: string }>(
+      `select id, conversation_id from (
+         (select j.id, j.conversation_id, 0 as rank, j.claimed_at as at from crm.ai_companion_jobs j where ${REHANDED} order by j.claimed_at limit 1)
+         union all
+         (select j.id, j.conversation_id, 1 as rank, j.created_at as at from crm.ai_companion_jobs j where ${CLAIMABLE} order by j.created_at limit 1)
+       ) picked order by rank, at limit 1`,
+      values,
+    );
+    const pick = candidate.rows[0];
+    if (!pick) return { job: null, expired };
+    await lockConversation(db, pick.conversation_id);
     const result = await db.query<{ id: string; conversation_id: string; request: Omit<CompanionRequest, "granted">; session_id: string | null; session_pending: boolean; granted: unknown; clears: boolean; task_run: boolean }>(
       `with claimed as (
-         update crm.ai_companion_jobs set status = 'running', companion_id = $2, claimed_at = now()
-         where id = coalesce(
-           (
-             select id from crm.ai_companion_jobs
-             where user_id = $1 and companion_id = $2 and status = 'running' and finished_at is null and post_seq = 0
-               and updated_at = claimed_at and claimed_at < now() - interval '${UNOPENED_AFTER}'
-             order by claimed_at limit 1 for update skip locked
-           ),
-           (
-             select id from crm.ai_companion_jobs
-             where user_id = $1 and status = 'queued' and (not task_run or $3)
-             order by created_at limit 1 for update skip locked
-           )
-         )
-         returning id, conversation_id, request - 'switches' as request, agent_mail_id, task_run
+         update crm.ai_companion_jobs j set status = 'running', companion_id = $2, claimed_at = now()
+         where j.id = $4 and ((${REHANDED}) or (${CLAIMABLE}))
+         returning j.id, j.conversation_id, j.request - 'switches' as request, j.agent_mail_id, j.task_run
        )
        select claimed.id, claimed.conversation_id, claimed.request, claimed.task_run, c.agent_session_id as session_id, c.agent_session_pending as session_pending, c.agent_rules as granted,
          (claimed.agent_mail_id is null and claimed.request ->> 'provider' = 'codex' and exists (
@@ -311,7 +339,7 @@ async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null>
              and lower(btrim(last.content)) in ('/clear', '/new')
          )) as clears
        from claimed join crm.assistant_conversations c on c.id = claimed.conversation_id`,
-      [auth.actor.userId, auth.companionId, runsTasks(auth.version)],
+      [...values, pick.id],
     );
     const row = result.rows[0];
     return {
@@ -505,6 +533,7 @@ export async function checkCompanionJob(auth: AuthenticatedCompanion, jobId: str
 
 export async function finishCompanionJob(auth: AuthenticatedCompanion, jobId: string, ending: CompanionEnding & { reply?: string | null }) {
   return withActor(auth.actor, async (db) => {
+    await lockJobConversation(db, jobId, auth.actor.userId);
     const job = await lockRunningJob(db, auth, jobId);
     const conversationId = job.conversation_id;
     const reply = ending.reply?.trim() ? ending.reply.trim() : null;
@@ -551,6 +580,7 @@ export async function failCompanionJob(auth: AuthenticatedCompanion, jobId: stri
   await runningJob(auth, jobId);
   const message = typeof error === "string" && error.trim() ? error.trim().slice(0, 1_000) : "Orbit Agent couldn't answer.";
   return withActor(auth.actor, async (db) => {
+    await lockJobConversation(db, jobId, auth.actor.userId);
     const failed = await db.query<{ conversation_id: string }>(
       "update crm.ai_companion_jobs set status = 'failed', error = $2, finished_at = now() where id = $1 and status = 'running' and finished_at is null returning conversation_id",
       [jobId, message],
@@ -563,6 +593,11 @@ export async function failCompanionJob(auth: AuthenticatedCompanion, jobId: stri
 
 export async function closeAgentJobs(actor: UserActor, companionId: string | null) {
   const expired = await withActor(actor, async (db) => {
+    await lockConversationsOf(
+      db,
+      "j.user_id = $1 and j.status = 'running' and j.finished_at is null and (j.companion_id = $2 or j.companion_id in (select c.id from crm.ai_companions c where c.user_id = $1 and c.revoked_at is not null))",
+      [actor.userId, companionId],
+    );
     const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string }>(
       `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now(), end_reason = 'lost'
        where j.user_id = $1 and j.status = 'running' and j.finished_at is null

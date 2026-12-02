@@ -38,7 +38,7 @@ import { approvalNote, turnContext } from "@/lib/assistant/prompt";
 import { ACTION_ALTERNATIVES, findTool, isWriteCall, resolveToolCall, runTool, toolJson, toolLabel } from "@/lib/assistant/tools";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
 import { TASK_RUN_NO_COMPLETE, TASK_RUN_OFFERED, completedTaskId, completesTask, notifyNeedsYouLater, offerToCloseFromRun, runTaskOf, ticksRunChecklist } from "@/lib/assistant/task-run-guard";
-import { ORBIT_NOTICE_MODEL, addEvents, companionJob as jobOf, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
+import { ORBIT_NOTICE_MODEL, lockJobConversation, addEvents, companionJob as jobOf, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
 import { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX } from "@/lib/agent-mail/limits";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { buildPrompt, type TranscriptMessage } from "@/lib/companion/transcript";
@@ -370,6 +370,7 @@ async function applyPost(db: Db, actor: UserActor, job: { id: string; provider: 
 
 export async function applyCompanionPosts(auth: AuthenticatedCompanion, jobId: string, posts: CompanionPost[]) {
   return withActor(auth.actor, async (db) => {
+    await lockJobConversation(db, jobId, auth.actor.userId);
     const job = await lockRunningJob(db, auth, jobId);
     let last = job.post_seq;
     const events: ToolEvent[] = [];
@@ -635,6 +636,7 @@ async function placeCard(
 ): Promise<Placed> {
   const actor = auth.actor;
   return withActor(actor, async (db) => {
+    await db.query("select 1 from crm.assistant_conversations where id = $1 for update", [conversationId]);
     await lockRunningJob(db, auth, jobId);
     const found = await db.query<{ actions: AssistantAction[] | null }>(
       "select actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1",
@@ -774,6 +776,7 @@ async function orbitPermission(
     const outcome = await runOrbitWrite(actor, { call, card: placed.card, source: unattended || ticking ? undefined : "email", unattended, automatic: ticking, fence });
     const decision: CompanionDecision = { behavior: "allow" };
     await withActor(actor, async (db) => {
+      await db.query("select 1 from crm.assistant_conversations where id = $1 for update", [conversationId]);
       await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [jobId]);
       await storeResult(db, actor, conversationId, jobId, call.id, name, outcome.content);
       await patchCard(db, placed.rowId, call.id, { ...outcome.patch, agent: { decision, delivered: true } });
@@ -790,6 +793,7 @@ export async function waitCompanionPermission(auth: AuthenticatedCompanion, jobI
   for (;;) {
     const job = await jobOf(auth, jobId);
     const decision = await withActor(auth.actor, async (db) => {
+      await db.query("select 1 from crm.assistant_conversations where id = $1 for update", [job.conversation_id]);
       await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [jobId]);
       const found = await db.query<{ id: string; actions: AssistantAction[] }>(
         "select id, actions from crm.assistant_messages where conversation_id = $1 and actions @> $2::jsonb limit 1 for update",
@@ -831,6 +835,7 @@ export async function answerAgentCard(
 ) {
   const claimed = await withActor(actor, async (db): Promise<Claimed> => {
     await readConversation(db, actor, input.conversationId);
+    await db.query("select 1 from crm.assistant_conversations where id = $1 for update", [input.conversationId]);
     const owner = await db.query<{ job_id: string | null }>(
       `select card -> 'agent' ->> 'jobId' as job_id from crm.assistant_messages m cross join lateral jsonb_array_elements(m.actions) card
        where m.conversation_id = $1 and m.actions @> $2::jsonb and card ->> 'id' = $3 limit 1`,
@@ -902,6 +907,7 @@ export async function answerAgentCard(
     fence: turnFence(rows.slice(0, rows.findIndex((entry) => entry.id === rowId) + 1), input.conversationId),
   });
   return withActor(actor, async (db) => {
+    await db.query("select 1 from crm.assistant_conversations where id = $1 for update", [input.conversationId]);
     await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [card.agent!.jobId]);
     await storeResult(db, actor, input.conversationId, card.agent!.jobId, card.id, call.function.name, outcome.content);
     return patchCard(db, rowId, card.id, { ...outcome.patch, agent: { decision: { behavior: "allow" } } });

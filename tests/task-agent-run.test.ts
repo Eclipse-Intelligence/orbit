@@ -703,6 +703,23 @@ describe("how a run ends", () => {
     return { status: job.status, reason: job.end_reason, state: (await taskRunView(mark, taskId))?.state ?? null };
   }
 
+  it("runs a task change and the agent's own posts on the same run at the same time without a deadlock", async () => {
+    for (let round = 0; round < 15; round += 1) {
+      const { created, work } = await running(`Race ${round}`);
+      const results = await Promise.allSettled([
+        work.ask({ toolUseId: `race-card-${round}`, toolName: "mcp__orbit__create_task", input: { title: "x" } }),
+        updateTask(mark, created.id, { completed: true }, { provenance: PROVENANCE }),
+        work.post({ kind: "step", key: `race-${round}`, text: "Working" }),
+        work.complete(),
+      ]);
+      for (const result of results) {
+        if (result.status === "rejected") assert.doesNotMatch(String(result.reason), /deadlock/i);
+      }
+      assert.equal((await getTask(mark, created.id)).completedAt !== null, true);
+      assert.equal((await getTask(mark, created.id)).withAgent ?? null, null);
+    }
+  });
+
   it("Stop ends the run as stopped and expires its cards", async () => {
     const { created, work } = await running("Stop me");
     await work.ask({ toolUseId: "stop-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
