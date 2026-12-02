@@ -7,6 +7,7 @@ import { POST as restCreateTask } from "@/app/api/v1/tasks/route";
 import { GET as restListChecklist, POST as restAddItem } from "@/app/api/v1/tasks/[id]/checklist/route";
 import { DELETE as restRemoveItem, PATCH as restPatchItem } from "@/app/api/v1/tasks/[id]/checklist/[itemId]/route";
 import { describeAction, recordNames, runTool } from "@/lib/assistant/tools";
+import { UNKNOWN_TASK_STATUS } from "@/lib/crm/task-status";
 import { createCompany } from "@/lib/crm/companies";
 import { withActor } from "@/lib/crm/context";
 import { CrmError } from "@/lib/crm/errors";
@@ -380,9 +381,9 @@ describe("task checklists", () => {
   it("refuses an unknown status in the assistant before the card, and shows a reopen with status as Reopen task", async () => {
     const task = (await createTask(mark, { title: "Assistant status rules" })).body.task;
     const made = (await runTool(mark, "create_task", { title: "Blocked status", status: "blocked", sendToClickUp: false })) as { error?: string };
-    assert.equal(made.error, "Status is todo, doing or waiting. Send completed true to mark it done.");
+    assert.equal(made.error, UNKNOWN_TASK_STATUS);
     const updated = (await runTool(mark, "update_task", { taskId: task.id, status: "done" })) as { error?: string };
-    assert.equal(updated.error, "Status is todo, doing or waiting. Send completed true to mark it done.");
+    assert.equal(updated.error, UNKNOWN_TASK_STATUS);
     const args = { taskId: task.id, completed: false, status: "doing" };
     const card = describeAction("update_task", args, await recordNames(mark, [args], ["update_task"]));
     assert.equal(card.title, "Reopen task: Assistant status rules");

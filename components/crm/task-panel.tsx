@@ -174,6 +174,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
     if (result.error) {
       setColumnId(previous);
       setError(moveError(task.title, result));
+      if (result.shown) extras.reload();
       return;
     }
     extras.reload();

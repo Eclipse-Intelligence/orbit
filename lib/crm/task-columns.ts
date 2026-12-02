@@ -5,11 +5,13 @@ import { CrmError, isPgError, notFound } from "@/lib/crm/errors";
 import { isUuid, lockNamespace, recordAudit } from "@/lib/crm/mutate";
 import { cleanText } from "@/lib/crm/normalize";
 import { assertScope } from "@/lib/crm/scopes";
+import { isTaskStatus } from "@/lib/crm/task-status";
 import type { Actor, Provenance, TaskBoardColumn, TaskColumnKind, TaskStatus, UserActor } from "@/lib/crm/types";
 
 export const TASK_COLUMN_LIMIT = 20;
 export const TASK_COLUMN_NAME_MAX = 60;
 export const DONE_COLUMN_NAME = "Done";
+export const COLUMN_GONE = "That column was just removed. Try another column.";
 export const DONE_IS_NOT_A_COLUMN = "Done isn't a column. Send completed true to mark the task done.";
 
 const COLUMNS_SQL = `
@@ -56,6 +58,10 @@ export async function resolveColumnInDb(db: Db, workspaceId: string, reference: 
   const columns = await listTaskColumnsInDb(db, workspaceId);
   const found = findColumn(columns, reference);
   if (found) return found;
+  const wanted = reference.trim().toLowerCase();
+  if (isUuid(wanted)) throw new CrmError("conflict", COLUMN_GONE, 409, { field: "column" });
+  const ofKind = isTaskStatus(wanted) ? columns.find((column) => column.kind === wanted) : undefined;
+  if (ofKind) return ofKind;
   if (sameName(reference, DONE_COLUMN_NAME)) throw new CrmError("invalid_input", DONE_IS_NOT_A_COLUMN, 400, { field: "column" });
   const shown = reference.trim().length > 60 ? `${reference.trim().slice(0, 59)}…` : reference.trim();
   throw new CrmError("invalid_input", `There's no column called “${shown}”. Columns: ${columnNames(columns)}.`, 400, { field: "column" });
@@ -71,7 +77,7 @@ export async function columnOfKindInDb(db: Db, workspaceId: string, kind: TaskSt
 function cleanColumnName(value: unknown) {
   const name = typeof value === "string" ? cleanText(value.replace(/\s+/g, " "), TASK_COLUMN_NAME_MAX, "name") : null;
   if (!name) throw new CrmError("invalid_input", "Enter a name for the column.", 400, { field: "name" });
-  if (sameName(name, DONE_COLUMN_NAME)) throw new CrmError("invalid_input", "Done is already the last column. Pick another name.", 400, { field: "name" });
+  if (sameName(name, DONE_COLUMN_NAME)) throw new CrmError("invalid_input", "Done is already the last column. Use another name.", 400, { field: "name" });
   return name;
 }
 
@@ -170,7 +176,9 @@ export async function renameTaskColumn(actor: UserActor, id: string, value: unkn
   });
 }
 
-export const TODO_STAYS_FIRST = "To do stays first.";
+export function staysFirst(columns: { kind: string; name: string }[]) {
+  return `${columns.find((column) => column.kind === "todo")?.name ?? "To do"} stays first.`;
+}
 
 export async function moveTaskColumn(actor: UserActor, id: string, index: number, provenance: Provenance = WEB): Promise<TaskBoardColumn[]> {
   assertScope(actor.scopes, "tasks:write");
@@ -178,7 +186,7 @@ export async function moveTaskColumn(actor: UserActor, id: string, index: number
   return withActor(actor, async (db) => {
     const columns = await lockedColumns(db, actor);
     const column = columnOrMissing(columns, id);
-    if (column.kind === "todo") throw new CrmError("invalid_input", TODO_STAYS_FIRST, 400, { field: "index" });
+    if (column.kind === "todo") throw new CrmError("invalid_input", staysFirst(columns), 400, { field: "index" });
     const from = columns.indexOf(column);
     const rest = columns.filter((item) => item.id !== column.id);
     const to = Math.min(Math.max(index, 1), rest.length);

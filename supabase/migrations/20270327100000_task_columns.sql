@@ -217,6 +217,8 @@ $$;
 
 alter table crm.task_agent_runs validate constraint task_agent_runs_placed;
 
+alter table crm.task_agent_runs add column if not exists skipped_column uuid;
+
 create or replace function private.task_agent_column(p_state text)
 returns text
 language sql
@@ -345,9 +347,14 @@ begin
         changed_at = case when crm.task_agent_runs.state = excluded.state then crm.task_agent_runs.changed_at else excluded.changed_at end;
   v_column := private.task_agent_column(v_state);
   if v_column is null then
-    update crm.task_agent_runs set placed = null where task_id = v_task.id and placed is not null;
-  elsif v_column is distinct from v_placed and private.move_task_for_agent(v_task.id, v_column, v_conversation.user_id) then
-    update crm.task_agent_runs set placed = v_column where task_id = v_task.id;
+    update crm.task_agent_runs set placed = null, skipped_column = null
+    where task_id = v_task.id and (placed is not null or skipped_column is not null);
+  elsif v_column is distinct from v_placed then
+    if private.move_task_for_agent(v_task.id, v_column, v_conversation.user_id) then
+      update crm.task_agent_runs set placed = v_column, skipped_column = null where task_id = v_task.id;
+    else
+      update crm.task_agent_runs set skipped_column = v_task.column_id where task_id = v_task.id;
+    end if;
   end if;
 end;
 $$;
@@ -365,6 +372,8 @@ declare
   v_count integer := 0;
   v_column text;
   v_user uuid;
+  v_skipped uuid;
+  v_now uuid;
 begin
   for v_run in
     select r.task_id from crm.task_agent_runs r
@@ -376,15 +385,20 @@ begin
     if not pg_try_advisory_xact_lock(hashtextextended('task-agent-run|' || v_run.task_id::text, 0)) then
       continue;
     end if;
-    select private.task_agent_column(r.state) into v_column
+    v_column := null;
+    select private.task_agent_column(r.state), r.skipped_column into v_column, v_skipped
     from crm.task_agent_runs r
     where r.task_id = v_run.task_id and private.task_agent_column(r.state) is distinct from r.placed;
     if v_column is null then
       continue;
     end if;
-    select coalesce(t.owner_id, t.created_by_user_id) into v_user from crm.tasks t where t.id = v_run.task_id;
+    select coalesce(t.owner_id, t.created_by_user_id), t.column_id into v_user, v_now from crm.tasks t where t.id = v_run.task_id;
+    if v_skipped is not null and v_now is distinct from v_skipped then
+      update crm.task_agent_runs set placed = v_column, skipped_column = null where task_id = v_run.task_id;
+      continue;
+    end if;
     if v_user is not null and private.move_task_for_agent(v_run.task_id, v_column, v_user) then
-      update crm.task_agent_runs set placed = v_column where task_id = v_run.task_id;
+      update crm.task_agent_runs set placed = v_column, skipped_column = null where task_id = v_run.task_id;
       v_count := v_count + 1;
     end if;
   end loop;
@@ -461,7 +475,7 @@ begin
   with moved as (
     update crm.tasks t set column_id = v_todo.id
     where t.column_id = p_column
-    returning t.id
+    returning t.id, t.completed_at, t.archived_at
   ),
   events as (
     insert into crm.audit_events (workspace_id, event_type, entity_type, entity_id, actor_type, source, operation, changes)
@@ -472,6 +486,7 @@ begin
       'columnRemoved', true
     )
     from moved
+    where moved.completed_at is null and moved.archived_at is null
     returning id, event_type, entity_type, entity_id, changes, created_at
   )
   insert into crm.webhook_deliveries (workspace_id, endpoint_id, event_id, event_type, payload)

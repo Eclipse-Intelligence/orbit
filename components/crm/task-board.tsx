@@ -431,7 +431,7 @@ export default function TaskBoard({
                 active={slot.id === shownPhone}
                 count={count(slot.id)}
                 onClick={() => setPhoneColumn(slot.id)}
-                className="hit max-w-none shrink-0"
+                className="hit shrink-0"
               >
                 {slot.name}
               </FilterChip>
@@ -441,12 +441,12 @@ export default function TaskBoard({
         </div>
         <section role="tabpanel" aria-label={phoneSlot?.name ?? ""} className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-y-contain px-3 pb-24">
           {phoneSlot?.column && (
-            <div className="flex min-h-8 items-center gap-2 px-1">
+            <div className="flex min-h-8 items-center gap-2 px-1 pt-2">
               {namingId === phoneSlot.column.id ? (
                 nameField(phoneSlot.column)
               ) : (
                 <>
-                  <h2 className="min-w-0 flex-1 truncate text-[14px] leading-5">{phoneSlot.name}</h2>
+                  <h3 className="min-w-0 flex-1 truncate">{phoneSlot.name}</h3>
                   {columnMenu(phoneSlot.column)}
                 </>
               )}
@@ -479,26 +479,22 @@ export default function TaskBoard({
                   nameField(column)
                 ) : (
                   <>
-                    <h2 className="min-w-0 truncate text-[14px] leading-5">
+                    <h3 className="min-w-0 truncate">
                       {column ? (
-                        <button
-                          type="button"
-                          className="max-w-full truncate rounded-sm border-0 bg-transparent p-0 text-left font-normal text-inherit focus-visible:ring-2 focus-visible:ring-ring/60"
-                          title="Double-click to rename"
-                          onDoubleClick={() => setNamingId(column.id)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === "F2") {
-                              event.preventDefault();
-                              setNamingId(column.id);
-                            }
-                          }}
+                        <Button
+                          variant="link"
+                          size="none"
+                          title="Rename"
+                          aria-label={`Rename ${slot.name}`}
+                          onClick={() => setNamingId(column.id)}
+                          className="block max-w-full truncate rounded-sm text-left font-[inherit] text-inherit no-underline hover:text-inherit"
                         >
                           {slot.name}
-                        </button>
+                        </Button>
                       ) : (
                         slot.name
                       )}
-                    </h2>
+                    </h3>
                     <span className="caption-style text-faint tabular-nums">{cards.length}</span>
                     {column ? <span className="ml-auto flex">{columnMenu(column)}</span> : <span className="caption-style text-subtle ml-auto">Last 14 days</span>}
                   </>
@@ -583,7 +579,7 @@ function ColumnMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
-        <DropdownMenuItem disabled={!canMoveLeft} disabledReason={fixedFirst ? "To do stays first." : undefined} onSelect={() => onMove(-1)}>
+        <DropdownMenuItem disabled={!canMoveLeft} disabledReason={fixedFirst ? `${column.name} stays first.` : undefined} onSelect={() => onMove(-1)}>
           Move left
         </DropdownMenuItem>
         <DropdownMenuItem disabled={!canMoveRight} onSelect={() => onMove(1)}>

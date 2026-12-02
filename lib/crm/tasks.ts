@@ -49,7 +49,7 @@ import { TASKS_PATH } from "@/lib/crm/task-views";
 import { assertOwnThreadInDb, readMailThreadKey } from "@/lib/crm/task-mail";
 import { canChangeTask, type SeriesRights } from "@/lib/crm/task-rights";
 import { TASK_DOC_IDS_SQL } from "@/lib/crm/task-doc-sql";
-import { columnOfKindInDb, resolveColumnInDb } from "@/lib/crm/task-columns";
+import { COLUMN_GONE, columnOfKindInDb, resolveColumnInDb } from "@/lib/crm/task-columns";
 import { taskStatusLabel, UNKNOWN_TASK_STATUS } from "@/lib/crm/task-status";
 import { planTaskDocsInDb, readDocIds, withoutViewerLinks, withViewerLinksInDb, writeTaskDocsInDb } from "@/lib/crm/task-docs";
 import { dayWindow, readDateTime } from "@/lib/time";
@@ -448,7 +448,6 @@ export const CREATE_OPEN = "Create the task, then complete it.";
 
 export const DONE_REOPEN_FIRST = "This task is done. Reopen it first.";
 
-export const COLUMN_GONE = "That column was just removed. Pick another one.";
 
 function withColumnNames(changes: { fields: string[]; before: Record<string, unknown>; after: Record<string, unknown> }, before: Task, after: Task) {
   if (!changes.fields.includes("columnId")) return changes;
@@ -1061,12 +1060,9 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
       where.push(`t.status = $${values.length} and t.completed_at is null`);
     }
     if (query.column) {
-      values.push(query.column.trim());
-      const ref = `$${values.length}`;
-      where.push(`t.completed_at is null and t.column_id in (
-        select c.id from crm.task_columns c
-        where c.workspace_id = $1 and (c.id::text = lower(${ref}) or lower(btrim(c.name)) = lower(btrim(${ref})))
-      )`);
+      const column = await resolveColumnInDb(db, actor.workspaceId, query.column);
+      values.push(column.id);
+      where.push(`t.completed_at is null and t.column_id = $${values.length}`);
     }
     if (query.ownerId === "unassigned") where.push("t.owner_id is null");
     else if (query.ownerId) {

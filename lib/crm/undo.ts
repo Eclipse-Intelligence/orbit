@@ -1,3 +1,4 @@
+import { auditWho, type AuditWho } from "@/lib/crm/audit-actor";
 import { durationLabel } from "@/lib/crm/task-time";
 import { taskStatusLabel } from "@/lib/crm/task-status";
 import { isDayKey, shortDay } from "@/lib/task-repeat";
@@ -205,6 +206,9 @@ type AuditRow = {
   actor_agent_id: string | null;
   operation: string;
   source: string | null;
+  actor_token_name: string | null;
+  user_name: string | null;
+  agent_name: string | null;
   changes: Record<string, unknown> | null;
   created_at: Date | string;
 };
@@ -226,11 +230,15 @@ export type RecentChange = {
   canUndo: boolean;
   restores?: string;
   reason?: string;
+  by: AuditWho;
 };
 
 const AUDIT_SQL = `select e.id, e.event_type, e.entity_type, e.entity_id, e.actor_type, e.actor_user_id, e.actor_agent_id,
-    e.operation, e.source, e.changes, e.created_at
-  from crm.audit_events e`;
+    e.operation, e.source, e.actor_token_name, e.changes, e.created_at,
+    coalesce(nullif(btrim(ap.full_name), ''), ap.email) as user_name, aa.name as agent_name
+  from crm.audit_events e
+  left join crm.profiles ap on ap.id = e.actor_user_id
+  left join crm.agents aa on aa.id = e.actor_agent_id`;
 
 function isEntity(value: string): value is EntityType {
   return value in NOUNS;
@@ -417,6 +425,21 @@ function fieldList(changes: Record<string, unknown> | null) {
   const unique = [...new Set(fields as string[])];
   if (!unique.every((field) => field in before && field in after)) return null;
   return { fields: unique, before, after };
+}
+
+export const COLUMN_REMOVED = "Can't undo: that column was removed.";
+
+function hiddenByColumn(field: string, fields: string[]) {
+  return field === "status" && fields.includes("columnId");
+}
+
+function recordedValue(field: string, side: Record<string, unknown>, names: Map<string, string>) {
+  if (field === "columnId" && typeof side.columnName === "string" && side.columnName) return side.columnName;
+  return shownValue(field, side[field], names);
+}
+
+function columnRemoved(fields: string[], before: Record<string, unknown>, names: Map<string, string>) {
+  return fields.includes("columnId") && typeof before.columnId === "string" && !names.has(before.columnId);
 }
 
 function changedSince(label: string, value: unknown, field: string, names: Map<string, string>) {
@@ -637,12 +660,12 @@ async function describeEvent(
       summary = done ? `Marked task ${entityName} done` : `Reopened task ${entityName}`;
       restores = done ? `Reopens ${entityName}.` : `Marks ${entityName} done again.`;
     } else {
-      const shown = fields.fields.filter((field) => (!TIMING_DETAILS.has(field) || !fields.fields.includes("dueAt")) && (field !== "status" || !fields.fields.includes("columnId")));
+      const shown = fields.fields.filter((field) => (!TIMING_DETAILS.has(field) || !fields.fields.includes("dueAt")) && !hiddenByColumn(field, fields.fields));
       const parts = shown.map(
-        (field) => `${labels[field]} from ${shownValue(field, fields.before[field], names)} to ${shownValue(field, fields.after[field], names)}`,
+        (field) => `${labels[field]} from ${recordedValue(field, fields.before, names)} to ${recordedValue(field, fields.after, names)}`,
       );
       summary = `Changed ${noun} ${entityName}: ${parts.join("; ")}`;
-      restores = `Puts back ${shown.map((field) => `${labels[field]}: ${shownValue(field, fields.before[field], names)}`).join("; ")}.`;
+      restores = `Puts back ${shown.map((field) => `${labels[field]}: ${recordedValue(field, fields.before, names)}`).join("; ")}.`;
     }
     const repeatMove = updateEntity === "task" ? record(changes?.repeat) : null;
     if (repeatMove && (repeatMove.kind === "skipped" || repeatMove.kind === "missed") && typeof repeatMove.from === "string") {
@@ -650,8 +673,9 @@ async function describeEvent(
       restores = `Puts ${entityName} back on ${shortDay(repeatMove.from)}.`;
     }
     if (current) {
-      const moved = fields.fields.find((field) => !same(current.values[field], fields.after[field]));
-      if (moved) check = changedSince(labels[moved], current.values[moved], moved, names);
+      const moved = fields.fields.find((field) => !hiddenByColumn(field, fields.fields) && !same(current.values[field], fields.after[field]));
+      if (updateEntity === "task" && columnRemoved(fields.fields, fields.before, names)) check = COLUMN_REMOVED;
+      else if (moved) check = moved === "columnId" ? changedSince(labels[moved], current.values.columnName, "columnName", names) : changedSince(labels[moved], current.values[moved], moved, names);
       else if (current.archivedAt) check = `Can't undo: ${entityName} is archived.`;
       else if (repeatMove && (await stateMoved(db, repeatMove))) check = REPEAT_CHANGED;
       else if (updateEntity === "task" && fields.fields.includes("docIds") && record(changes?.movedFrom)) check = movedDocsReason(record(changes?.movedFrom));
@@ -739,10 +763,11 @@ async function describeById(db: Db, actor: Actor, id: string, provenance: Proven
 
 export async function describeUndo(actor: Actor, auditEventId: string) {
   return withActor(actor, async (db) => {
-    const { described } = await describeAction(db, actor, auditEventId, { operation: "undo_change" });
+    const { event, described } = await describeAction(db, actor, auditEventId, { operation: "undo_change" });
+    const by = auditWho(event);
     return described.plan.ok
-      ? { summary: described.summary, canUndo: true, restores: described.plan.restores }
-      : { summary: described.summary, canUndo: false, reason: described.plan.reason };
+      ? { summary: described.summary, canUndo: true, restores: described.plan.restores, by }
+      : { summary: described.summary, canUndo: false, reason: described.plan.reason, by };
   });
 }
 
@@ -902,6 +927,7 @@ export async function listRecentChanges(actor: Actor, options: { limit?: number;
         summary: described.summary,
         canUndo: described.plan.ok,
         ...(described.plan.ok ? { restores: described.plan.restores } : { reason: described.plan.reason }),
+        by: auditWho(event),
       });
     }
     return changes;

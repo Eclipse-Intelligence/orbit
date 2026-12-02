@@ -18,7 +18,10 @@ import { scopesForRole, SCOPES } from "@/lib/crm/scopes";
 import { taskActivity } from "@/lib/crm/task-activity";
 import { taskBoard } from "@/lib/crm/task-board";
 import { changeTaskChecklist } from "@/lib/crm/task-checklist";
-import { addTaskColumn, listTaskColumns, moveTaskColumn, removeTaskColumn, renameTaskColumn } from "@/lib/crm/task-columns";
+import { addTaskColumn, COLUMN_GONE, listTaskColumns, moveTaskColumn, removeTaskColumn, renameTaskColumn, TASK_COLUMN_LIMIT } from "@/lib/crm/task-columns";
+import { exportTasksCsv } from "@/lib/crm/spreadsheet";
+import { removeMember } from "@/lib/crm/team";
+import { COLUMN_REMOVED } from "@/lib/crm/undo";
 import { createWebhook } from "@/lib/crm/webhooks";
 import { addTaskParticipantsInDb, archiveTask, completeTask, createTask, getTask, listTasks, reopenTask, updateTask } from "@/lib/crm/tasks";
 import { describeUndo, listRecentChanges, undoAuditEvent } from "@/lib/crm/undo";
@@ -43,6 +46,7 @@ let agentToken: string;
 const admin = () => getAdminPool();
 const forbidden = (error: unknown) => error instanceof CrmError && error.status === 403;
 const hidden = (error: unknown) => error instanceof CrmError && error.status === 404;
+const gone = (error: unknown) => error instanceof CrmError && error.status === 409 && error.message === COLUMN_GONE;
 const invalid = (pattern?: RegExp) => (error: unknown) => error instanceof CrmError && error.status === 400 && (!pattern || pattern.test(error.message));
 
 async function sql<T extends Record<string, unknown>>(text: string, values: unknown[] = []) {
@@ -174,7 +178,7 @@ describe("task columns", () => {
     );
     await assert.rejects(queryAsUser(sam.userId, "delete from crm.task_columns where id = $1", [own.id]), /permission denied/);
     const task = await make(mark, "Not in Mark's column");
-    await assert.rejects(updateTask(mark, task.id, { column: own.id }), invalid(/no column called/));
+    await assert.rejects(updateTask(mark, task.id, { column: own.id }), gone);
     await assert.rejects(updateTask(mark, task.id, { column: "Mark only" }), invalid(/no column called/));
     await assert.rejects(queryAsUser(mark.userId, "update crm.tasks set column_id = $2 where id = $1", [task.id, own.id]), /column/);
     assert.equal((await getTask(mark, task.id)).columnName, "To do");
@@ -204,6 +208,157 @@ describe("task columns", () => {
     await assert.rejects(updateTask(mark, task.id, { column: "Review", status: "doing" }), invalid(/not both/));
     const listed = await listTasks(mark, { column: "waiting", query: "Read the contract" });
     assert.deepEqual(listed.data.map((item) => item.id), [task.id]);
+    await updateTask(mark, task.id, { column: "Review" }, { provenance: PROVENANCE });
+    const sheet = await exportTasksCsv(mark);
+    const header = sheet.rows[0] as string[];
+    const row = sheet.rows.find((cells) => cells[0] === "Read the contract") as string[];
+    assert.equal(row[header.indexOf("Status")], "Review");
+    await assert.rejects(listTasks(mark, { column: "Nowhere" }), invalid(/no column called “Nowhere”. Columns: To do, Review, Doing, Waiting, Done/));
+    await assert.rejects(listTasks(mark, { column: review.id.replace(/^.{8}/, "00000000") }), gone);
+  });
+
+  it("never offers to undo into a removed column, and names columns from the change itself", async () => {
+    const draft = await freshColumn(mark, "Drafting");
+    const task = await make(mark, "Draft the letter", { column: draft.id });
+    await updateTask(mark, task.id, { status: "waiting" }, { provenance: PROVENANCE });
+    const change = (await listRecentChanges(mark, { entityType: "task" })).find((item) => item.entityId === task.id && item.type === "task.updated")!;
+    assert.match(change.summary, /Column from Drafting to Waiting/);
+    assert.equal(change.canUndo, true);
+    await removeTaskColumn(mark, draft.id);
+    const after = (await listRecentChanges(mark, { entityType: "task" })).find((item) => item.id === change.id)!;
+    assert.equal(after.canUndo, false);
+    assert.equal(after.reason, COLUMN_REMOVED);
+    assert.match(after.summary, /Column from Drafting to Waiting/);
+    assert.equal((await describeUndo(mark, change.id)).canUndo, false);
+    await assert.rejects(undoAuditEvent(mark, change.id, { operation: "undo_change" }));
+    assert.equal((await getTask(mark, task.id)).columnName, "Waiting");
+  });
+
+  it("says the column changed since, not the status, when a move to a custom column is undone late", async () => {
+    const task = await make(mark, "Late undo");
+    await updateTask(mark, task.id, { column: "Review" }, { provenance: PROVENANCE });
+    const change = (await listRecentChanges(mark, { entityType: "task" })).find((item) => item.entityId === task.id && item.type === "task.updated")!;
+    await updateTask(mark, task.id, { status: "todo" }, { provenance: PROVENANCE });
+    const late = await describeUndo(mark, change.id);
+    assert.equal(late.canUndo, false);
+    assert.equal(late.reason, "Can't undo: Column has changed since (now To do).");
+  });
+
+  it("falls back to the system column for todo, doing or waiting when no column has that name", async () => {
+    const doing = named(await columnsOf(mark), "Doing");
+    await renameTaskColumn(mark, doing.id, "In progress");
+    try {
+      const task = await make(mark, "Kind fallback", { column: "doing" });
+      assert.equal(task.columnId, doing.id);
+      assert.equal((await updateTask(mark, task.id, { column: "WAITING" })).body.task.status, "waiting");
+      assert.deepEqual((await listTasks(mark, { column: "waiting", query: "Kind fallback" })).data.map((item) => item.id), [task.id]);
+    } finally {
+      await renameTaskColumn(mark, doing.id, "Doing");
+    }
+  });
+
+  it("refuses another workspace's column from every route, by id or name", async () => {
+    const own = named(await columnsOf(ridgeon), "Mark only");
+    const target = await make(mark, "Cross workspace target");
+    const before = await sql<{ n: number }>("select count(*)::int as n from crm.tasks");
+    const refusals: { route: string; attempt: () => Promise<unknown> }[] = [];
+    for (const column of [own.id, own.name]) {
+      refusals.push(
+        { route: `create ${column}`, attempt: () => createTask(mark, { title: "Cross create", column }, { provenance: PROVENANCE }) },
+        { route: `update ${column}`, attempt: () => updateTask(mark, target.id, { column }, { provenance: PROVENANCE }) },
+        { route: `agent create ${column}`, attempt: () => createTask(agent, { title: "Cross agent", column }, { provenance: PROVENANCE }) },
+        {
+          route: `REST create ${column}`,
+          attempt: async () => {
+            const response = await restCreateTask(bearer("http://crm.test/api/v1/tasks", { method: "POST", body: JSON.stringify({ title: "Cross REST", column }) }));
+            if (response.status < 400) throw new Error(`REST create answered ${response.status}`);
+            throw new CrmError("refused", "refused", response.status);
+          },
+        },
+        {
+          route: `MCP create ${column}`,
+          attempt: async () => {
+            const result = await mcpCall(mark, "create_next_action", { title: "Cross MCP", column });
+            if (!result.isError) throw new Error("MCP created it");
+            throw new CrmError("refused", result.text, 400);
+          },
+        },
+        {
+          route: `MCP update ${column}`,
+          attempt: async () => {
+            const result = await mcpCall(mark, "update_next_action", { id: target.id, column });
+            if (!result.isError) throw new Error("MCP moved it");
+            throw new CrmError("refused", result.text, 400);
+          },
+        },
+        {
+          route: `assistant create ${column}`,
+          attempt: async () => {
+            const result = (await runTool(mark, "create_task", { title: "Cross assistant", column, sendToClickUp: false })) as { error?: string };
+            if (!result.error) throw new Error("the assistant created it");
+            throw new CrmError("refused", result.error, 400);
+          },
+        },
+        {
+          route: `assistant update ${column}`,
+          attempt: async () => {
+            const result = (await runTool(mark, "update_task", { taskId: target.id, column })) as { error?: string };
+            if (!result.error) throw new Error("the assistant moved it");
+            throw new CrmError("refused", result.error, 400);
+          },
+        },
+      );
+    }
+    for (const { route, attempt } of refusals) {
+      await assert.rejects(attempt(), (error: unknown) => error instanceof CrmError && error.status >= 400 && error.status < 500, route);
+    }
+    const patched = await restPatchTask(bearer(`http://crm.test/api/v1/tasks/${target.id}`, { method: "PATCH", body: JSON.stringify({ column: own.id }) }), { params: Promise.resolve({ id: target.id }) });
+    assert.ok(patched.status === 404 || patched.status === 409, String(patched.status));
+    assert.deepEqual(await sql<{ n: number }>("select count(*)::int as n from crm.tasks"), before);
+    assert.equal((await getTask(mark, target.id)).columnName, "To do");
+  });
+
+  it("lets a move and a removal of the same column race without a deadlock or a task left in a missing column", async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const column = await freshColumn(mark, `Racing ${round}`);
+      const task = await make(mark, `Race task ${round}`);
+      const results = await Promise.allSettled([updateTask(mark, task.id, { column: column.id }, { provenance: PROVENANCE }), removeTaskColumn(priya, column.id)]);
+      for (const result of results) {
+        if (result.status === "rejected") {
+          assert.doesNotMatch(String(result.reason), /deadlock/i);
+          assert.ok(gone(result.reason), String(result.reason));
+        }
+      }
+      assert.equal((await getTask(mark, task.id)).columnName, "To do");
+    }
+  });
+
+  it("keeps a task's column when its assignee is removed from the workspace", async () => {
+    const lee = await member("lee@columns.test", "Lee Leaver", mark, "member");
+    const column = await freshColumn(mark, "Lee's column");
+    const task = await make(lee, "Lee's task", { column: column.id });
+    await removeMember(mark, lee.userId);
+    const handed = await getTask(mark, task.id);
+    assert.deepEqual([handed.ownerId, handed.columnId, handed.workspaceId], [mark.userId, column.id, mark.workspaceId]);
+    await removeTaskColumn(mark, column.id);
+  });
+
+  it("never lets an agent token write columns", async () => {
+    const doing = named(await columnsOf(mark), "Doing");
+    await assert.rejects(withActor(agent, (db) => db.query("insert into crm.task_columns (workspace_id, kind, name, position) values ($1, 'custom', 'Agent column', 9)", [mark.workspaceId])), /permission denied/);
+    await assert.rejects(withActor(agent, (db) => db.query("update crm.task_columns set name = 'Agent name' where id = $1", [doing.id])), /permission denied/);
+    await assert.rejects(withActor(agent, (db) => db.query("delete from crm.task_columns where id = $1", [doing.id])), /permission denied/);
+    const listed = await mcpCall(agent, "list_task_columns", {});
+    assert.ok((listed.json() as { columns: TaskBoardColumn[] }).columns.some((column) => column.id === doing.id));
+  });
+
+  it("stops at the column limit", async () => {
+    const start = (await columnsOf(ridgeon)).length;
+    const added: string[] = [];
+    for (let count = start; count < TASK_COLUMN_LIMIT; count += 1) added.push(named(await addTaskColumn(ridgeon, { name: `Limit ${count}` }), `Limit ${count}`).id);
+    assert.equal((await columnsOf(ridgeon)).length, TASK_COLUMN_LIMIT);
+    await assert.rejects(addTaskColumn(ridgeon, { name: "One too many" }), invalid(/up to 20 columns/));
+    for (const id of added) await removeTaskColumn(ridgeon, id);
   });
 
   it("completes into Done and reopens into To do or the column asked for", async () => {
@@ -238,7 +393,12 @@ describe("task columns", () => {
     for (const column of (await columnsOf(mark)).filter((item) => item.kind !== "custom")) {
       await assert.rejects(removeTaskColumn(mark, column.id), invalid(/can't be removed/));
     }
+    const finished = await make(mark, "Mark's finished parked task", { column: parked.id });
+    await completeTask(mark, finished.id);
+    const finishedEvents = (await events(finished.id)).length;
     const left = await removeTaskColumn(mark, parked.id);
+    assert.equal((await events(finished.id)).length, finishedEvents, "a done task moves without an event");
+    assert.equal((await getTask(mark, finished.id)).columnName, "To do");
     assert.ok(!left.some((column) => column.id === parked.id));
     assert.equal((await getTask(mark, mine.id)).columnName, "To do");
     const herTask = await getTask(priya, hers.id);
@@ -496,6 +656,44 @@ describe("Orbit Agent moves the task between columns", () => {
     assert.equal((await agentMoves(created.id)).length, 2);
     await query("select private.place_task_agent_runs()");
     assert.equal((await agentMoves(created.id)).length, 2);
+  });
+
+  it("leaves a task where a person dragged it after a move the cron would have caught up on", async () => {
+    const elsewhere = named(await addTaskColumn(owner, { name: "Parked by hand" }), "Parked by hand");
+    const created = await handed("Held, then dragged");
+    const work = await claimJob(auth);
+    await work.open();
+    const holder = await getAdminPool().connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from crm.tasks where id = $1 for no key update", [created.id]);
+      await work.ask({ toolUseId: "dragged-card", toolName: "mcp__orbit__create_task", input: { title: "Call them" } });
+      await holder.query("commit");
+    } finally {
+      holder.release();
+    }
+    assert.equal(await column(created.id), "Doing");
+    await updateTask(owner, created.id, { column: elsewhere.id }, { provenance: PROVENANCE });
+    await query("select private.place_task_agent_runs()");
+    assert.equal(await column(created.id), "Parked by hand");
+    assert.equal((await agentMoves(created.id)).length, 1);
+    const run = await sql<{ placed: string | null; skipped_column: string | null }>("select placed, skipped_column from crm.task_agent_runs where task_id = $1", [created.id]);
+    assert.deepEqual(run, [{ placed: "waiting", skipped_column: null }]);
+    await query("select private.place_task_agent_runs()");
+    assert.equal(await column(created.id), "Parked by hand");
+  });
+
+  it("shows an agent's move in recent changes as Orbit Agent, asked by the owner, and the owner can still undo it", async () => {
+    const created = await handed("Recent change by the agent");
+    const moves = await sql<{ id: string }>("select id from crm.audit_events where entity_id = $1 and operation = 'agent_move_task'", [created.id]);
+    const change = (await listRecentChanges(owner, { entityType: "task" })).find((item) => item.id === moves[0].id)!;
+    assert.deepEqual(change.by, { kind: "assistant", who: "Orbit Agent", askedBy: "Rae Runner" });
+    assert.equal(change.canUndo, true);
+    const own = await make(owner, "Recent change by a person");
+    await updateTask(owner, own.id, { status: "waiting" }, { provenance: PROVENANCE });
+    const mine = (await listRecentChanges(owner, { entityType: "task" })).find((item) => item.entityId === own.id && item.type === "task.updated")!;
+    assert.deepEqual(mine.by, { kind: "person", who: "Rae Runner", askedBy: null });
+    assert.deepEqual((await describeUndo(owner, change.id)).by, change.by);
   });
 
   it("never deadlocks a run's state change against a person's edits of the same task", async () => {

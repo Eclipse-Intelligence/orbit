@@ -61,7 +61,9 @@ export async function moveTaskToColumnAction(id: string, columnId: string, optio
     return { task: result.body.task };
   } catch (error) {
     if (error instanceof CrmError && (error.status === 403 || error.status === 400 || error.status === 409)) return { error: error.message, shown: true };
-    return { error: actionError(error).error ?? "Couldn't move the task. Try again." };
+    if (error instanceof CrmError) return { error: error.message };
+    console.error("Couldn't move the task", error);
+    return { error: "Couldn't move the task. Try again." };
   }
 }
 
@@ -75,7 +77,9 @@ async function changeColumns(change: (user: UserActor) => Promise<TaskBoardColum
     revalidatePath(TASKS_PATH);
     return { columns };
   } catch (error) {
-    return { error: actionError(error).error ?? failed };
+    if (error instanceof CrmError) return { error: error.message };
+    console.error(failed, error);
+    return { error: failed };
   }
 }
 

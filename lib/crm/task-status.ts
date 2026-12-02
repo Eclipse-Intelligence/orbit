@@ -8,7 +8,7 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
 
 export const DONE_COLUMN = "done";
 
-export const UNKNOWN_TASK_STATUS = "Status is todo, doing or waiting. Send column to move it to another column by name or id.";
+export const UNKNOWN_TASK_STATUS = "Status is todo, doing or waiting. Send column for another column, by name or id, or completed true to mark it done.";
 
 export function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === "string" && (TASK_STATUSES as readonly string[]).includes(value);

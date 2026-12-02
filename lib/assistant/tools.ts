@@ -152,7 +152,8 @@ import { emailThreadKey } from "@/lib/crm/task-mail";
 import { directTaskSql } from "@/lib/crm/task-access";
 import { logActivity } from "@/lib/crm/activities";
 import { CHECKLIST_ACTIONS, changeTaskChecklist, readChecklistChange, readTaskChecklist } from "@/lib/crm/task-checklist";
-import { TASK_STATUS_LABELS } from "@/lib/crm/task-status";
+import { TASK_STATUS_LABELS, UNKNOWN_TASK_STATUS } from "@/lib/crm/task-status";
+import { listTaskColumns } from "@/lib/crm/task-columns";
 import {
   ACTIVITY_TYPES,
   ACCOUNT_HEALTH,
@@ -766,7 +767,7 @@ function hasTime(value: unknown) {
   return !reading.ok || !reading.dateOnly;
 }
 
-export const UNKNOWN_STATUS = "Status is todo, doing or waiting. Send completed true to mark it done.";
+export const UNKNOWN_STATUS = UNKNOWN_TASK_STATUS;
 
 export function taskTimingRefusal(name: string, args: Args): { error: string; field: string } | null {
   if (!TASK_TIMING_TOOLS.has(name)) return null;
@@ -2423,7 +2424,7 @@ const TOOL_LIST: AssistantTool[] = [
         },
         query: { type: "string", description: "One phrase, matched as written against the task's title, detail or company name, for example \"proposal\"." },
         status: { type: "string", enum: [...TASK_STATUSES], description: "Only open tasks with this status: todo, doing or waiting." },
-        column: { type: "string", description: "Only open tasks in this column of the Tasks board, by name or id (each task has columnName)." },
+        column: { type: "string", description: "Only open tasks in this column of the Tasks board, by name or id. Every list answer includes the board's columns in order (columns), and each task has columnName." },
         companyId: { type: "string", description: "Only tasks on this company, by company id." },
         contactId: { type: "string", description: "Only tasks on this person, by contact id." },
         limit: { ...limitParam, description: "How many to return, up to 100. Defaults to 100." },
@@ -2447,7 +2448,7 @@ const TOOL_LIST: AssistantTool[] = [
         limit: int(args.limit, 100, 1, 100),
         offset: int(args.offset, 0, 0, 10000),
       });
-      return { ...result, data: (await withLooksDone(actor, result.data)).map(withTask) };
+      return { ...result, data: (await withLooksDone(actor, result.data)).map(withTask), columns: await listTaskColumns(actor) };
     },
   },
   {
@@ -2752,7 +2753,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "list_recent_changes",
     label: "Reading recent changes",
     description:
-      "The user's own recent changes in Orbit (record edits, stage moves, archives, created records, deleted activity), newest first. Each has an id, a readable summary, whether it can be undone and, if so, what undoing it restores. Use it to find the change when the user says \"undo that\" or \"put it back\".",
+      "The user's own recent changes in Orbit (record edits, stage moves, archives, created records, deleted activity), newest first. Each has an id, a readable summary, by (who made it: kind person, or assistant with who Orbit Agent and askedBy the user for a change the assistant or a task run made, or token with the token's name), whether it can be undone and, if so, what undoing it restores. Say when a change was made by Orbit Agent rather than the user. Use it to find the change when the user says \"undo that\" or \"put it back\".",
     parameters: {
       type: "object",
       properties: {
@@ -4569,15 +4570,17 @@ const TOOL_LIST: AssistantTool[] = [
       return {
         [`${id}:summary`]: described.summary,
         [`${id}:restores`]: described.canUndo ? (described.restores ?? "") : undoRefusal(described.reason ?? ""),
+        [`${id}:by`]: described.by.askedBy ? `By ${described.by.who} (asked by ${described.by.askedBy})` : "",
       };
     },
     describe: (args, name) => {
       const id = str(args.changeId);
       const summary = name(`${id}:summary`);
       const restores = name(`${id}:restores`);
+      const by = name(`${id}:by`);
       return {
         title: "Undo change",
-        lines: [summary !== `${id}:summary` ? summary : "", restores !== `${id}:restores` ? restores : ""],
+        lines: [summary !== `${id}:summary` ? summary : "", by !== `${id}:by` ? by : "", restores !== `${id}:restores` ? restores : ""],
       };
     },
     run: async (actor, args) =>
