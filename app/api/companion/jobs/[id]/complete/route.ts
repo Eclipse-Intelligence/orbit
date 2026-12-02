@@ -1,6 +1,7 @@
 import { continueAfterCompanionLater } from "@/lib/agent-mail/jobs";
 import { withApi } from "@/lib/api/http";
 import { continueSteersLater } from "@/lib/assistant/chat";
+import { notifyTaskRunEndedLater } from "@/lib/assistant/task-run-guard";
 import { NO_STORE, readObject, requireCompanionJob } from "@/lib/companion/http";
 import { finishCompanionJob, readCompanionEnding } from "@/lib/companion/jobs";
 
@@ -15,6 +16,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const conversationId = await finishCompanionJob(auth, id, ending);
     continueAfterCompanionLater(auth.actor, id);
     continueSteersLater(auth.actor, conversationId);
+    notifyTaskRunEndedLater(auth.actor, [conversationId]);
     return Response.json({ ok: true }, { headers: NO_STORE });
   });
 }
