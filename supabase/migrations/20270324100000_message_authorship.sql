@@ -42,6 +42,28 @@ $$;
 
 alter table crm.audit_events validate constraint audit_events_actor_token_name_check;
 
+alter table crm.task_checklist_items add column if not exists done_by_agent_kind text;
+alter table crm.task_checklist_items add column if not exists done_by_agent_name text;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'task_checklist_items_done_by_agent_kind_check' and conrelid = 'crm.task_checklist_items'::regclass) then
+    alter table crm.task_checklist_items add constraint task_checklist_items_done_by_agent_kind_check check (
+      (done_by_agent_kind is null and done_by_agent_name is null)
+      or (
+        done_by_agent
+        and done_by_agent_kind in ('assistant', 'token', 'agent')
+        and (done_by_agent_name is null or char_length(btrim(done_by_agent_name)) between 1 and 120)
+      )
+    ) not valid;
+  end if;
+end;
+$$;
+
+alter table crm.task_checklist_items validate constraint task_checklist_items_done_by_agent_kind_check;
+
+grant update (done_by_agent_kind, done_by_agent_name) on crm.task_checklist_items to authenticated, crm_agent;
+
 with calls as (
   select a.user_id, a.tool_call_id as call_id
   from crm.assistant_messages a

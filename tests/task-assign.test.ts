@@ -240,7 +240,7 @@ describe("task assignment and tagging", () => {
       "Mark Ridgeon assigned you a task",
       "Mark Ridgeon assigned you a task",
       "Mark Ridgeon assigned you a task",
-      "Mark Ridgeon assigned you a task",
+      "Orbit Agent (asked by Mark Ridgeon) assigned you a task",
       "Zapier assigned you a task",
     ]);
     assert.ok(alerts.every((alert) => alert.source === "task" && alert.workspace_id === mark.workspaceId && Boolean(alert.body)));

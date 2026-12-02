@@ -70,7 +70,7 @@ function HitRow({ hit, needle }: { hit: ChatSearchHit; needle: string }) {
       )}
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="caption-style text-subtle flex flex-wrap items-center gap-x-1.5">
-          <span className="ui-style text-foreground font-medium">{hit.agent ? hit.agent.name : hit.author.name}</span>
+          <span className="ui-style text-foreground min-w-0 max-w-full truncate font-medium">{hit.agent ? hit.agent.name : hit.author.name}</span>
           {hit.agent && <span className="min-w-0 truncate">{askedByLine(hit.author.name)}</span>}
           <span className="min-w-0 truncate">{place}</span>
           {hit.conversation.archived && <span>Archived</span>}

@@ -5,15 +5,17 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { POST as mcpRoute } from "@/app/api/mcp/route";
 import { createPersonalToken } from "@/lib/auth/personal";
 import { runTool } from "@/lib/assistant/tools";
-import { byline, bylineText, ORBIT_AGENT_NAME, writerOf } from "@/lib/authorship";
+import { alertTitle, byline, bylineText, ORBIT_AGENT_NAME, writerOf } from "@/lib/authorship";
 import { startsGroup } from "@/lib/chat/timeline";
 import type { ChatMessage } from "@/lib/chat/types";
 import { activityDay } from "@/lib/companies";
 import { auditWho } from "@/lib/crm/audit-actor";
 import { chatWorkSettled, createRoom, editMessage, getDiscussion, postFromWeb, postMessage } from "@/lib/crm/chat";
 import { CrmError } from "@/lib/crm/errors";
+import { remindAboutMessage } from "@/lib/crm/chat-saved";
 import { taskActivity } from "@/lib/crm/task-activity";
-import { createTask } from "@/lib/crm/tasks";
+import { changeTaskChecklist, readTaskChecklist } from "@/lib/crm/task-checklist";
+import { createTask, updateTask } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { setLiveTesting } from "@/lib/docs/live/broadcast";
@@ -30,6 +32,16 @@ async function sql<T extends Record<string, unknown>>(text: string, values: unkn
 
 async function stored(id: string) {
   return (await sql<{ via_agent: string | null; via_agent_name: string | null; author_user_id: string }>("select via_agent, via_agent_name, author_user_id from crm.chat_messages where id = $1", [id]))[0];
+}
+
+async function alertTitles(user: UserActor, like: string) {
+  await chatWorkSettled();
+  for (let tries = 0; tries < 300; tries += 1) {
+    const rows = await sql<{ title: string }>("select title from crm.notifications where user_id = $1 and title like $2 order by created_at, id", [user.userId, like]);
+    if (rows.length > 0) return rows.map((row) => row.title);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return [];
 }
 
 function assistantKey(callId: string) {
@@ -113,6 +125,9 @@ describe("who really wrote it", () => {
     const seen = discussion.page?.messages.find((message) => message.id === posted.message.id);
     assert.deepEqual(seen?.agent, { kind: "assistant", name: ORBIT_AGENT_NAME });
     assert.equal(seen?.author.name, "Mark Ridgeon");
+    await remindAboutMessage(sam, posted.message.id, "hour");
+    const reminder = await sql<{ title: string }>("select title from crm.reminders where user_id = $1 order by created_at desc limit 1", [sam.userId]);
+    assert.equal(reminder[0]?.title, "Chat message from Orbit Agent (asked by Mark)");
     await assert.rejects(editMessage(mark, posted.message.id, "Changed"), (error: unknown) => error instanceof CrmError && /written by Orbit Agent can't be edited/.test(error.message));
   });
 
@@ -128,9 +143,33 @@ describe("who really wrote it", () => {
     const posted = await mcpCall(token, "post_next_action_discussion", { id: task.id, text: "Chased" });
     assert.equal((await stored((posted.message as { id: string }).id)).via_agent_name, "Claude Code");
     await mcpCall(token, "update_next_action", { id: task.id, priority: "high" });
+    await updateTask(mark, task.id, { title: "Chase the invoice today" }, { provenance: { operation: "update_task", source: "web" } });
+    const audited = await sql<{ operation: string; source: string | null; actor_token_name: string | null; changes: { fields?: string[] } }>(
+      "select operation, source, actor_token_name, changes from crm.audit_events where entity_type = 'task' and entity_id = $1 and event_type = 'task.updated' order by created_at, id",
+      [task.id],
+    );
+    assert.deepEqual(audited.map((row) => [row.changes.fields?.[0], row.actor_token_name]), [["priority", "Claude Code"], ["title", null]]);
     const activity = await taskActivity(mark, task.id);
     const changed = activity.find((item) => item.text.startsWith("Changed the priority"));
     assert.deepEqual(changed && { who: changed.who, kind: changed.kind, askedBy: changed.askedBy }, { who: "Claude Code", kind: "token", askedBy: "Mark Ridgeon" });
+    const typed = activity.find((item) => item.text.startsWith("Changed the title"));
+    assert.deepEqual(typed && { who: typed.who, kind: typed.kind, askedBy: typed.askedBy }, { who: "Mark Ridgeon", kind: "person", askedBy: null });
+
+    const added = await changeTaskChecklist(mark, task.id, { action: "add", body: "Send the reminder" });
+    const itemId = added.body.item!.id;
+    await mcpCall(token, "update_next_action_checklist", { id: task.id, action: "tick", itemId });
+    const ticked = (await readTaskChecklist(mark, task.id)).find((item) => item.id === itemId);
+    assert.equal(ticked?.doneByAgent, true);
+    assert.deepEqual(ticked?.doneByWriter, { kind: "token", name: "Claude Code" });
+    await changeTaskChecklist(mark, task.id, { action: "untick", itemId });
+    await changeTaskChecklist(mark, task.id, { action: "tick", itemId });
+    const byHand = (await readTaskChecklist(mark, task.id)).find((item) => item.id === itemId);
+    assert.equal(byHand?.doneByAgent, false);
+    assert.equal(byHand?.doneByWriter, null);
+
+    await mcpCall(token, "update_next_action", { id: task.id, ownerId: sam.userId });
+    const assigned = await alertTitles(sam, "%assigned you%");
+    assert.deepEqual(assigned, ["Claude Code (asked by Mark Ridgeon) assigned you a task"]);
   });
 
   it("shows Orbit Agent in task activity for the assistant and the person for the web", async () => {
@@ -138,10 +177,11 @@ describe("who really wrote it", () => {
     const created = (await taskActivity(mark, mine.id)).find((item) => item.text === "Created the task");
     assert.deepEqual(created && { who: created.who, kind: created.kind, askedBy: created.askedBy }, { who: "Mark Ridgeon", kind: "person", askedBy: null });
 
-    const made = (await runTool(mark, "create_task", { title: "Agent task" }, { callId: "call-create-1" })) as { task?: { id: string } };
+    const made = (await runTool(mark, "create_task", { title: "Agent task", ownerId: sam.userId }, { callId: "call-create-1" })) as { task?: { id: string } };
     assert.ok(made.task?.id);
     const byAgent = (await taskActivity(mark, made.task.id)).find((item) => item.text === "Created the task");
     assert.deepEqual(byAgent && { who: byAgent.who, kind: byAgent.kind, askedBy: byAgent.askedBy }, { who: "Orbit Agent", kind: "assistant", askedBy: "Mark Ridgeon" });
+    assert.deepEqual(await alertTitles(sam, "%assigned you%"), ["Orbit Agent (asked by Mark Ridgeon) assigned you a task"]);
   });
 
   it("names the writer and keeps agent posts out of the person's group", () => {
@@ -152,6 +192,14 @@ describe("who really wrote it", () => {
     assert.deepEqual(byline("Mark Ridgeon", { kind: "assistant", name: "Orbit Agent" }), { name: "Orbit Agent", askedBy: "Mark Ridgeon" });
     assert.deepEqual(byline("Mark Ridgeon", null), { name: "Mark Ridgeon", askedBy: null });
     assert.equal(bylineText("Mark", { kind: "token", name: "Claude Code" }), "Claude Code (asked by Mark)");
+    const long = { kind: "token" as const, name: "A".repeat(80) };
+    const room = ` posted in #${"r".repeat(60)}`;
+    const fitted = alertTitle("Mark", long, room);
+    assert.equal(fitted.length, 120);
+    assert.ok(fitted.startsWith("AAAA"));
+    assert.ok(fitted.endsWith(`… (asked by Mark)${room}`));
+    assert.equal(alertTitle("Mark", null, " posted in #sales"), "Mark posted in #sales");
+    assert.equal(alertTitle("Mark", { kind: "assistant", name: "Orbit Agent" }, " posted in #sales"), "Orbit Agent (asked by Mark) posted in #sales");
     assert.deepEqual(auditWho({ actor_type: "user", source: "assistant", user_name: "Mark Ridgeon", agent_name: null }), { kind: "assistant", who: "Orbit Agent", askedBy: "Mark Ridgeon" });
     assert.deepEqual(auditWho({ actor_type: "user", source: "email", user_name: "Mark Ridgeon", agent_name: null }), { kind: "assistant", who: "Orbit Agent", askedBy: "Mark Ridgeon" });
     assert.deepEqual(auditWho({ actor_type: "user", source: "web", user_name: "Mark Ridgeon", agent_name: null }), { kind: "person", who: "Mark Ridgeon", askedBy: null });
@@ -170,16 +218,17 @@ describe("who really wrote it", () => {
     assert.equal(startsGroup(agent, { ...agent, id: "5", createdAt: "2026-12-02T09:01:00.000Z" }, true), false);
   });
 
-  it("says Today and Yesterday by calendar day in London, then the date", () => {
+  it("shows the time today, then Yesterday and the date, by calendar day in London", () => {
     const now = Date.parse("2026-12-02T07:57:00Z");
     assert.equal(activityDay("2026-12-01T10:17:00Z", now), "Yesterday");
-    assert.equal(activityDay("2026-12-02T00:30:00Z", now), "Today");
+    assert.equal(activityDay("2026-12-02T00:30:00Z", now), "00:30");
     assert.equal(activityDay("2026-11-30T10:00:00Z", now), "30 Nov");
     assert.equal(activityDay("2025-11-30T10:00:00Z", now), "30 Nov 2025");
     assert.equal(activityDay("2026-12-01T23:50:00Z", Date.parse("2026-12-02T00:10:00Z")), "Yesterday");
     assert.equal(activityDay("2026-07-01T22:59:00Z", Date.parse("2026-07-01T23:30:00Z")), "Yesterday");
-    assert.equal(activityDay("2026-07-01T23:01:00Z", Date.parse("2026-07-01T23:30:00Z")), "Today");
-    assert.equal(activityDay("2026-12-04T10:00:00Z", now), "4 Dec");
+    assert.equal(activityDay("2026-07-01T23:01:00Z", Date.parse("2026-07-01T23:30:00Z")), "00:01");
+    assert.equal(activityDay("2026-12-02T00:10:00Z", Date.parse("2026-12-01T23:50:00Z")), "00:10");
+    assert.equal(activityDay("2026-12-02T14:05:00Z", now), "14:05");
   });
 
   it("backfills only the posts it can match to an assistant call", async () => {

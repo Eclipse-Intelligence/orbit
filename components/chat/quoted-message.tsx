@@ -76,8 +76,8 @@ function QuoteCard({ quote, failed, onRetry }: { quote: ChatQuote | null | undef
     >
       <span className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
         {quote.agent ? <ActorMark kind={quote.agent.kind} name={quote.agent.name} size="xs" decorative /> : <ChatAvatar person={author} size="xs" />}
-        <span className="shrink-0 font-medium">{quote.agent ? quote.agent.name : quote.author.name}</span>
-        {quote.agent && <span className="text-subtle shrink-0">{askedByLine(quote.author.name)}</span>}
+        <span className={quote.agent ? "min-w-0 truncate font-medium" : "shrink-0 font-medium"}>{quote.agent ? quote.agent.name : quote.author.name}</span>
+        {quote.agent && <span className="text-subtle min-w-0 truncate">{askedByLine(quote.author.name)}</span>}
         <span className="text-subtle min-w-0 truncate">
           in {quote.place} · {stampWhen(quote.createdAt, now)}
         </span>

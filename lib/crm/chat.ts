@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { alertMembers, type TeamAlert } from "@/lib/alerts";
-import { actorWriter, bylineText, writerOf, type Writer } from "@/lib/authorship";
+import { actorWriter, alertTitle, writerOf, type Writer } from "@/lib/authorship";
 import {
   CHAT_BODY_MAX,
   CHAT_CLIENT_KEY_MAX,
@@ -1134,13 +1134,12 @@ function roomWide(conversation: ConversationRow, message: Pick<ChatMessage, "eve
   return conversation.kind === "room" && !message.parentId && !message.hook && !message.via && message.everyone === true;
 }
 
-function senderName(name: string, message: Pick<ChatMessage, "via" | "agent">) {
-  if (message.via) return `${name} via ${message.via.name}`;
-  return bylineText(name, message.agent);
+function teller(name: string, message: Pick<ChatMessage, "via" | "agent">) {
+  return (rest: string) => (message.via ? `${name} via ${message.via.name}${rest}` : alertTitle(name, message.agent, rest));
 }
 
 function mentionAlert(actor: UserActor, conversation: ConversationRow, message: ChatMessage, recipients: string[], options: { everyone?: boolean } = {}) {
-  const sender = senderName(firstName(actor), message);
+  const say = teller(firstName(actor), message);
   const room = `#${conversation.name ?? ""}`;
   return alertJob(
     actor,
@@ -1151,7 +1150,7 @@ function mentionAlert(actor: UserActor, conversation: ConversationRow, message: 
       tag: `chat:${conversation.id}`,
       body: null,
       key: `chat:mention:${message.id}`,
-      title: (options.everyone ? `${sender} mentioned @room in ${room}` : `${sender} mentioned you in ${room}`).slice(0, 200),
+      title: (options.everyone ? say(` mentioned @room in ${room}`) : say(` mentioned you in ${room}`)).slice(0, 200),
     },
     { includeSelf: Boolean(message.via) },
   );
@@ -1170,7 +1169,7 @@ function mentionJobs(actor: UserActor, conversation: ConversationRow, members: M
 }
 
 function postAlerts(actor: UserActor, conversation: ConversationRow, members: MemberRow[], message: ChatMessage): AlertJob[] {
-  const name = bylineText(firstName(actor), message.agent);
+  const told = teller(firstName(actor), { via: null, agent: message.agent });
   const tag = `chat:${conversation.id}`;
   const dm = isDirect(conversation.kind);
   const group = conversation.kind === "group_dm";
@@ -1178,7 +1177,7 @@ function postAlerts(actor: UserActor, conversation: ConversationRow, members: Me
   const { reached, jobs } = mentionJobs(actor, conversation, members, message, dm ? [] : message.mentions);
   if (!message.parentId) {
     const filesOnly = !message.body.trim() && message.attachments.length > 0;
-    const sender = senderName(firstName(actor), message);
+    const say = teller(firstName(actor), message);
     for (const other of others) {
       if (reached.has(other.user_id) || memberLevel(conversation, other) !== "all") continue;
       jobs.push(
@@ -1193,9 +1192,9 @@ function postAlerts(actor: UserActor, conversation: ConversationRow, members: Me
             key: dm ? `chat:dm:${conversation.id}:${millis(other.last_read_at)}` : `chat:room:${conversation.id}:${millis(other.last_read_at)}`,
             title: dm
               ? filesOnly
-                ? `${name} sent ${group ? "your group" : "you"} ${filesTitle(message.attachments.length)}`
-                : `${name} sent ${group ? "your group" : "you"} a message`
-              : (filesOnly ? `${sender} sent ${filesTitle(message.attachments.length)} in #${conversation.name ?? ""}` : `${sender} posted in #${conversation.name ?? ""}`).slice(0, 200),
+                ? told(` sent ${group ? "your group" : "you"} ${filesTitle(message.attachments.length)}`)
+                : told(` sent ${group ? "your group" : "you"} a message`)
+              : (filesOnly ? say(` sent ${filesTitle(message.attachments.length)} in #${conversation.name ?? ""}`) : say(` posted in #${conversation.name ?? ""}`)).slice(0, 200),
           },
           { includeSelf: Boolean(message.via) },
         ),
@@ -1205,7 +1204,7 @@ function postAlerts(actor: UserActor, conversation: ConversationRow, members: Me
   }
   const rootId = message.parentId;
   const skip = new Set([actor.userId, ...reached]);
-  const title = dm ? `${name} replied in a thread` : `${name} replied in a thread in #${conversation.name ?? ""}`;
+  const title = dm ? told(` replied in a thread`) : told(` replied in a thread in #${conversation.name ?? ""}`);
   jobs.push(async () => {
     const followers = await query<{ user_id: string; last_read_at: Stamp }>("select user_id, last_read_at from private.chat_thread_followers($1, $2)", [actor.userId, rootId]);
     const levels = new Map(members.map((member) => [member.user_id, memberLevel(conversation, member)]));
@@ -1910,7 +1909,7 @@ async function tagFromDiscussion(db: Db, actor: UserActor, conversation: Convers
 }
 
 function mailThreadAlerts(actor: UserActor, shareId: string, message: ChatMessage): AlertJob[] {
-  const name = bylineText(firstName(actor), message.agent);
+  const told = teller(firstName(actor), { via: null, agent: message.agent });
   const base = { source: "mail_share" as const, href: sharedThreadHref(shareId, { notes: true }), tag: `mail_share:${shareId}`, body: null };
   const mentioned = message.mentions.filter((person) => person !== actor.userId);
   const jobs: AlertJob[] = [];
@@ -1920,7 +1919,7 @@ function mailThreadAlerts(actor: UserActor, shareId: string, message: ChatMessag
       const inside = new Set(audience.rows.map((row) => row.user_id));
       const recipients = mentioned.filter((person) => inside.has(person));
       if (recipients.length === 0) return;
-      await alertMembers(actor, recipients, { ...base, key: `mail_share:discussion:${message.id}`, title: `${name} mentioned you in a shared email` }, VERIFIED);
+      await alertMembers(actor, recipients, { ...base, key: `mail_share:discussion:${message.id}`, title: told(` mentioned you in a shared email`) }, VERIFIED);
     });
   }
   const rootId = message.parentId;
@@ -1935,7 +1934,7 @@ function mailThreadAlerts(actor: UserActor, shareId: string, message: ChatMessag
       byKey.set(key, [...(byKey.get(key) ?? []), follower.user_id]);
     }
     for (const [key, recipients] of byKey) {
-      await alertMembers(actor, recipients, { ...base, key, title: `${name} replied in a thread on a shared email` }, VERIFIED);
+      await alertMembers(actor, recipients, { ...base, key, title: told(` replied in a thread on a shared email`) }, VERIFIED);
     }
   });
   return jobs;
@@ -1947,7 +1946,7 @@ function subjectAlerts(actor: UserActor, conversation: ConversationRow, message:
   const workspaceId = conversation.subject_workspace_id ?? null;
   if (!subject || subject.kind === "mail_thread" || !workspaceId) return [];
   const task = subject.kind === "task";
-  const name = bylineText(task ? actor.fullName?.trim() || actor.email || "A teammate" : firstName(actor), message.agent);
+  const told = teller(task ? actor.fullName?.trim() || actor.email || "A teammate" : firstName(actor), { via: null, agent: message.agent });
   const base = { source: subject.kind, href: discussionHref(subject), tag: `${subject.kind}:${subject.id}`, body: task ? conversation.name : null, workspaceId };
   const fresh = new Set(tagged);
   const mentioned = message.mentions.filter((person) => person !== actor.userId && !fresh.has(person));
@@ -1958,7 +1957,7 @@ function subjectAlerts(actor: UserActor, conversation: ConversationRow, message:
         ...base,
         href: taskPanelHref(subject.id, { tagged: true }),
         key: `task:discussion:${message.id}:tagged`,
-        title: `${name} tagged you in a task`,
+        title: told(` tagged you in a task`),
       });
     });
   }
@@ -1967,7 +1966,7 @@ function subjectAlerts(actor: UserActor, conversation: ConversationRow, message:
       await alertMembers(actor, mentioned, {
         ...base,
         key: `${subject.kind}:discussion:${message.id}`,
-        title: task ? `${name} mentioned you in a task` : `${name} mentioned you in a doc`,
+        title: task ? told(` mentioned you in a task`) : told(` mentioned you in a doc`),
       });
     });
   }
@@ -1983,7 +1982,7 @@ function subjectAlerts(actor: UserActor, conversation: ConversationRow, message:
       byKey.set(key, [...(byKey.get(key) ?? []), follower.user_id]);
     }
     for (const [key, recipients] of byKey) {
-      await alertMembers(actor, recipients, { ...base, key, title: task ? `${name} replied in a thread on a task` : `${name} replied in a thread on a doc` }, VERIFIED);
+      await alertMembers(actor, recipients, { ...base, key, title: task ? told(` replied in a thread on a task`) : told(` replied in a thread on a doc`) }, VERIFIED);
     }
   });
   return jobs;

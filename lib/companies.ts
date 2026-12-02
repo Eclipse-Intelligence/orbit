@@ -150,7 +150,7 @@ export function activityDay(iso: string, now = Date.now()) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const days = Math.round((Date.parse(`${dayKeyIn(new Date(now))}T00:00:00Z`) - Date.parse(`${dayKeyIn(date)}T00:00:00Z`)) / 86_400_000);
-  if (days === 0) return "Today";
+  if (days <= 0) return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: appTimeZone() }).format(date);
   if (days === 1) return "Yesterday";
   return formatDayShort(iso, new Date(now));
 }

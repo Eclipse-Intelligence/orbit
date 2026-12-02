@@ -34,6 +34,19 @@ export function bylineText(author: string, writer: Writer | null | undefined) {
   return writer ? `${writer.name} (asked by ${author})` : author;
 }
 
+export const ALERT_TITLE_MAX = 120;
+
+function shortened(text: string, length: number) {
+  return text.length <= length ? text : `${text.slice(0, Math.max(1, length - 1)).trimEnd()}…`;
+}
+
+export function alertTitle(person: string, writer: Writer | null | undefined, rest: string, max = ALERT_TITLE_MAX) {
+  if (!writer) return `${person}${rest}`;
+  const asked = ` (asked by ${person})`;
+  const room = max - asked.length - rest.length;
+  return `${shortened(writer.name, Math.max(12, room))}${asked}${rest}`;
+}
+
 export function askedByLine(person: string) {
   return `asked by ${person}`;
 }

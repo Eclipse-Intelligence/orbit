@@ -103,7 +103,7 @@ function ShareForm({ message, onClose }: { message: ChatMessage; onClose: () => 
             <Textarea id={ids.comment} value={comment} rows={3} maxLength={CHAT_BODY_MAX} placeholder="Add a message (optional)" onChange={(event) => setComment(event.target.value)} className="max-md:min-h-[88px]" />
           </div>
           <div className="border-line-strong flex flex-col gap-1 rounded-[10px] border px-3 py-2.5">
-            <span className="text-[12.5px] font-medium">{bylineText(message.author.name, message.agent)}</span>
+            <span className="min-w-0 truncate text-[12.5px] font-medium">{bylineText(message.author.name, message.agent)}</span>
             {excerpt && <span className="text-soft line-clamp-3 text-[13.5px] leading-[19px] [overflow-wrap:anywhere]">{excerpt}</span>}
             {message.attachments.length > 0 && <span className="caption-style text-subtle">{excerpt ? `And ${filesTitle(message.attachments.length)}` : `Sent ${filesTitle(message.attachments.length)}`}</span>}
           </div>

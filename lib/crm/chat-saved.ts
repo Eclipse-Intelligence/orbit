@@ -9,7 +9,7 @@ import {
   type ChatSavedState,
   type ChatSubject,
 } from "@/lib/chat/types";
-import { writerOf, type Writer } from "@/lib/authorship";
+import { alertTitle, writerOf, type Writer } from "@/lib/authorship";
 import { discussionHref } from "@/lib/chat/discussions";
 import { messageHref } from "@/lib/chat/routes";
 import { checkId, CURSOR_TIME, directName, GROUP_PEOPLE, iso, MEMBER_NAME, messageColumns, toMessage, type MessageRow, type PeopleRow } from "@/lib/crm/chat";
@@ -159,8 +159,8 @@ export async function listSaved(actor: UserActor, options: { cursor?: string | n
 }
 
 function reminderTitle(authorName: string, writer: Writer | null) {
-  if (writer) return `Chat message from ${writer.name.slice(0, REMINDER_NAME_MAX)}`;
   const first = authorName.replace(/\s+/g, " ").trim().split(" ")[0]?.slice(0, REMINDER_NAME_MAX) ?? "";
+  if (writer) return `Chat message from ${alertTitle(first || "a teammate", writer, "", REMINDER_NAME_MAX)}`;
   return first ? `Chat message from ${first}` : "Chat message";
 }
 

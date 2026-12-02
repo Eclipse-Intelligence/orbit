@@ -19,13 +19,15 @@ export function MessageAuthor({ message, className }: { message: Authored; class
   if (message.agent) {
     return (
       <>
-        <span className={cn("truncate font-medium", className)}>{message.agent.name}</span>
-        <span className="caption-style text-subtle min-w-0 truncate">{askedByLine(message.author.name)}</span>
+        <span title={message.agent.name} className={cn("min-w-0 truncate font-medium", className)}>
+          {message.agent.name}
+        </span>
+        <span className="caption-style text-subtle max-w-[50%] min-w-0 shrink-0 truncate">{askedByLine(message.author.name)}</span>
       </>
     );
   }
   return (
-    <span className={cn("truncate font-medium", className)}>
+    <span className={cn("min-w-0 truncate font-medium", className)}>
       {message.author.name}
       {message.via && <span className="text-subtle font-normal"> via {message.via.name}</span>}
     </span>
