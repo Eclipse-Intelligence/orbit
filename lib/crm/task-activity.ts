@@ -73,6 +73,10 @@ function describeRun(changes: Record<string, unknown>): string | null {
       return `Handed this to ${ORBIT_AGENT_NAME}`;
     case "carried_on":
       return "Carried on with what it was asked";
+    case "repeats":
+      return "Took this on (repeats)";
+    case "repeats_refused":
+      return "Couldn't take this on (repeats)";
     case "asked":
       if (agent.kind === "question") return "Asked a question";
       if (agent.kind === "plan") return "Asked to approve a plan";

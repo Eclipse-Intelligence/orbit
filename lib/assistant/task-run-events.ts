@@ -6,7 +6,7 @@ import type { Db } from "@/lib/db/pool";
 
 export const TASK_RUN_EVENT = "task.orbit_agent";
 
-export const TASK_RUN_ACTIONS = ["handed", "carried_on", "asked", "approved", "answered", "cancelled", "offered", "closed", "kept_open", "finished", "failed", "offline", "stopped", "posted_summary"] as const;
+export const TASK_RUN_ACTIONS = ["handed", "carried_on", "asked", "approved", "answered", "cancelled", "offered", "closed", "kept_open", "finished", "failed", "offline", "stopped", "posted_summary", "repeats", "repeats_refused"] as const;
 
 export type TaskRunAction = (typeof TASK_RUN_ACTIONS)[number];
 
