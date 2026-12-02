@@ -5,7 +5,7 @@ import { PAIR_FIRST, agentProvider } from "@/lib/assistant/models";
 import { taskDetailLines } from "@/lib/assistant/page-context";
 import { fenceText, messageFence } from "@/lib/assistant/untrusted";
 import { readTaskDiscussion, postTaskDiscussion } from "@/lib/chat/task-discussion";
-import { ORBIT_NOTICE_MODEL, answerExpiredLater, cancelConversationJobs, expireStaleJobs, insertCompanionJob } from "@/lib/companion/jobs";
+import { ORBIT_NOTICE_MODEL, cancelConversationJobs, expireStaleJobs, insertCompanionJob } from "@/lib/companion/jobs";
 import { AGENT_START_COMMAND, listCompanions } from "@/lib/companion/pairing";
 import { UPDATE_FOR_TASKS, runOwnerId, seesTaskRun } from "@/lib/assistant/task-run-labels";
 import { ASSISTANT_WRITER } from "@/lib/authorship";
@@ -152,7 +152,8 @@ export async function handTaskToAgent(actor: UserActor, taskId: string, options:
   const job = await taskRunJob(home, refreshed(conversation, settings), options.fetchImpl);
   const messageId = randomUUID();
   const context = await taskRunContext(home, task.id, messageFence(messageId));
-  const queued = await withActor(home, async (db) => {
+  await expireStaleJobs(home, conversation.id).catch(() => undefined);
+  await withActor(home, async (db) => {
     const current = await runConversation(db, home, task.id, true);
     if (!current) throw notFound("task");
     const active = await db.query("select 1 from crm.ai_companion_jobs where conversation_id = $1 and status in ('queued', 'running') and finished_at is null", [current.id]);
@@ -170,7 +171,6 @@ export async function handTaskToAgent(actor: UserActor, taskId: string, options:
     );
     return insertCompanionJob(db, home, current.id, job.request, job.options);
   });
-  if (queued) answerExpiredLater(home, queued.expired);
   return taskRunView(home, task.id);
 }
 
@@ -336,6 +336,7 @@ export async function closeTaskFromAgentOffer(actor: UserActor, taskId: string) 
   if (owned.archivedAt) throw notFound("task");
   return withActor(home, async (db) => {
     await db.query("select 1 from crm.tasks where id = $1 for no key update", [taskId]);
+    await runConversation(db, home, taskId, true);
     const closed = await db.query(
       `update crm.task_done_offers set state = 'closed', decided_at = now(), decided_by = $2
        where task_id = $1 and kind = 'agent' and state = 'offered' returning id`,

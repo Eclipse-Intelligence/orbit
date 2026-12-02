@@ -89,16 +89,17 @@ export async function expireAgentCards(db: Db, scope: { jobIds?: string[]; conve
 type Expired = { conversationId: string; workspaceId: string };
 
 const QUEUED_STALE = `j.user_id = $1 and j.status = 'queued' and j.created_at < now() - ${QUEUE_LIMIT}`;
-const RUNNING_STALE = `j.user_id = $1 and j.status = 'running' and j.finished_at is null and j.updated_at < now() - interval '${SILENT_LIMIT}' and not ${WAITING_ON_CARD}`;
+const RUNNING_STALE = `j.user_id = $1 and j.status = 'running' and j.finished_at is null and j.updated_at < now() - interval '${SILENT_LIMIT}'`;
 
-async function expireStale(db: Db, actor: UserActor): Promise<Expired[]> {
-  await lockConversationsOf(db, `(${QUEUED_STALE}) or (${RUNNING_STALE})`, [actor.userId]);
+async function expireStale(db: Db, actor: UserActor, except: string | null = null): Promise<Expired[]> {
+  await lockConversationsOf(db, `((${QUEUED_STALE}) or (${RUNNING_STALE})) and j.conversation_id is distinct from $2::uuid`, [actor.userId, except]);
   const expired = await db.query<{ conversation_id: string; workspace_id: string }>(
     `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now(), end_reason = 'expired'
      where j.user_id = $1 and j.status = 'queued'
        and j.created_at < now() - ${QUEUE_LIMIT}
+       and j.conversation_id is distinct from $2::uuid
      returning j.conversation_id, j.workspace_id`,
-    [actor.userId],
+    [actor.userId, except],
   );
   await closeJobs(db, actor, expired.rows.map((row) => row.conversation_id), EXPIRED_MESSAGE);
   const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string }>(
@@ -106,8 +107,9 @@ async function expireStale(db: Db, actor: UserActor): Promise<Expired[]> {
      where j.user_id = $1 and j.status = 'running' and j.finished_at is null
        and j.updated_at < now() - interval '${SILENT_LIMIT}'
        and not ${WAITING_ON_CARD}
+       and j.conversation_id is distinct from $2::uuid
      returning j.id, j.conversation_id, j.workspace_id`,
-    [actor.userId],
+    [actor.userId, except],
   );
   await expireAgentCards(db, { jobIds: lost.rows.map((row) => row.id) });
   await closeJobs(db, actor, lost.rows.map((row) => row.conversation_id), LOST_MESSAGE);
@@ -139,8 +141,8 @@ async function pruneFinished(actor: UserActor) {
   ).catch(() => undefined);
 }
 
-export async function expireStaleJobs(actor: UserActor) {
-  answerLater(actor, await withActor(actor, (db) => expireStale(db, actor)));
+export async function expireStaleJobs(actor: UserActor, except: string | null = null) {
+  answerLater(actor, await withActor(actor, (db) => expireStale(db, actor, except)));
 }
 
 export async function expireStaleConversationJobs(actor: UserActor, conversationId: string) {
@@ -192,12 +194,13 @@ export async function enqueueCompanionJob(
   options: JobOptions = {},
 ) {
   await pruneFinished(actor);
-  const { id, expired } = await withActor(actor, async (db) => {
+  const expired = await withActor(actor, (db) => expireStale(db, actor, conversationId));
+  answerLater(actor, expired);
+  const { id } = await withActor(actor, async (db) => {
     const stopped = await db.query<{ stopped: boolean }>(`select ${STOPPED_SINCE_MESSAGE} as stopped from crm.assistant_conversations c where c.id = $1 for update`, [conversationId]);
     if (stopped.rows[0]?.stopped) throw new StoppedConversation();
     return insertCompanionJob(db, actor, conversationId, request, options);
   });
-  answerLater(actor, expired);
   return id;
 }
 
@@ -205,17 +208,12 @@ export type JobOptions = { agentMailId?: string | null; switches?: JobSwitches; 
 
 export async function insertCompanionJob(db: Db, actor: UserActor, conversationId: string, request: Omit<CompanionRequest, "granted">, options: JobOptions = {}) {
   await cancelConversationJobs(db, conversationId);
-  const expired = await expireStale(db, actor);
   const result = await db.query<{ id: string }>(
     `insert into crm.ai_companion_jobs (workspace_id, user_id, conversation_id, request, agent_mail_id, task_run)
      values ($1, $2, $3, $4::jsonb || jsonb_build_object('switches', $6::jsonb), $5, $7) returning id`,
     [actor.workspaceId, actor.userId, conversationId, JSON.stringify(request), options.agentMailId ?? null, JSON.stringify(options.switches ?? NO_SWITCHES), options.taskRun === true],
   );
-  return { id: result.rows[0].id, expired };
-}
-
-export function answerExpiredLater(actor: UserActor, expired: Expired[]) {
-  answerLater(actor, expired);
+  return { id: result.rows[0].id };
 }
 
 export async function readCompanionJob(actor: UserActor, jobId: string): Promise<JobState> {
@@ -307,8 +305,8 @@ const REHANDED = `j.user_id = $1 and j.companion_id = $2 and j.status = 'running
 const CLAIMABLE = `j.user_id = $1 and j.status = 'queued' and (not j.task_run or $3)`;
 
 async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null> {
-  const { job, expired } = await withActor(auth.actor, async (db) => {
-    const expired = await expireStale(db, auth.actor);
+  const expired = await withActor(auth.actor, (db) => expireStale(db, auth.actor));
+  const { job } = await withActor(auth.actor, async (db) => {
     const values = [auth.actor.userId, auth.companionId, runsTasks(auth.version)];
     const candidate = await db.query<{ id: string; conversation_id: string }>(
       `select id, conversation_id from (
@@ -319,7 +317,7 @@ async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null>
       values,
     );
     const pick = candidate.rows[0];
-    if (!pick) return { job: null, expired };
+    if (!pick) return { job: null };
     await lockConversation(db, pick.conversation_id);
     const result = await db.query<{ id: string; conversation_id: string; request: Omit<CompanionRequest, "granted">; session_id: string | null; session_pending: boolean; granted: unknown; clears: boolean; task_run: boolean }>(
       `with claimed as (
@@ -354,7 +352,6 @@ async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null>
             request: { ...row.request, granted: grantedFrom(row.granted) },
           }
         : null,
-      expired,
     };
   });
   answerLater(auth.actor, expired);

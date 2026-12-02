@@ -175,6 +175,7 @@ security definer
 set search_path = ''
 as $$
 begin
+  perform 1 from crm.assistant_conversations where task_id = new.id order by id for update;
   update crm.assistant_conversations
   set task_run_dismissed_job_id = task_run_job_id
   where task_id = new.id and task_run_job_id is not null

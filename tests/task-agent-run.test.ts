@@ -25,7 +25,7 @@ import { CrmError } from "@/lib/crm/errors";
 import { moveRecordsToWorkspace } from "@/lib/crm/move-workspace";
 import { scopesForRole } from "@/lib/crm/scopes";
 import { changeTaskChecklist, readTaskChecklist } from "@/lib/crm/task-checklist";
-import { addTaskParticipants, createTask, updateTask } from "@/lib/crm/tasks";
+import { addTaskParticipants, archiveTask, createTask, updateTask } from "@/lib/crm/tasks";
 import type { UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
@@ -717,6 +717,23 @@ describe("how a run ends", () => {
       }
       assert.equal((await getTask(mark, created.id)).completedAt !== null, true);
       assert.equal((await getTask(mark, created.id)).withAgent ?? null, null);
+    }
+  });
+
+  it("races a claim against Stop and a task change without a deadlock, and the run always ends stopped", async () => {
+    for (let round = 0; round < 15; round += 1) {
+      const created = await task(mark, `Claim race ${round}`);
+      await handTaskToAgent(mark, created.id);
+      const results = await Promise.allSettled([
+        nextCompanionJob(auth, 0),
+        round % 2 === 0 ? stopTaskRun(mark, created.id) : archiveTask(mark, created.id, { provenance: PROVENANCE }),
+        expireStaleJobs(mark),
+      ]);
+      for (const result of results) {
+        if (result.status === "rejected") assert.doesNotMatch(String(result.reason), /deadlock/i);
+      }
+      const job = await jobOf(created.id);
+      assert.deepEqual([job.status, job.end_reason], ["cancelled", "stopped"]);
     }
   });
 
