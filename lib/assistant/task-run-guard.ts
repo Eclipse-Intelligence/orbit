@@ -63,6 +63,23 @@ export async function offerToCloseFromRun(actor: UserActor, taskId: string) {
   return result.rows[0]?.offered === true;
 }
 
+export function openChecklistRefusal(items: { id: string; body: string }[]) {
+  const listed = items.map((item) => `“${item.body}” (${item.id})`).join(", ");
+  const count = items.length === 1 ? "1 checklist item is" : `${items.length} checklist items are`;
+  return `Orbit hasn't offered the user to close this task: ${count} still open: ${listed}. Tick the ones you've done with update_task_checklist and try again, or finish with a short summary of what's left for them.`;
+}
+
+export async function closeOfferReply(actor: UserActor, taskId: string) {
+  if (await offerToCloseFromRun(actor, taskId)) return TASK_RUN_OFFERED;
+  const open = await withActor(actor, (db) =>
+    db.query<{ id: string; body: string }>(
+      "select id, body from crm.task_checklist_items where task_id = $1 and done_at is null order by position, created_at, id",
+      [taskId],
+    ),
+  );
+  return open.rows.length > 0 ? openChecklistRefusal(open.rows) : TASK_RUN_NO_COMPLETE;
+}
+
 type AlertOptions = { send?: PushSender };
 
 type RunTask = { task_id: string; title: string; workspace_id: string };

@@ -59,6 +59,8 @@ export function reminderTask(reminder: Reminder, viewerId: string, workspaceId: 
     remindMinutes: null,
     completedAt: reminder.completedAt,
     status: "todo",
+    columnId: "",
+    columnName: "To do",
     checklist: { done: 0, total: 0 },
     priority: "normal",
     ownerId: viewerId,

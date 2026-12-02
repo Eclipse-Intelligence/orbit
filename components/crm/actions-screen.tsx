@@ -32,7 +32,7 @@ import type { ClickUpPicker } from "@/lib/crm/clickup";
 import { TASK_PARAM } from "@/lib/chat/discussions";
 import { companyHref } from "@/lib/crm/hrefs";
 import { groupTasksByDue, tasksHref } from "@/lib/crm/task-views";
-import type { Company, Task, TaskLayout, TaskView } from "@/lib/crm/types";
+import type { Company, Task, TaskBoardColumn, TaskLayout, TaskView } from "@/lib/crm/types";
 import { useTaskAgentRefresh } from "@/hooks/use-task-agent-refresh";
 import { cn } from "@/lib/utils";
 
@@ -146,7 +146,7 @@ export default function ActionsScreen({
   switchTo?: string | null;
   total?: number;
   layout?: TaskLayout;
-  board?: { companyTags: Record<string, string[]>; more: { open: boolean; done: boolean } } | null;
+  board?: { columns: TaskBoardColumn[]; companyTags: Record<string, string[]>; more: { open: boolean; done: boolean } } | null;
 }) {
   const team = members.length > 1;
   const onBoard = layout === "board" && board !== null;
@@ -698,6 +698,7 @@ export default function ActionsScreen({
       {onBoard && board ? (
         <TaskBoard
           tasks={visibleTasks}
+          columns={board.columns}
           done={done}
           viewer={viewer}
           members={members}

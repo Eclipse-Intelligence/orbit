@@ -152,7 +152,8 @@ import { emailThreadKey } from "@/lib/crm/task-mail";
 import { directTaskSql } from "@/lib/crm/task-access";
 import { logActivity } from "@/lib/crm/activities";
 import { CHECKLIST_ACTIONS, changeTaskChecklist, readChecklistChange, readTaskChecklist } from "@/lib/crm/task-checklist";
-import { TASK_STATUS_LABELS } from "@/lib/crm/task-status";
+import { TASK_STATUS_LABELS, UNKNOWN_TASK_STATUS } from "@/lib/crm/task-status";
+import { listTaskColumns, resolveColumnInDb } from "@/lib/crm/task-columns";
 import {
   ACTIVITY_TYPES,
   ACCOUNT_HEALTH,
@@ -766,11 +767,12 @@ function hasTime(value: unknown) {
   return !reading.ok || !reading.dateOnly;
 }
 
-export const UNKNOWN_STATUS = "Status is todo, doing or waiting. Send completed true to mark it done.";
+export const UNKNOWN_STATUS = UNKNOWN_TASK_STATUS;
 
 export function taskTimingRefusal(name: string, args: Args): { error: string; field: string } | null {
   if (!TASK_TIMING_TOOLS.has(name)) return null;
   if (args.status !== undefined && args.status !== null && !oneOf(args.status, TASK_STATUSES)) return { error: UNKNOWN_STATUS, field: "status" };
+  if (oneOf(args.status, TASK_STATUSES) && optionalStr(args.column)) return { error: "Send status or column, not both.", field: "column" };
   const date = typeof args.dueDate === "string" && args.dueDate.trim() !== "";
   const at = typeof args.dueAt === "string" && args.dueAt.trim() !== "";
   if (date && at) return { error: "Send dueDate for a day or dueAt for a time, not both.", field: "dueDate" };
@@ -878,9 +880,20 @@ const DESCRIPTION_LINE_MAX = 160;
 
 const ID_FIELDS = new Set(["companyId", "contactId", "ownerId", "stageId", "primaryContactId", "taskId", "opportunityId", "boardId", "cardId", "workflowId"]);
 
-function statusLines(args: Args) {
+const TASK_COLUMN_KEY = "task:column";
+
+async function columnDetails(actor: UserActor, args: Args): Promise<Record<string, string>> {
+  const column = optionalStr(args.column);
+  if (!column) return {};
+  const found = await withActor(actor, (db) => resolveColumnInDb(db, actor.workspaceId, column)).catch(() => null);
+  return found ? { [TASK_COLUMN_KEY]: found.name } : {};
+}
+
+function statusLines(args: Args, name: Names) {
   const status = oneOf(args.status, TASK_STATUSES);
-  return status ? [`Status: ${TASK_STATUS_LABELS[status]}`] : [];
+  const column = optionalStr(args.column);
+  if (column) return [`Column: ${detail(name, TASK_COLUMN_KEY) || column}`];
+  return status ? [`Column: ${TASK_STATUS_LABELS[status]}`] : [];
 }
 
 function fieldLines(args: Args, labels: Record<string, string>, name?: Names) {
@@ -2420,6 +2433,7 @@ const TOOL_LIST: AssistantTool[] = [
         },
         query: { type: "string", description: "One phrase, matched as written against the task's title, detail or company name, for example \"proposal\"." },
         status: { type: "string", enum: [...TASK_STATUSES], description: "Only open tasks with this status: todo, doing or waiting." },
+        column: { type: "string", description: "Only open tasks in this column of the Tasks board, by name or id. Every list answer includes the board's columns in order (columns), and each task has columnName." },
         companyId: { type: "string", description: "Only tasks on this company, by company id." },
         contactId: { type: "string", description: "Only tasks on this person, by contact id." },
         limit: { ...limitParam, description: "How many to return, up to 100. Defaults to 100." },
@@ -2437,12 +2451,13 @@ const TOOL_LIST: AssistantTool[] = [
         view: oneOf(args.view, TASK_VIEWS) ?? "all",
         query: optionalStr(args.query),
         status: oneOf(args.status, TASK_STATUSES),
+        column: optionalStr(args.column),
         companyId: optionalStr(args.companyId),
         contactId: optionalStr(args.contactId),
         limit: int(args.limit, 100, 1, 100),
         offset: int(args.offset, 0, 0, 10000),
       });
-      return { ...result, data: (await withLooksDone(actor, result.data)).map(withTask) };
+      return { ...result, data: (await withLooksDone(actor, result.data)).map(withTask), columns: await listTaskColumns(actor) };
     },
   },
   {
@@ -2747,7 +2762,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "list_recent_changes",
     label: "Reading recent changes",
     description:
-      "The user's own recent changes in Orbit (record edits, stage moves, archives, created records, deleted activity), newest first. Each has an id, a readable summary, whether it can be undone and, if so, what undoing it restores. Use it to find the change when the user says \"undo that\" or \"put it back\".",
+      "The user's own recent changes in Orbit (record edits, stage moves, archives, created records, deleted activity), newest first. Each has an id, a readable summary, by (who made it: kind person, or assistant with who Orbit Agent and askedBy the user for a change the assistant or a task run made, or token with the token's name), whether it can be undone and, if so, what undoing it restores. Say when a change was made by Orbit Agent rather than the user. Use it to find the change when the user says \"undo that\" or \"put it back\".",
     parameters: {
       type: "object",
       properties: {
@@ -4095,6 +4110,7 @@ const TOOL_LIST: AssistantTool[] = [
         contactId: { type: "string", description: "Contact id to link the task to. Its company is linked too." },
         opportunityId: { type: "string", description: "Opportunity id to link the task to." },
         status: { type: "string", enum: [...TASK_STATUSES], description: "todo (the default), doing or waiting: its column on the Tasks board." },
+        column: { type: "string", description: "Another column on the Tasks board, by name or id, such as one the user added. Send status or column, not both." },
         sendToClickUp: { type: "boolean", description: "Defaults to true." },
         repeat: REPEAT_PARAM,
       },
@@ -4102,6 +4118,7 @@ const TOOL_LIST: AssistantTool[] = [
     },
     details: async (actor, args) => ({
       [TASK_SELF_KEY]: actor.userId,
+      ...(await columnDetails(actor, args)),
       ...(args.sendToClickUp !== false && (await getClickUpPicker(actor).catch(() => null)) ? { [TASK_CLICKUP_KEY]: "yes" } : {}),
     }),
     describe: (args, name) => ({
@@ -4110,7 +4127,7 @@ const TOOL_LIST: AssistantTool[] = [
         ...fieldLines(args, { companyId: "Company", contactId: "Contact", opportunityId: "Opportunity", ownerId: "Owner" }, name),
         ...firstDueLines(taskTimingLines(args, name, null, true), args),
         ...fieldLines(args, { description: "Detail", priority: "Priority" }),
-        ...statusLines(args),
+        ...statusLines(args, name),
         ...(Object.keys(taskLinkArgs(args)).length === 0 ? ["Linked by name when created"] : []),
         ...taskEmailLines(args),
         ...repeatLines(args),
@@ -4130,6 +4147,7 @@ const TOOL_LIST: AssistantTool[] = [
           ...(typeof args.remindMinutes === "number" ? { remindMinutes: args.remindMinutes } : {}),
           priority: oneOf(args.priority, ["low", "normal", "high"] as const) ?? "normal",
           ...(oneOf(args.status, TASK_STATUSES) ? { status: oneOf(args.status, TASK_STATUSES) } : {}),
+          ...(optionalStr(args.column) ? { column: str(args.column) } : {}),
           ...taskLinkArgs(args),
           ...(await taskEmailArgs(actor, args)),
           ...taskDocArgs(args),
@@ -4147,7 +4165,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Updating a task",
     write: true,
     description:
-      "Change a task's title, detail, due day or time, duration, reminder, priority, assignee, status (todo, doing or waiting: its column on the Tasks board), linked docs (docIds) or who it is about (contactId, companyId, opportunityId), or mark it done with completed true (false reopens it, back to todo unless you send status with it; to move a done task to another status send completed false with that status). Only the assignee and the creator can change status. To close a task that has looksDone, send completed true with its activityId from list_tasks and nothing else: the task closes after that call, email or meeting and the offer is answered, with no new activity. ClickUp is updated too. To relink, find the record with search_records and pass its id; null takes that link off and a link left out stays as it is. A person brings their company only when the task has none, so pass companyId too when they're at another company, and opportunityId too (that company's opportunity, or null) when the task has an opportunity, since an opportunity must belong to the task's company. To put several of the user's own tasks on their calendar at once (\"plan my week\"), send schedule instead of taskId: read list_tasks and list_calendar_events first, group calls back to back, then emails, put them in list_calendar_events' preferredTimes first, and keep to the user's working hours. Plan's rules apply: a dated task keeps its day, an overdue one moves only with moveDay naming the new day, a block the user placed never moves, a slot must be inside working hours and clear of Busy meetings and other blocks, and if any entry breaks a rule nothing is applied.",
+      "Change a task's title, detail, due day or time, duration, reminder, priority, assignee, status (todo, doing or waiting: its column on the Tasks board) or column (any column by name or id, such as one the user added), linked docs (docIds) or who it is about (contactId, companyId, opportunityId), or mark it done with completed true (false reopens it, back to To do unless you send status or column with it; to move a done task to another column send completed false with it). Only the assignee and the creator can change the column. To close a task that has looksDone, send completed true with its activityId from list_tasks and nothing else: the task closes after that call, email or meeting and the offer is answered, with no new activity. ClickUp is updated too. To relink, find the record with search_records and pass its id; null takes that link off and a link left out stays as it is. A person brings their company only when the task has none, so pass companyId too when they're at another company, and opportunityId too (that company's opportunity, or null) when the task has an opportunity, since an opportunity must belong to the task's company. To put several of the user's own tasks on their calendar at once (\"plan my week\"), send schedule instead of taskId: read list_tasks and list_calendar_events first, group calls back to back, then emails, put them in list_calendar_events' preferredTimes first, and keep to the user's working hours. Plan's rules apply: a dated task keeps its day, an overdue one moves only with moveDay naming the new day, a block the user placed never moves, a slot must be inside working hours and clear of Busy meetings and other blocks, and if any entry breaks a rule nothing is applied.",
     parameters: {
       type: "object",
       properties: {
@@ -4156,6 +4174,7 @@ const TOOL_LIST: AssistantTool[] = [
         ownerId: { type: "string", description: "Team member id from list_team_members to assign it to, or null to unassign it." },
         completed: { type: "boolean", description: "True marks the task done; false reopens a done task." },
         status: { type: "string", enum: [...TASK_STATUSES], description: "todo, doing or waiting. On a done task send it with completed false to reopen it with that status." },
+        column: { type: "string", description: "A column on the Tasks board by name or id, for any column besides To do, Doing and Waiting. Send status or column, not both." },
         activityId: { type: "string", description: "With taskId and completed true only: the looksDone activityId of that task from list_tasks. Closes the task after that call, email or meeting." },
         contactId: { type: "string", description: "Person id the task is about, or null to take the person off." },
         companyId: { type: "string", description: "Company id the task is about, or null to take the company off." },
@@ -4189,7 +4208,7 @@ const TOOL_LIST: AssistantTool[] = [
     },
     details: async (actor, args) => {
       if (args.schedule !== undefined && args.schedule !== null) return scheduleDetails(actor, args.schedule);
-      const details = await taskOwnerDetails(actor, args.taskId);
+      const details = { ...(await taskOwnerDetails(actor, args.taskId)), ...(await columnDetails(actor, args)) };
       const taskId = str(args.taskId);
       if (isUuid(taskId) && isUuid(str(args.activityId))) {
         const offer = (await taskDoneOffers(actor, [taskId]).catch(() => [])).find((item) => item.activityId === str(args.activityId).toLowerCase());
@@ -4227,7 +4246,7 @@ const TOOL_LIST: AssistantTool[] = [
           ...(args.activityId !== undefined && detail(name, `${id}:after`) ? [detail(name, `${id}:after`)] : []),
           ...taskTimingLines(args, name, current),
           ...fieldLines(args, { priority: "Priority", description: "Detail" }),
-          ...statusLines(args),
+          ...statusLines(args, name),
           ...clearedLines(args, { description: "Detail" }),
           ...fieldLines(args, { ownerId: "Owner" }, name),
           ...clearedLines(args, { ownerId: "Owner" }),
@@ -4282,6 +4301,7 @@ const TOOL_LIST: AssistantTool[] = [
           ...(args.ownerId === null ? { ownerId: null } : optionalStr(args.ownerId) ? { ownerId: str(args.ownerId) } : {}),
           ...(typeof args.completed === "boolean" ? { completed: args.completed } : {}),
           ...(oneOf(args.status, TASK_STATUSES) ? { status: oneOf(args.status, TASK_STATUSES) } : {}),
+          ...(optionalStr(args.column) ? { column: str(args.column) } : {}),
           ...taskRelinkArgs(args),
           ...(await taskEmailArgs(actor, args)),
           ...taskDocArgs(args),
@@ -4560,15 +4580,17 @@ const TOOL_LIST: AssistantTool[] = [
       return {
         [`${id}:summary`]: described.summary,
         [`${id}:restores`]: described.canUndo ? (described.restores ?? "") : undoRefusal(described.reason ?? ""),
+        [`${id}:by`]: described.by.askedBy ? `By ${described.by.who} (asked by ${described.by.askedBy})` : "",
       };
     },
     describe: (args, name) => {
       const id = str(args.changeId);
       const summary = name(`${id}:summary`);
       const restores = name(`${id}:restores`);
+      const by = name(`${id}:by`);
       return {
         title: "Undo change",
-        lines: [summary !== `${id}:summary` ? summary : "", restores !== `${id}:restores` ? restores : ""],
+        lines: [summary !== `${id}:summary` ? summary : "", by !== `${id}:by` ? by : "", restores !== `${id}:restores` ? restores : ""],
       };
     },
     run: async (actor, args) =>

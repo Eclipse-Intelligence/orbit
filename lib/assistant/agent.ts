@@ -37,7 +37,7 @@ import type { ToolCall } from "@/lib/assistant/types";
 import { approvalNote, turnContext } from "@/lib/assistant/prompt";
 import { ACTION_ALTERNATIVES, findTool, isWriteCall, resolveToolCall, runTool, toolJson, toolLabel } from "@/lib/assistant/tools";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
-import { TASK_RUN_NO_COMPLETE, TASK_RUN_NO_UNDO, TASK_RUN_OFFERED, completedTaskId, completesTask, notifyNeedsYouLater, offerToCloseFromRun, refusedInTaskRun, runTaskOf, ticksRunChecklist, undoesChange } from "@/lib/assistant/task-run-guard";
+import { TASK_RUN_NO_COMPLETE, TASK_RUN_NO_UNDO, closeOfferReply, completedTaskId, completesTask, notifyNeedsYouLater, refusedInTaskRun, runTaskOf, ticksRunChecklist, undoesChange } from "@/lib/assistant/task-run-guard";
 import { ORBIT_NOTICE_MODEL, lockJobConversation, addEvents, companionJob as jobOf, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
 import { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX } from "@/lib/agent-mail/limits";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
@@ -742,8 +742,8 @@ async function orbitPermission(
   if (refused) return { decision: { behavior: "deny", message: toolJson(refused) } };
   const runTask = job.task_run ? await runTaskOf(actor, conversationId) : null;
   if (job.task_run && completesTask(name, withoutMarkers(permission.input))) {
-    const offered = runTask !== null && completedTaskId(name, withoutMarkers(permission.input)) === runTask && (await offerToCloseFromRun(actor, runTask).catch(() => false));
-    return { decision: { behavior: "deny", message: toolJson({ error: offered ? TASK_RUN_OFFERED : TASK_RUN_NO_COMPLETE }) } };
+    const reply = runTask !== null && completedTaskId(name, withoutMarkers(permission.input)) === runTask ? await closeOfferReply(actor, runTask).catch(() => TASK_RUN_NO_COMPLETE) : TASK_RUN_NO_COMPLETE;
+    return { decision: { behavior: "deny", message: toolJson({ error: reply }) } };
   }
   if (job.task_run && undoesChange(name, withoutMarkers(permission.input))) return { decision: { behavior: "deny", message: toolJson({ error: TASK_RUN_NO_UNDO }) } };
   const rows = await conversationRows(actor, conversationId);

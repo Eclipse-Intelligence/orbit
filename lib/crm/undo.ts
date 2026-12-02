@@ -1,3 +1,4 @@
+import { auditWho, type AuditWho } from "@/lib/crm/audit-actor";
 import { durationLabel } from "@/lib/crm/task-time";
 import { taskStatusLabel } from "@/lib/crm/task-status";
 import { isDayKey, shortDay } from "@/lib/task-repeat";
@@ -144,6 +145,7 @@ const FIELDS: Record<EntityType, Record<string, string>> = {
     docIds: "Docs",
     completedAt: "Done",
     status: "Status",
+    columnId: "Column",
   },
 };
 
@@ -158,7 +160,7 @@ const UPDATE_EVENTS: Record<string, EntityType> = {
 };
 
 const RELATIONSHIP_FIELDS = new Set(["relationshipOverride", "relationshipOverrideReason"]);
-const ID_FIELDS = new Set(["ownerId", "companyId", "contactId", "primaryContactId", "opportunityId"]);
+const ID_FIELDS = new Set(["ownerId", "companyId", "contactId", "primaryContactId", "opportunityId", "columnId"]);
 const DATE_FIELDS = new Set(["dueAt", "completedAt", "archivedAt", "expectedCloseDate"]);
 const DATE_TIME_FIELDS = new Set(["occurredAt"]);
 const TIMING_DETAILS = new Set(["dueHasTime", "scheduledBy"]);
@@ -204,6 +206,9 @@ type AuditRow = {
   actor_agent_id: string | null;
   operation: string;
   source: string | null;
+  actor_token_name: string | null;
+  user_name: string | null;
+  agent_name: string | null;
   changes: Record<string, unknown> | null;
   created_at: Date | string;
 };
@@ -225,11 +230,15 @@ export type RecentChange = {
   canUndo: boolean;
   restores?: string;
   reason?: string;
+  by: AuditWho;
 };
 
 const AUDIT_SQL = `select e.id, e.event_type, e.entity_type, e.entity_id, e.actor_type, e.actor_user_id, e.actor_agent_id,
-    e.operation, e.source, e.changes, e.created_at
-  from crm.audit_events e`;
+    e.operation, e.source, e.actor_token_name, e.changes, e.created_at,
+    coalesce(nullif(btrim(ap.full_name), ''), ap.email) as user_name, aa.name as agent_name
+  from crm.audit_events e
+  left join crm.profiles ap on ap.id = e.actor_user_id
+  left join crm.agents aa on aa.id = e.actor_agent_id`;
 
 function isEntity(value: string): value is EntityType {
   return value in NOUNS;
@@ -333,6 +342,8 @@ async function namesFor(db: Db, workspaceId: string, ids: Set<string>) {
      union all
      select id, name from crm.opportunities where workspace_id = $2 and id = any($1::uuid[])
      union all
+     select id, name from crm.task_columns where workspace_id = $2 and id = any($1::uuid[])
+     union all
      select p.id, coalesce(nullif(trim(p.full_name), ''), p.email) from crm.profiles p
        join crm.workspace_members m on m.user_id = p.id and m.workspace_id = $2
        where p.id = any($1::uuid[])`,
@@ -416,6 +427,21 @@ function fieldList(changes: Record<string, unknown> | null) {
   return { fields: unique, before, after };
 }
 
+export const COLUMN_REMOVED = "Can't undo: that column was removed.";
+
+function hiddenByColumn(field: string, fields: string[]) {
+  return field === "status" && fields.includes("columnId");
+}
+
+function recordedValue(field: string, side: Record<string, unknown>, names: Map<string, string>) {
+  if (field === "columnId" && typeof side.columnName === "string" && side.columnName) return side.columnName;
+  return shownValue(field, side[field], names);
+}
+
+function columnRemoved(fields: string[], before: Record<string, unknown>, names: Map<string, string>) {
+  return fields.includes("columnId") && typeof before.columnId === "string" && !names.has(before.columnId);
+}
+
 function changedSince(label: string, value: unknown, field: string, names: Map<string, string>) {
   return `Can't undo: ${label} has changed since (now ${shownValue(field, value, names)}).`;
 }
@@ -434,7 +460,12 @@ function restoreFields(
   seriesLinks: Record<string, unknown> | null = null,
 ) {
   const plain = fields.filter((field) => !RELATIONSHIP_FIELDS.has(field) && field !== "completedAt");
-  const write = Object.fromEntries(plain.map((field) => [field, before[field] ?? null]));
+  const write: Record<string, unknown> = Object.fromEntries(plain.map((field) => [field, before[field] ?? null]));
+  if (entity === "task" && "columnId" in write) {
+    if (typeof write.columnId === "string") write.column = write.columnId;
+    delete write.columnId;
+    delete write.status;
+  }
   return async () => {
     if (plain.length > 0) {
       if (entity === "company") await updateCompanyInDb(db, actor, id, write as CompanyWrite, provenance);
@@ -623,18 +654,18 @@ async function describeEvent(
     run = restoreActivityFields(db, actor, event.entity_id, fields.before, fields.fields, changes, provenance);
   } else if (updateEntity && updateEntity !== "activity" && fields && fields.fields.every((field) => field in FIELDS[updateEntity])) {
     const labels = FIELDS[updateEntity];
-    const onlyCompletion = updateEntity === "task" && fields.fields.includes("completedAt") && fields.fields.every((field) => field === "completedAt" || field === "status");
+    const onlyCompletion = updateEntity === "task" && fields.fields.includes("completedAt") && fields.fields.every((field) => field === "completedAt" || field === "status" || field === "columnId");
     if (onlyCompletion) {
       const done = Boolean(fields.after.completedAt);
       summary = done ? `Marked task ${entityName} done` : `Reopened task ${entityName}`;
       restores = done ? `Reopens ${entityName}.` : `Marks ${entityName} done again.`;
     } else {
-      const shown = fields.fields.filter((field) => !TIMING_DETAILS.has(field) || !fields.fields.includes("dueAt"));
+      const shown = fields.fields.filter((field) => (!TIMING_DETAILS.has(field) || !fields.fields.includes("dueAt")) && !hiddenByColumn(field, fields.fields));
       const parts = shown.map(
-        (field) => `${labels[field]} from ${shownValue(field, fields.before[field], names)} to ${shownValue(field, fields.after[field], names)}`,
+        (field) => `${labels[field]} from ${recordedValue(field, fields.before, names)} to ${recordedValue(field, fields.after, names)}`,
       );
       summary = `Changed ${noun} ${entityName}: ${parts.join("; ")}`;
-      restores = `Puts back ${shown.map((field) => `${labels[field]}: ${shownValue(field, fields.before[field], names)}`).join("; ")}.`;
+      restores = `Puts back ${shown.map((field) => `${labels[field]}: ${recordedValue(field, fields.before, names)}`).join("; ")}.`;
     }
     const repeatMove = updateEntity === "task" ? record(changes?.repeat) : null;
     if (repeatMove && (repeatMove.kind === "skipped" || repeatMove.kind === "missed") && typeof repeatMove.from === "string") {
@@ -642,8 +673,9 @@ async function describeEvent(
       restores = `Puts ${entityName} back on ${shortDay(repeatMove.from)}.`;
     }
     if (current) {
-      const moved = fields.fields.find((field) => !same(current.values[field], fields.after[field]));
-      if (moved) check = changedSince(labels[moved], current.values[moved], moved, names);
+      const moved = fields.fields.find((field) => !hiddenByColumn(field, fields.fields) && !same(current.values[field], fields.after[field]));
+      if (updateEntity === "task" && columnRemoved(fields.fields, fields.before, names)) check = COLUMN_REMOVED;
+      else if (moved) check = moved === "columnId" ? changedSince(labels[moved], current.values.columnName, "columnName", names) : changedSince(labels[moved], current.values[moved], moved, names);
       else if (current.archivedAt) check = `Can't undo: ${entityName} is archived.`;
       else if (repeatMove && (await stateMoved(db, repeatMove))) check = REPEAT_CHANGED;
       else if (updateEntity === "task" && fields.fields.includes("docIds") && record(changes?.movedFrom)) check = movedDocsReason(record(changes?.movedFrom));
@@ -731,10 +763,11 @@ async function describeById(db: Db, actor: Actor, id: string, provenance: Proven
 
 export async function describeUndo(actor: Actor, auditEventId: string) {
   return withActor(actor, async (db) => {
-    const { described } = await describeAction(db, actor, auditEventId, { operation: "undo_change" });
+    const { event, described } = await describeAction(db, actor, auditEventId, { operation: "undo_change" });
+    const by = auditWho(event);
     return described.plan.ok
-      ? { summary: described.summary, canUndo: true, restores: described.plan.restores }
-      : { summary: described.summary, canUndo: false, reason: described.plan.reason };
+      ? { summary: described.summary, canUndo: true, restores: described.plan.restores, by }
+      : { summary: described.summary, canUndo: false, reason: described.plan.reason, by };
   });
 }
 
@@ -894,6 +927,7 @@ export async function listRecentChanges(actor: Actor, options: { limit?: number;
         summary: described.summary,
         canUndo: described.plan.ok,
         ...(described.plan.ok ? { restores: described.plan.restores } : { reason: described.plan.reason }),
+        by: auditWho(event),
       });
     }
     return changes;
