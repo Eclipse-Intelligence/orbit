@@ -416,6 +416,7 @@ export type Task = {
   completedAt: string | null;
   status: TaskStatus;
   checklist: TaskChecklistCount;
+  withAgent?: TaskWithAgent | null;
   priority: TaskPriority;
   ownerId: string | null;
   ownerName: string | null;
@@ -476,6 +477,12 @@ export type TaskRepeat = {
 };
 
 export type TaskChecklistCount = { done: number; total: number };
+
+export const TASK_AGENT_STATES = ["queued", "working", "needs_you", "failed", "offline", "stopped", "looks_done"] as const;
+
+export type TaskAgentState = (typeof TASK_AGENT_STATES)[number];
+
+export type TaskWithAgent = { state: TaskAgentState; since: string | null; forUserId: string | null; forName: string | null };
 
 export type TaskChecklistItem = {
   id: string;

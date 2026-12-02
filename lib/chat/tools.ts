@@ -4,7 +4,7 @@ import { checkChatPost, getConversation, listChatPeople, listConversations, list
 import { searchChat } from "@/lib/crm/chat-search";
 import { CrmError } from "@/lib/crm/errors";
 import type { UserActor } from "@/lib/crm/types";
-import type { Writer } from "@/lib/authorship";
+import { actorWriter, type Writer } from "@/lib/authorship";
 
 export type ChatTargetInput = { conversationId?: string | null; person?: string | null; threadId?: string | null };
 
@@ -207,11 +207,11 @@ export async function postChat(actor: UserActor, input: ChatTargetInput & { text
   return { posted: !posted.duplicate, duplicate: posted.duplicate, conversationId: posted.message.conversationId, message: chatMessage(posted.message) };
 }
 
-export async function reactChat(actor: UserActor, input: { messageId?: string | null; emoji: unknown; remove?: boolean }) {
+export async function reactChat(actor: UserActor, input: { messageId?: string | null; emoji: unknown; remove?: boolean }, options: { writer?: Writer | null } = {}) {
   if (!given(input.messageId)) throw new CrmError("invalid_input", "Pass the id of the message to react to.", 400, { field: "messageId" });
   const emoji = chatEmoji(input.emoji) ?? emojiByCode(input.emoji);
   if (!emoji) throw new CrmError("invalid_input", "Use one emoji, such as 👍 or :thumbsup:.", 400, { field: "emoji" });
   chatOnly(await messageKind(actor, input.messageId));
-  const reacted = await reactToMessage(actor, input.messageId, emoji, { want: !input.remove });
+  const reacted = await reactToMessage(actor, input.messageId, emoji, { want: !input.remove, writer: options.writer !== undefined ? options.writer : actorWriter(actor) });
   return { changed: reacted.changed, messageId: reacted.messageId, emoji, reactions: chatReactions(reacted.reactions) };
 }

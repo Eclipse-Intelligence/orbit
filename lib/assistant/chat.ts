@@ -161,7 +161,7 @@ export type MessageRow = {
 
 type Steering = "waiting" | "folded";
 
-type ConversationRow = {
+export type ConversationRow = {
   id: string;
   title: string;
   model: string;
@@ -172,7 +172,16 @@ type ConversationRow = {
   turn_until?: Date | string | null;
   email?: boolean;
   agent_provider?: AgentProvider | null;
+  task_id?: string | null;
 };
+
+const NO_CHAT = () => new CrmError("not_found", "Conversation not found.", 404);
+
+async function readChat(db: Db, actor: UserActor, id: string) {
+  const conversation = await readConversation(db, actor, id);
+  if (conversation.task_id) throw NO_CHAT();
+  return conversation;
+}
 
 function summary(row: ConversationRow): ConversationSummary {
   return {
@@ -227,7 +236,7 @@ function parseArgs(raw: string) {
 }
 
 export const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, files, page_context, turn_context, steering, model, created_at";
-const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until, agent_provider";
+export const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until, agent_provider, task_id";
 const EMAIL_MARK = "exists (select 1 from crm.agent_mail_threads t where t.conversation_id = crm.assistant_conversations.id) as email";
 
 export async function readConversation(db: Db, actor: UserActor, id: string) {
@@ -321,7 +330,7 @@ export async function listConversations(actor: UserActor): Promise<ConversationS
   return withActor(actor, async (db) => {
     const result = await db.query<ConversationRow>(
       `select ${CONVERSATION_COLUMNS}, ${EMAIL_MARK} from crm.assistant_conversations
-       where user_id = $1 and workspace_id = $2 and archived_at is null
+       where user_id = $1 and workspace_id = $2 and archived_at is null and task_id is null
        order by updated_at desc limit 100`,
       [actor.userId, actor.workspaceId],
     );
@@ -365,13 +374,13 @@ function workingState(all: MessageRow[], conversation: ConversationRow, job: Job
 
 export async function getConversation(actor: UserActor, id: string) {
   const before = await withActor(actor, async (db) => {
-    await readConversation(db, actor, id);
+    await readChat(db, actor, id);
     return readMessages(db, id);
   });
   await expireStaleConversationJobs(actor, id);
   await settleStuckActions(actor, before);
   return withActor(actor, async (db) => {
-    const conversation = await readConversation(db, actor, id);
+    const conversation = await readChat(db, actor, id);
     const messages = await readMessages(db, id);
     const job = await db.query<JobProgress>(
       `select status, created_at, claimed_at, events from crm.ai_companion_jobs
@@ -397,7 +406,7 @@ export async function getConversation(actor: UserActor, id: string) {
 export async function deleteConversation(actor: UserActor, id: string, fetchImpl: typeof fetch = fetch) {
   const removeConversation = (db: Db) => db.query("delete from crm.assistant_conversations where id = $1", [id]);
   const whole = await withActor(actor, async (db) => {
-    await readConversation(db, actor, id);
+    await readChat(db, actor, id);
     const files = await db.query<{ id: string }>("delete from crm.chat_files where conversation_id = $1 returning id", [id]);
     await removeConversation(db);
     if (!(await removeChatObjects(files.rows.map((row) => row.id), fetchImpl))) throw new KeptForSweep();
@@ -408,7 +417,7 @@ export async function deleteConversation(actor: UserActor, id: string, fetchImpl
   });
   if (whole) return;
   await withActor(actor, async (db) => {
-    await readConversation(db, actor, id);
+    await readChat(db, actor, id);
     await removeConversation(db);
   });
 }
@@ -422,7 +431,7 @@ async function openConversation(
 ) {
   return withActor(actor, async (db) => {
     if (input.conversationId) {
-      const current = await readConversation(db, actor, input.conversationId);
+      const current = await readChat(db, actor, input.conversationId);
       const was = chatProvider(current);
       const now = agentProvider(input.model);
       if (was && now && was !== now) throw new AssistantError(was === "claude" ? KEEPS_CLAUDE : KEEPS_CHATGPT);
@@ -957,11 +966,33 @@ async function followCompanionJob(
         queuedNotice = true;
         continue;
       }
-      await cancelCompanionJob(actor, jobId);
+      await cancelCompanionJob(actor, jobId, "expired");
       throw new AssistantError("Orbit Agent on your Mac isn't picking up. Check it's still running, then try again.");
     }
   }
   emit({ type: "waiting", message: "Still working on your Mac." });
+}
+
+export async function taskRunJob(actor: UserActor, conversation: ConversationRow, fetchImpl?: typeof fetch) {
+  const chosen = assistantModel(conversation.model);
+  const provider = chatProvider(conversation);
+  if (!chosen || !provider) throw new AssistantError(RETIRED_MODEL);
+  const prompt = await promptFor(actor, conversation, { fetchImpl });
+  return {
+    request: {
+      provider,
+      ...(prompt.steady ? {} : { steady: false }),
+      model: chosen.apiModel,
+      effort: conversation.reasoning as Effort,
+      webSearch: conversation.web_search,
+      system: prompt.system,
+      tools: companionTools(prompt.tools),
+    },
+    options: {
+      taskRun: true,
+      switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, mcp: prompt.tools.mcp === true },
+    },
+  };
 }
 
 export type HeadlessTurn = { agentMailId: string; queued?: (job: { jobId: string; online: boolean }) => void };
@@ -999,7 +1030,7 @@ export async function lastChatSettings(actor: UserActor): Promise<{ model: strin
       `select c.model, c.reasoning
        from crm.assistant_messages m
        join crm.assistant_conversations c on c.id = m.conversation_id
-       where m.user_id = $1 and m.role = 'user' and c.user_id = $1
+       where m.user_id = $1 and m.role = 'user' and c.user_id = $1 and c.task_id is null
          and not exists (select 1 from crm.agent_mail_threads t where t.conversation_id = c.id)
        order by m.created_at desc
        limit 1`,
@@ -1094,7 +1125,7 @@ export async function sendMessage(
     );
   }
   if (input.steer && input.conversationId && !options.headless) {
-    const conversation = await withActor(actor, (db) => readConversation(db, actor, input.conversationId!));
+    const conversation = await withActor(actor, (db) => readChat(db, actor, input.conversationId!));
     emit({ type: "conversation", conversation: summary(conversation) });
     const page = await readPage(actor, input.page, message);
     const stopped = await stoppedTurn(actor, conversation);
@@ -1152,7 +1183,7 @@ async function readPage(actor: UserActor, page: unknown, message: string) {
 }
 
 export async function resumeConversation(actor: UserActor, conversationId: string, emit: Emit, options: TurnOptions) {
-  const conversation = await withActor(actor, (db) => readConversation(db, actor, conversationId));
+  const conversation = await withActor(actor, (db) => readChat(db, actor, conversationId));
   emit({ type: "conversation", conversation: summary(conversation) });
   const ran = await runTurns(actor, conversation, emit, options, "steers");
   if (!ran && (await steersReady(actor, conversationId))) emit({ type: "waiting", message: "Still working." });

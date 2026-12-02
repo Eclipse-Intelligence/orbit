@@ -365,7 +365,7 @@ function outcomeIdFor(actor: UserActor, taskId: string, activityId: string, key:
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
 }
 
-export async function closeTaskFromOffer(actor: Actor, taskId: string, input: { activityId: string; idempotencyKey?: string | null }): Promise<SavedOutcome> {
+export async function closeTaskFromOffer(actor: Actor, taskId: string, input: { activityId: string; idempotencyKey?: string | null; source?: string }): Promise<SavedOutcome> {
   if (actor.type !== "user") throw new CrmError("forbidden", "Only a person can close a task from Looks done.", 403);
   if (!isUuid(taskId)) throw new CrmError("not_found", "Task not found.", 404);
   if (typeof input.activityId !== "string" || !isUuid(input.activityId)) throw new CrmError("invalid_input", "activityId must be an activity id from looksDone.", 400, { field: "activityId" });
@@ -376,7 +376,7 @@ export async function closeTaskFromOffer(actor: Actor, taskId: string, input: { 
   const gone = () => new CrmError("conflict", "That task has no open Looks done offer for that activity.", 409, { field: "activityId" });
   if (!offer && !key) throw gone();
   try {
-    return await completeTaskWithOutcome(actor, taskId, { outcomeId, note: offer?.note ?? "", kind: null, next: null, activityId });
+    return await completeTaskWithOutcome(actor, taskId, { outcomeId, note: offer?.note ?? "", kind: null, next: null, activityId }, input.source ? { source: input.source } : {});
   } catch (error) {
     if (error instanceof CrmError && error.details?.field === "offer") throw gone();
     throw error;

@@ -299,6 +299,10 @@ export function taskDetailLines(found: TaskDetail, lead: string): Lines {
       `The user can't change that task${task.archivedAt ? " (it is archived)" : ": only its assignee or its creator can"}. Don't propose update_task on it; offer what they can do instead, such as logging the activity or a new task.`,
     );
   }
+  if (task.withAgent) {
+    const person = found.agentForViewer ? "the user" : quoted(task.withAgent.forName, "a former member");
+    lines.push(`It is with Orbit Agent for ${person} (withAgent state ${task.withAgent.state}). Only ${person === "the user" ? "the user" : "that person"} can hand it over, stop it or approve its changes.`);
+  }
   const description = text(task.description);
   if (description) lines.push(`Task detail: ${description}`);
   const about: string[] = [];

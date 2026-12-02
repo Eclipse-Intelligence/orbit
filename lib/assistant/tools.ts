@@ -4251,7 +4251,7 @@ const TOOL_LIST: AssistantTool[] = [
         if (!completing || !optionalStr(args.taskId) || !onlyClosing) {
           throw new CrmError("invalid_input", "To close a task from looksDone, send only taskId, completed true and activityId.", 400, { field: "activityId" });
         }
-        const closed = await closeTaskFromOffer(actor, str(args.taskId), { activityId: str(args.activityId), idempotencyKey: context.callId ? keyFor(context.callId) : null });
+        const closed = await closeTaskFromOffer(actor, str(args.taskId), { activityId: str(args.activityId), idempotencyKey: context.callId ? keyFor(context.callId) : null, source: provenanceSource().source });
         await pushIfLinked(actor, closed.task);
         return { task: withTask(closed.task), closedFromLooksDone: true };
       }

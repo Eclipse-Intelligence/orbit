@@ -8,6 +8,7 @@ import { Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, S
 import { MemberAvatar, type AssignableMember } from "@/components/crm/assignee-picker";
 import { canChangeTaskAs } from "@/components/crm/task-fields";
 import { TagChip } from "@/components/crm/tags";
+import { TaskRunBadgeMark } from "@/components/crm/task-run-chip";
 import type { Viewer } from "@/components/crm/viewer";
 import { setTaskStatusAction, type MoveResult } from "@/app/(crm)/tasks/board";
 import { TASK_COLUMNS, type TaskColumn } from "@/lib/crm/task-status";
@@ -410,6 +411,7 @@ function BoardTaskCard({
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }) {
   const finished = column === "done";
+  const agent = finished ? null : (task.withAgent ?? null);
   const due = task.dueAt && !finished ? taskDueState(task.dueAt, now) : null;
   const owner = task.ownerId ? (members.find((member) => member.id === task.ownerId) ?? { id: task.ownerId, name: task.ownerName ?? "Former member" }) : null;
   const shownTags = tags.slice(0, 3);
@@ -464,8 +466,13 @@ function BoardTaskCard({
             <UsersIcon aria-hidden className="size-3 text-(--tag-blue-text)" />
           </span>
         )}
+        {agent && (
+          <span className="ml-auto inline-flex">
+            <TaskRunBadgeMark agent={agent} viewerId={viewer.id} />
+          </span>
+        )}
         {owner && (
-          <span className="ml-auto inline-flex" title={`Assignee: ${owner.name}`}>
+          <span className={cn("inline-flex", !agent && "ml-auto")} title={agent ? `Orbit Agent for ${agent.forName ?? owner.name}` : `Assignee: ${owner.name}`}>
             <MemberAvatar member={owner} viewerId={viewer.id} size="xs" />
             <span className="sr-only">Assignee: {owner.name}</span>
           </span>

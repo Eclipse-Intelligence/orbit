@@ -356,7 +356,8 @@ function alreadySaved() {
   return new CrmError("conflict", "What happened on this task is already saved.", 409);
 }
 
-export async function completeTaskWithOutcome(actor: UserActor, taskId: string, input: TaskOutcome): Promise<SavedOutcome> {
+export async function completeTaskWithOutcome(actor: UserActor, taskId: string, input: TaskOutcome, options: { source?: string } = {}): Promise<SavedOutcome> {
+  const source = options.source ?? "task_outcome";
   assertScope(actor.scopes, "tasks:write");
   if (!isUuid(taskId)) throw notFound("task");
   const outcome = cleanOutcome(input);
@@ -389,7 +390,7 @@ export async function completeTaskWithOutcome(actor: UserActor, taskId: string, 
     }
     const done = task.completedAt
       ? task
-      : (await updateTaskInDb(db, actor, taskId, { completed: true }, { operation: "complete_task", source: "task_outcome" })).task;
+      : (await updateTaskInDb(db, actor, taskId, { completed: true }, { operation: "complete_task", source })).task;
     const saved = await db.query(
       `select 1 from crm.task_outcomes o join crm.tasks t on t.id = o.task_id and o.completed_at = t.completed_at where t.id = $1`,
       [task.id],
@@ -402,7 +403,7 @@ export async function completeTaskWithOutcome(actor: UserActor, taskId: string, 
         db,
         actor,
         { type: outcome.kind ?? "note", title, body: outcome.note === title ? null : outcome.note, ...links, metadata: { source: "task", taskId: task.id } },
-        { operation: "log_activity", source: "task_outcome" },
+        { operation: "log_activity", source },
       );
       activityId = activity.id;
     }
@@ -413,7 +414,7 @@ export async function completeTaskWithOutcome(actor: UserActor, taskId: string, 
         db,
         actor,
         { title: outcome.next.title, dueAt: outcome.next.dueAt, ...links, ownerId, priority: "normal" },
-        { operation: "create_task", source: "task_outcome" },
+        { operation: "create_task", source },
       );
       if (task.clickupListId) {
         await db.query("update crm.tasks set clickup_list_id = $2 where id = $1", [next.id, task.clickupListId]);

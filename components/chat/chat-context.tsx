@@ -12,6 +12,7 @@ import { chatLabel, type ChatAttachment, type ChatConversation, type ChatMessage
 import type { Mention } from "@/lib/mentions";
 import { personParticipant } from "@/lib/docs/participants";
 import { cn } from "@/lib/utils";
+import { ActorMark } from "@/components/assistant/agent-mark";
 
 export type ChatWorkspace = { id: string; name: string };
 
@@ -61,9 +62,13 @@ export function AvatarStack({ people, size = "xs", ringClass }: { people: ChatPe
   if (people.length === 0) return null;
   return (
     <span aria-hidden className="flex items-center -space-x-1">
-      {people.map((person) => (
-        <ChatAvatar key={person.id} person={person} size={size} ring className={cn(ringClass)} />
-      ))}
+      {people.map((person) =>
+        person.agent ? (
+          <ActorMark key={`${person.id}:${person.agent.kind}:${person.agent.name}`} kind={person.agent.kind} name={person.agent.name} size={size === "xs" ? "xs" : "sm"} decorative className={cn("ring-background ring-2", ringClass)} />
+        ) : (
+          <ChatAvatar key={person.id} person={person} size={size} ring className={cn(ringClass)} />
+        ),
+      )}
     </span>
   );
 }

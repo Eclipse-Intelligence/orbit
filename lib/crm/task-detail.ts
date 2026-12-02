@@ -22,6 +22,7 @@ export type TaskDetail = {
   readOnly: boolean;
   canChange: boolean;
   assignedToViewer: boolean;
+  agentForViewer: boolean;
   contact: (TaskPerson & { source: string | null }) | null;
   company: { id: string; name: string; phone: string | null; source: string | null } | null;
   opportunity: { id: string; name: string; stage: string | null; status: string; value: string | null; currency: string; linked: boolean } | null;
@@ -89,6 +90,7 @@ export async function taskDetailWithBasisInDb(db: Db, home: Actor, task: Task, v
     readOnly,
     canChange: !readOnly && !task.archivedAt && hasScope(home.scopes, "tasks:write") && canChangeTask(home, task),
     assignedToViewer: home.type === "user" && task.ownerId === home.userId,
+    agentForViewer: home.type === "user" && Boolean(task.withAgent) && task.withAgent?.forUserId === home.userId,
     contact: task.contactId
       ? { id: task.contactId, name: task.contactName ?? task.contactEmail ?? "Unnamed person", jobTitle: task.contactJobTitle, phone: task.contactPhone, email: task.contactEmail, source: sources.contact }
       : null,

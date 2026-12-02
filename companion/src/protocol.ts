@@ -4,6 +4,8 @@ export const AGENT_VERSION_HEADER = "x-orbit-agent-version";
 
 export const MINIMUM_AGENT_VERSION = "2.2.1";
 
+export const TASK_RUN_AGENT_VERSION = "2.3.0";
+
 export type AgentProvider = "claude" | "codex";
 
 export type AgentAccounts = { claude?: boolean; codex?: boolean; codexApiKey?: boolean };
@@ -43,7 +45,7 @@ export type CompanionRequest = {
   granted: GrantedPermission[];
 };
 
-export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; sessionPending?: boolean; clearsThread?: boolean; request: CompanionRequest };
+export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; sessionPending?: boolean; clearsThread?: boolean; taskRun?: true; request: CompanionRequest };
 
 export type CompanionImage = { fileId: string; name: string; mediaType: string; url: string };
 

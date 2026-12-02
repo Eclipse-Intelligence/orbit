@@ -991,6 +991,8 @@ export default function TaskFields({
   tagged,
   layout,
   extra,
+  assigneeExtra,
+  assigneeFor = null,
   tagging,
   done = false,
   onDeleted,
@@ -1001,6 +1003,8 @@ export default function TaskFields({
   tagged: string[];
   layout: "panel" | "row";
   extra?: ReactNode;
+  assigneeExtra?: ReactNode;
+  assigneeFor?: string | null;
   tagging?: TaskTagging;
   done?: boolean;
   onDeleted?: () => void;
@@ -1045,7 +1049,27 @@ export default function TaskFields({
       {extra}
       <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-2.5 max-md:grid-cols-[5.5rem_minmax(0,1fr)] [@media(pointer:coarse)]:gap-y-4">
         <Field label="Assignee">
-          <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+          {assigneeExtra ? (
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+              {assigneeExtra}
+              {assigneeFor ? (
+                <>
+                  <span className="caption-style text-subtle">
+                    for {assigneeFor}
+                    {team ? " ·" : ""}
+                  </span>
+                  {team && <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />}
+                </>
+              ) : (
+                <>
+                  <span className="caption-style text-subtle">for</span>
+                  <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+                </>
+              )}
+            </span>
+          ) : (
+            <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+          )}
         </Field>
         <Field label="Due">
           <DueChips details={details} layout="panel" />

@@ -8,7 +8,7 @@ import { hashToken } from "@/lib/crm/tokens";
 import type { UserActor } from "@/lib/crm/types";
 import { query } from "@/lib/db/pool";
 import { PAIR_FIRST } from "@/lib/assistant/models";
-import { AGENT_VERSION_HEADER, MINIMUM_AGENT_VERSION, type AgentAccounts } from "@/companion/src/protocol";
+import { AGENT_VERSION_HEADER, MINIMUM_AGENT_VERSION, TASK_RUN_AGENT_VERSION, type AgentAccounts } from "@/companion/src/protocol";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -22,6 +22,7 @@ export type CompanionSummary = {
   lastSeenAt: string | null;
   online: boolean;
   outdated: boolean;
+  taskRuns: boolean;
   accounts: AgentAccounts;
   rules: SavedRule[];
   rulesOmitted: number;
@@ -90,6 +91,7 @@ function summary(row: CompanionRow, now = Date.now()): CompanionSummary {
     lastSeenAt: lastSeen,
     online: Boolean(lastSeen && now - new Date(lastSeen).getTime() < ONLINE_WINDOW_MS),
     outdated: versionBefore(row.version, MINIMUM_AGENT_VERSION),
+    taskRuns: !versionBefore(row.version, TASK_RUN_AGENT_VERSION),
     accounts: reportedAccounts(row.accounts ?? {}),
     rulesOmitted: typeof row.accounts?.rulesOmitted === "number" && row.accounts.rulesOmitted > 0 ? row.accounts.rulesOmitted : 0,
     rules: (() => {

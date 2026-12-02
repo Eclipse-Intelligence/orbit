@@ -15,6 +15,7 @@ export type TaskActivityItem = {
   kind: ActorKind;
   askedBy: string | null;
   text: string;
+  created?: true;
 };
 
 type AuditRow = {
@@ -141,7 +142,7 @@ export async function taskActivityInDb(db: Db, actor: Actor, taskId: string, lim
     const text = describe(row, names);
     if (!text) return [];
     const { kind, who, askedBy } = auditWho(row);
-    return [{ id: row.id, at: iso(row.created_at) ?? new Date(0).toISOString(), who, kind, askedBy, text }];
+    return [{ id: row.id, at: iso(row.created_at) ?? new Date(0).toISOString(), who, kind, askedBy, text, ...(row.event_type === "task.created" ? { created: true as const } : {}) }];
   });
 }
 
