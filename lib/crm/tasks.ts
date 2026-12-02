@@ -1004,6 +1004,20 @@ export async function scheduleTaskInDb(
   return applyTask(db, actor, current, prepareTask(write, "patch"), provenance, { claimSchedule: true });
 }
 
+export const AGENT_VIEW_KEPT_DAYS = 14;
+
+const ENDED_RUN_STATES = "('failed', 'offline', 'stopped')";
+
+export function agentViewSql(values: unknown[], alias = "t") {
+  values.push(new Date(Date.now() - AGENT_VIEW_KEPT_DAYS * 24 * 60 * 60 * 1000).toISOString());
+  return `${alias}.completed_at is null and exists (
+    select 1 from crm.task_agent_runs run
+    where run.task_id = ${alias}.id and (run.state not in ${ENDED_RUN_STATES} or run.changed_at >= $${values.length})
+  )`;
+}
+
+const AGENT_VIEW_ORDER = `case ar.state when 'needs_you' then 0 when 'looks_done' then 1 when 'failed' then 2 when 'offline' then 2 when 'working' then 3 when 'queued' then 4 else 5 end`;
+
 export function mineFilter(actor: Actor, values: unknown[], alias = "t") {
   if (actor.type !== "user") return null;
   values.push(actor.userId);
@@ -1086,6 +1100,8 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
     } else if (view === "completed") {
       values.push(new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString());
       where.push(`t.completed_at is not null and t.completed_at >= $${values.length}`);
+    } else if (view === "agent") {
+      where.push(agentViewSql(values));
     } else if (view !== "none") {
       where.push("t.completed_at is null");
     }
@@ -1110,7 +1126,9 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
     const order =
       view === "completed"
         ? "t.completed_at desc"
-        : `t.due_at asc nulls last,
+        : view === "agent"
+          ? `${AGENT_VIEW_ORDER}, ar.changed_at desc`
+          : `t.due_at asc nulls last,
            case t.priority when 'high' then 0 when 'normal' then 1 else 2 end,
            t.created_at asc`;
     const listed = [...values, page.limit, page.offset];
