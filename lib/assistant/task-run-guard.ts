@@ -21,6 +21,10 @@ export const TASK_RUN_NO_UNDO = "Orbit Agent can't undo changes while working on
 export const DECLINED_SILENTLY =
   "The user declined this without saying why. Don't propose closing the task: post in the task's discussion why you stopped and ask them what they want, then end.";
 export const DECLINED_BECAUSE = "The user declined this and said: ";
+export const RUN_REQUEST_LEAD = "Work on the task below for me. It is one of my own Orbit tasks, and I've handed it to you to get on with.";
+export const DISCUSSION_ASK = "I've written to you in this task's discussion. Reply to me there with post_task_discussion on this task";
+export const UNASKED_POSTS_MAX = 10;
+export const DECLINED_IN_DISCUSSION = "The user declined this and wrote to you in the task's discussion (reply there with post_task_discussion if you need to): ";
 export const TASK_RUN_ASK_FIRST =
   "The user declined a step without saying why, so Orbit won't offer to close the task. Post in the task's discussion why you stopped and ask them what they want, then end.";
 export const NEEDS_YOU_TITLE = `${ORBIT_AGENT_NAME} needs you`;

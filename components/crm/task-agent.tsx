@@ -21,7 +21,7 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
+import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunText } from "@/components/crm/task-run-chip";
 import type { Task, TaskWithAgent } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
@@ -213,7 +213,8 @@ function RunSummary({ taskId, output, busy, perform }: { taskId: string; output:
   const [draft, setDraft] = useState<string | null>(null);
   const fieldId = useId();
   const text = draft ?? output.text;
-  const parts = text.trim() ? summaryParts(text).length : 0;
+  const tooLong = text.trim().length > SUMMARY_TEXT_MAX;
+  const parts = text.trim() && !tooLong ? summaryParts(text).length : 0;
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-white/[0.04] p-3">
       <h3 className="eyebrow-style text-subtle">Only you can see this</h3>
@@ -228,6 +229,11 @@ function RunSummary({ taskId, output, busy, perform }: { taskId: string; output:
           </label>
           <Textarea id={fieldId} value={draft} disabled={busy} autoFocus onChange={(event) => setDraft(event.target.value)} className="max-h-80 min-h-32 text-[13.5px]" />
         </>
+      )}
+      {tooLong && (
+        <p role="alert" className="caption-style text-danger">
+          {SUMMARY_TOO_LONG}
+        </p>
       )}
       {parts > 1 && <p className="caption-style text-subtle">Over {SUMMARY_PART_MAX.toLocaleString("en-GB")} characters, so it posts as {parts} comments.</p>}
       <div className="flex flex-wrap gap-1.5 [@media(pointer:coarse)]:gap-3">

@@ -43,16 +43,19 @@ export function useChatActions(
   dispatch: Dispatch<ChatAction>,
   state: ChatState,
   userId: string,
-  onError: (message: string) => void,
+  onError: (message: string, options?: { sticky?: boolean }) => void,
   onNeedsShare?: (clientKey: string, needs: ChatNeedsShare) => void,
+  onDelivered?: (message: ChatMessage) => void,
 ): ChatTimelineActions {
   const latest = useRef(state);
   const errorRef = useRef(onError);
   const needsRef = useRef(onNeedsShare);
+  const deliveredRef = useRef(onDelivered);
   useLayoutEffect(() => {
     latest.current = state;
     errorRef.current = onError;
     needsRef.current = onNeedsShare;
+    deliveredRef.current = onDelivered;
   });
   const inflight = useRef(new Set<string>());
   const reads = useRef(new Map<string, string | null>());
@@ -143,7 +146,8 @@ export function useChatActions(
         const key = draftKey(userId, message.conversationId, message.parentId);
         const draft = readDraft(key);
         if (draft.text && messageBody(draft.text, draft.mentions) === message.body) writeDraft(key, { text: "", mentions: [] });
-        if (result.agentNotice) errorRef.current(result.agentNotice);
+        if (result.agentNotice) errorRef.current(result.agentNotice, { sticky: true });
+        deliveredRef.current?.(message);
         return null;
       }
       const error = "error" in result ? result.error : SEND_FAILED;

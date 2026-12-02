@@ -6,14 +6,13 @@ import type { Db } from "@/lib/db/pool";
 
 export const TASK_RUN_EVENT = "task.orbit_agent";
 
-export const TASK_RUN_ACTIONS = ["handed", "asked", "approved", "answered", "cancelled", "offered", "closed", "kept_open", "finished", "failed", "offline", "stopped", "posted_summary"] as const;
+export const TASK_RUN_ACTIONS = ["handed", "carried_on", "asked", "approved", "answered", "cancelled", "offered", "closed", "kept_open", "finished", "failed", "offline", "stopped", "posted_summary"] as const;
 
 export type TaskRunAction = (typeof TASK_RUN_ACTIONS)[number];
 
-export type TaskRunChange = { action: TaskRunAction; title?: string | null; kind?: string | null; reason?: string | null };
+export type TaskRunChange = { action: TaskRunAction; kind?: string | null; said?: string | null };
 
-const TITLE_MAX = 200;
-const REASON_MAX = 1_000;
+const SAID_MAX = 1_000;
 
 function clip(value: string | null | undefined, max: number) {
   const text = (value ?? "").replace(/\s+/g, " ").trim();
@@ -21,9 +20,8 @@ function clip(value: string | null | undefined, max: number) {
 }
 
 function cleaned(change: TaskRunChange) {
-  const title = clip(change.title, TITLE_MAX);
-  const reason = clip(change.reason, REASON_MAX);
-  return { action: change.action, ...(title ? { title } : {}), ...(change.kind ? { kind: change.kind } : {}), ...(reason ? { reason } : {}) };
+  const said = change.action === "cancelled" ? clip(change.said, SAID_MAX) : "";
+  return { action: change.action, ...(change.kind ? { kind: change.kind } : {}), ...(said ? { said } : {}) };
 }
 
 export function personDid(operation: string, source: Provenance["source"] = "web"): Provenance {

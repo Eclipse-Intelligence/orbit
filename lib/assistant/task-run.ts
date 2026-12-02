@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { answerAgentCard, declinePendingCardsInDb, type AgentAnswer } from "@/lib/assistant/agent";
 import { CONVERSATION_COLUMNS, chatDefaults, moveWaiting, taskRunJob, type AssistantAction, type ConversationRow } from "@/lib/assistant/chat";
-import { personDid, recordTaskRun, recordTaskRunInDb } from "@/lib/assistant/task-run-events";
+import { agentDid, personDid, recordTaskRun, recordTaskRunInDb } from "@/lib/assistant/task-run-events";
+import { DECLINED_IN_DISCUSSION, DISCUSSION_ASK, RUN_REQUEST_LEAD } from "@/lib/assistant/task-run-guard";
 import { RUN_UPDATE_MODEL } from "@/lib/assistant/task-run-notes";
 import { PAIR_FIRST, agentProvider } from "@/lib/assistant/models";
 import { taskDetailLines } from "@/lib/assistant/page-context";
@@ -10,7 +11,7 @@ import { fenceText, messageFence } from "@/lib/assistant/untrusted";
 import { readTaskDiscussion, postTaskDiscussion } from "@/lib/chat/task-discussion";
 import { ORBIT_NOTICE_MODEL, cancelConversationJobs, expireStaleJobs, insertCompanionJob } from "@/lib/companion/jobs";
 import { AGENT_START_COMMAND, listCompanions } from "@/lib/companion/pairing";
-import { UPDATE_FOR_TASKS, WRITING_STEP, runOwnerId, seesTaskRun, summaryParts } from "@/lib/assistant/task-run-labels";
+import { SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, WRITING_STEP, runOwnerId, seesTaskRun, summaryParts } from "@/lib/assistant/task-run-labels";
 import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound } from "@/lib/crm/errors";
@@ -49,7 +50,7 @@ export const DISCUSSION_LOOKBACK = 30;
 export const TASK_RUN_UPDATE = `${UPDATE_FOR_TASKS} Run this in Terminal: ${AGENT_START_COMMAND}`;
 
 export const TASK_RUN_REQUEST = [
-  "Work on the task below for me. It is one of my own Orbit tasks, and I've handed it to you to get on with.",
+  RUN_REQUEST_LEAD,
   "Do as much of it as you can with Orbit's tools, working as me. Every change needs my approval in Orbit, except ticking items on this task's own checklist and posting in this task's discussion, which run straight away: tick an item as soon as you've done it.",
   "Before you create any doc, note, task or record, look for one that already exists for this work: the docs linked to the task (listed below), then search_knowledge, list_tasks and search_records for its company, its contacts and its opportunity. If one exists, update it instead of making another, and say what you found.",
   "You can't complete the task. When it's done, propose update_task with completed true for it: Orbit then offers me to close it, and I decide.",
@@ -59,9 +60,7 @@ export const TASK_RUN_REQUEST = [
   "End with a short summary of what you did, what you found and anything left for me. Only I see it, until I choose to post it to the discussion.",
 ].join("\n\n");
 
-export const DISCUSSION_ASK = "I've written to you in this task's discussion. Reply to me there with post_task_discussion on this task";
-
-export const DECLINED_IN_DISCUSSION = "The user declined this and wrote to you in the task's discussion (reply there with post_task_discussion if you need to): ";
+export { DECLINED_IN_DISCUSSION, DISCUSSION_ASK };
 
 export const MAC_OFFLINE_REASON = "Orbit Agent on your Mac stopped answering.";
 
@@ -193,7 +192,11 @@ async function refreshModel(db: Db, conversation: ConversationRow, settings: Set
   );
 }
 
-type RunStart = { said?: Said | null; provenance: Provenance; fetchImpl?: typeof fetch };
+async function dropRunUpdates(db: Db, conversationId: string) {
+  await db.query("delete from crm.assistant_messages where conversation_id = $1 and role = 'user' and steering = 'waiting' and model = $2", [conversationId, RUN_UPDATE_MODEL]);
+}
+
+type RunStart = { said?: Said | null; provenance: Provenance; carriedOn?: boolean; fetchImpl?: typeof fetch };
 
 async function startRun(home: UserActor, task: Task, start: RunStart) {
   const companions = await listCompanions(home);
@@ -217,7 +220,7 @@ async function startRun(home: UserActor, task: Task, start: RunStart) {
        values ($1, $2, $3, $4, 'user', $5, $6)`,
       [messageId, current.id, home.workspaceId, home.userId, requestText(start.said), context],
     );
-    await db.query("delete from crm.assistant_messages where conversation_id = $1 and role = 'user' and steering = 'waiting' and model = $2", [current.id, RUN_UPDATE_MODEL]);
+    await dropRunUpdates(db, current.id);
     await moveWaiting(db, current.id, null);
     await db.query("update crm.assistant_conversations set updated_at = now(), stopped_at = null where id = $1", [current.id]);
     await db.query(
@@ -225,7 +228,7 @@ async function startRun(home: UserActor, task: Task, start: RunStart) {
       [task.id, home.userId],
     );
     await insertCompanionJob(db, home, current.id, job.request, job.options);
-    await recordTaskRunInDb(db, home, task.id, { action: "handed" }, start.provenance);
+    await recordTaskRunInDb(db, home, task.id, { action: start.carriedOn ? "carried_on" : "handed" }, start.provenance);
     return true;
   });
 }
@@ -250,7 +253,7 @@ async function reachRun(home: UserActor, taskId: string, said: Said, provenance:
     if (!job) return null;
     const declined = job.status === "running" ? await declinePendingCardsInDb(db, conversation.id, job.id, `${DECLINED_IN_DISCUSSION}${said.text}`) : [];
     if (declined.length > 0) {
-      for (const card of declined) await recordTaskRunInDb(db, home, taskId, { action: "cancelled", title: card.title, reason: said.text }, provenance);
+      for (const card of declined) await recordTaskRunInDb(db, home, taskId, { action: "cancelled", kind: card.agent?.kind ?? null, said: said.text }, provenance);
       return "answered";
     }
     await db.query(
@@ -263,7 +266,7 @@ async function reachRun(home: UserActor, taskId: string, said: Said, provenance:
   });
 }
 
-export const AGENT_BUSY = "Couldn't reach Orbit Agent. Try again.";
+export const AGENT_BUSY = "Couldn't reach Orbit Agent. Mention it again.";
 
 export async function talkToTaskAgent(actor: UserActor, taskId: string, said: Said, options: { fetchImpl?: typeof fetch; provenance?: Provenance } = {}): Promise<Reached> {
   const home = await homeFor(actor, taskId);
@@ -291,7 +294,7 @@ export async function continueTaskRun(actor: UserActor, conversationId: string, 
   });
   if (!found?.task_id || !found.waiting) return false;
   const task = await ownTask(actor, found.task_id, { open: true });
-  return startRun(actor, task, { provenance: personDid("talk_to_task_agent"), fetchImpl: options.fetchImpl });
+  return startRun(actor, task, { provenance: agentDid("task_agent_carried_on"), carriedOn: true, fetchImpl: options.fetchImpl });
 }
 
 export function continueTaskRunLater(actor: UserActor, conversationId: string) {
@@ -314,6 +317,7 @@ export async function stopTaskRun(actor: UserActor, taskId: string) {
     const conversation = await runConversation(db, home, taskId, true);
     if (!conversation) throw new CrmError("not_found", NO_TASK_RUN, 404);
     const stopped = await cancelConversationJobs(db, conversation.id);
+    await dropRunUpdates(db, conversation.id);
     await moveWaiting(db, conversation.id, null);
     if (stopped.some((job) => job.task_run)) await recordTaskRunInDb(db, home, taskId, { action: "stopped" }, personDid("stop_task_agent"));
   });
@@ -463,20 +467,41 @@ async function markOutputSeen(home: UserActor, conversationId: string, messageId
 
 export const EMPTY_SUMMARY = "Write something to post, or Dismiss it.";
 
+export const SUMMARY_GONE = "That summary was already posted or dismissed.";
+
+async function claimOutput(home: UserActor, conversationId: string, messageId: string) {
+  return withActor(home, async (db) => {
+    const before = await db.query<{ seen: string | null }>("select task_output_seen_id as seen from crm.assistant_conversations where id = $1 for update", [conversationId]);
+    const seen = before.rows[0]?.seen ?? null;
+    if (seen === messageId) return { claimed: false, previous: seen };
+    await db.query("update crm.assistant_conversations set task_output_seen_id = $2 where id = $1", [conversationId, messageId]);
+    return { claimed: true, previous: seen };
+  });
+}
+
 export async function postTaskRunOutput(actor: UserActor, taskId: string, messageId: string, edited?: string | null) {
   const home = await homeFor(actor, taskId);
   await ownTask(home, taskId);
   const output = await runOutput(home, taskId, messageId);
   const text = (typeof edited === "string" ? edited : output.text).trim();
   if (!text) throw new CrmError("invalid_input", EMPTY_SUMMARY, 400, { field: "text" });
+  if (text.length > SUMMARY_TEXT_MAX) throw new CrmError("invalid_input", SUMMARY_TOO_LONG, 400, { field: "text" });
   const parts = summaryParts(text);
+  const claim = await claimOutput(home, output.conversationId, messageId);
+  if (!claim.claimed) throw new CrmError("conflict", SUMMARY_GONE, 409);
   let posted: Awaited<ReturnType<typeof postTaskDiscussion>> | null = null;
   const notTagged = new Set<string>();
-  for (const [index, part] of parts.entries()) {
-    posted = await postTaskDiscussion(home, { taskId, text: part, key: parts.length === 1 ? `task-run-${messageId}` : `task-run-${messageId}-${index + 1}` }, { mentions: "plain", writer: ASSISTANT_WRITER });
-    for (const name of posted.notTagged ?? []) notTagged.add(name);
+  try {
+    for (const [index, part] of parts.entries()) {
+      posted = await postTaskDiscussion(home, { taskId, text: part, key: parts.length === 1 ? `task-run-${messageId}` : `task-run-${messageId}-${index + 1}` }, { mentions: "plain", writer: ASSISTANT_WRITER });
+      for (const name of posted.notTagged ?? []) notTagged.add(name);
+    }
+  } catch (error) {
+    await withActor(home, (db) =>
+      db.query("update crm.assistant_conversations set task_output_seen_id = $3 where id = $1 and task_output_seen_id = $2", [output.conversationId, messageId, claim.previous]),
+    ).catch(() => undefined);
+    throw error;
   }
-  await markOutputSeen(home, output.conversationId, messageId);
   await recordTaskRun(home, taskId, { action: "posted_summary" }, personDid("post_task_agent_summary"));
   return { ...posted!, parts: parts.length, ...(notTagged.size > 0 ? { notTagged: [...notTagged] } : {}) };
 }

@@ -60,10 +60,6 @@ function listWords(words: string[]) {
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
-function lowerFirst(text: string) {
-  return text ? text.charAt(0).toLowerCase() + text.slice(1) : text;
-}
-
 function clipped(value: unknown, max = 200) {
   const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -71,21 +67,22 @@ function clipped(value: unknown, max = 200) {
 
 function describeRun(changes: Record<string, unknown>): string | null {
   const agent = record(changes.agent) ?? {};
-  const title = clipped(agent.title);
-  const reason = clipped(agent.reason);
+  const said = clipped(agent.said);
   switch (agent.action) {
     case "handed":
       return `Handed this to ${ORBIT_AGENT_NAME}`;
+    case "carried_on":
+      return "Carried on with what it was asked";
     case "asked":
-      if (agent.kind === "question") return title && title !== "Question" ? `Asked a question: ${title}` : "Asked a question";
+      if (agent.kind === "question") return "Asked a question";
       if (agent.kind === "plan") return "Asked to approve a plan";
-      return title ? `Asked to ${lowerFirst(title)}` : "Asked for approval";
+      return "Asked for approval";
     case "approved":
       return "Approved it";
     case "answered":
       return "Answered it";
     case "cancelled":
-      return reason ? `Cancelled it: ${reason}` : "Cancelled it";
+      return said ? `Cancelled it in the discussion: ${said}` : "Cancelled it";
     case "offered":
       return "Offered to close the task";
     case "closed":
@@ -95,7 +92,7 @@ function describeRun(changes: Record<string, unknown>): string | null {
     case "finished":
       return "Finished";
     case "failed":
-      return reason ? `Couldn't finish: ${reason}` : "Couldn't finish";
+      return "Couldn't finish";
     case "offline":
       return "Stopped: Mac offline";
     case "stopped":

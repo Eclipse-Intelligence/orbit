@@ -24,18 +24,21 @@ import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { postTaskDiscussion, readTaskDiscussion } from "@/lib/chat/task-discussion";
 import { failCompanionJob } from "@/lib/companion/jobs";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
-import { chatWorkSettled, editMessage, openDiscussion, postFromWeb } from "@/lib/crm/chat";
+import { chatWorkSettled, editMessage, openDiscussion, postFromWeb, postMessage } from "@/lib/crm/chat";
+import { listRecentChanges, undoAuditEvent } from "@/lib/crm/undo";
+import { taskDiscussionPosted } from "@/lib/assistant/task-talk";
+import { createRepeatingTask } from "@/lib/crm/task-series";
 import { CrmError } from "@/lib/crm/errors";
-import { scopesForRole } from "@/lib/crm/scopes";
+import { SCOPES, scopesForRole } from "@/lib/crm/scopes";
 import { taskActivity } from "@/lib/crm/task-activity";
 import { changeTaskChecklist } from "@/lib/crm/task-checklist";
-import { addTaskParticipants, createTask, updateTask } from "@/lib/crm/tasks";
+import { addTaskParticipants, completeTask, createTask, reopenTask, updateTask } from "@/lib/crm/tasks";
 import type { UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { createWebhook } from "@/lib/crm/webhooks";
 import { createWorkspace } from "@/lib/crm/workspaces";
 import { createDoc } from "@/lib/docs/store";
 import { getAdminPool, getPool } from "@/lib/db/pool";
-import { createUser, resetDatabase, useServerlessPool } from "./helpers";
+import { createAgent, createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
 import { claimJob, pairMac } from "./agent-helpers";
 
 const PROVENANCE = { operation: "test", source: "web" } as const;
@@ -197,8 +200,8 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     assert.equal((await taskRunView(mark, created.id))?.state, "working");
     assert.equal((await userRows(created.id)).filter((row) => row.steering === "waiting").length, 0, "the comment went with Cancel, not as another message");
     const lines = await activity(mark, created.id);
-    assert.ok(lines.includes("Mark Ridgeon cancelled it: @Orbit Agent there's already a brief, update that one."), lines.join("\n"));
-    assert.ok(lines.some((entry) => /^Orbit Agent asked to .*\(asked by Mark Ridgeon\)$/.test(entry)), lines.join("\n"));
+    assert.ok(lines.includes("Mark Ridgeon cancelled it in the discussion: @Orbit Agent there's already a brief, update that one."), lines.join("\n"));
+    assert.ok(lines.includes("Orbit Agent asked for approval (asked by Mark Ridgeon)"), lines.join("\n"));
     await stopTaskRun(mark, created.id);
   });
 
@@ -226,6 +229,9 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     const input = await next.open(true);
     assert.match(input.messages.map((message) => message.text).join("\n"), /and check parking/);
     assert.equal(await continueTaskRun(mark, work.job.conversationId), false, "nothing is left waiting");
+    const lines = await activity(mark, created.id);
+    assert.equal(lines[0], "Orbit Agent carried on with what it was asked (asked by Mark Ridgeon)");
+    assert.equal(lines.filter((line) => line === "Mark Ridgeon handed this to Orbit Agent").length, 1, "the restart isn't put down as the owner handing it over again");
     await stopTaskRun(mark, created.id);
   });
 
@@ -246,26 +252,99 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     assert.equal((await sql("select 1 from crm.notifications where user_id = $1 and title like '%asked Orbit Agent%'", [sam.userId])).length, 0);
   });
 
-  it("never runs anything from a quote, an edit, the assistant, a token or the agent's own post", async () => {
+  it("never runs anything from a quote, code, an edit, a shared message, the assistant, a token, a workspace agent or a workflow", async () => {
     const created = await task(mark, "Follow up Brightline proposal");
     await say(mark, created.id, `> ${mention("from an old note")}`);
+    await say(mark, created.id, `\`${mention("in code")}\``);
+    await say(mark, created.id, `\`\`\`\n${mention("in a code block")}\n\`\`\``);
     const plain = await say(mark, created.id, "Draft for later");
     await editMessage(mark, plain.message.id, mention("now do it"), { format: "markdown" });
     await postTaskDiscussion(mark, { taskId: created.id, text: mention("assistant wrote this") }, { mentions: "tag", writer: ASSISTANT_WRITER });
     const token: UserActor = { ...mark, token: { id: randomUUID(), name: "Zapier" } };
     await postTaskDiscussion(token, { taskId: created.id, text: mention("token wrote this") }, { mentions: "plain" });
+    const { conversationId } = await openDiscussion(mark, { kind: "task", id: created.id });
+    await assert.rejects(postFromWeb(mark, { conversationId, body: mention("shared"), format: "plain", clientKey: randomUUID(), quotedMessageId: plain.message.id }), refusal("invalid_input"));
+    await postMessage(mark, { conversationId, body: mention("from a workflow"), format: "markdown", clientKey: randomUUID() }, { viaWorkflowId: randomUUID() }).catch(() => undefined);
+    const robot = (await createAgent(mark.workspaceId, [...SCOPES].filter((scope) => scope !== "admin"), "Zap robot")).actor;
+    const robots = (await createTask(robot, { title: "Robot task", ownerId: mark.userId }, { provenance: PROVENANCE })).body.task;
+    const said = await say(mark, robots.id, "hello");
+    assert.equal(await taskDiscussionPosted(robot, { taskId: robots.id, message: said.message, body: mention("robot wrote this"), format: "markdown", writer: null, quoted: false, workflow: false }), null);
+    await chatWorkSettled();
     assert.equal((await jobs(created.id)).length, 0);
+    assert.equal((await jobs(robots.id)).length, 0);
+  });
+
+  it("starts one run from a send retried with the same key", async () => {
+    const created = await task(mark, "Retry me");
+    const { conversationId } = await openDiscussion(mark, { kind: "task", id: created.id });
+    const clientKey = randomUUID();
+    const first = await postFromWeb(mark, { conversationId, body: mention("go"), format: "markdown", clientKey });
+    const again = await postFromWeb(mark, { conversationId, body: mention("go"), format: "markdown", clientKey });
+    assert.equal(again.duplicate, true);
+    assert.equal(again.message.id, first.message.id);
+    assert.equal((await jobs(created.id)).length, 1);
+    assert.equal((await userRows(created.id)).filter((row) => row.content.includes("@Orbit Agent go")).length, 1);
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("never steers or answers a run from a colleague's mention, even while it works or a card waits", async () => {
+    const { created, work } = await working("Colleague tries to steer");
+    await say(sam, created.id, mention("stop and do something else"));
+    assert.equal((await userRows(created.id)).filter((row) => row.model === null && row.steering === "waiting").length, 0);
+    await work.ask({ toolUseId: "colleague-card", toolName: "mcp__orbit__create_task", input: { title: "Keep me" } });
+    const post = await say(sam, created.id, mention("cancel that"));
+    assert.equal(post.agentNotice, "Orbit Agent works for Mark on this task.");
+    assert.equal((await taskRunView(mark, created.id))?.state, "needs_you", "the card still waits for the owner");
+    assert.equal((await work.wait("colleague-card")).decision, null);
+    assert.equal((await live(created.id)).length, 1);
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("needs a card for the agent's post when the owner hasn't written to it in this run", async () => {
+    const { created, work } = await working("Unasked post");
+    const asked = await work.ask({ toolUseId: "unasked-1", toolName: "mcp__orbit__post_task_discussion", input: { taskId: created.id, text: "Nobody asked me" } });
+    assert.equal(asked.decision, null);
+    assert.equal((await readTaskDiscussion(mark, { taskId: created.id })).messages!.length, 0);
+    await say(mark, created.id, mention("now you can reply"));
+    const replied = await work.ask({ toolUseId: "unasked-2", toolName: "mcp__orbit__post_task_discussion", input: { taskId: created.id, text: "Thanks" } });
+    assert.deepEqual(replied.decision, { behavior: "allow" }, "a steer by mention lets it reply");
+    await stopTaskRun(mark, created.id);
+    await say(mark, created.id, "plain comment, no mention");
+    await handTaskToAgent(mark, created.id);
+    const next = await claimJob(auth);
+    await next.open(true);
+    const later = await next.ask({ toolUseId: "unasked-3", toolName: "mcp__orbit__post_task_discussion", input: { taskId: created.id, text: "Old mention doesn't count" } });
+    assert.equal(later.decision, null, "a mention from an earlier run doesn't carry over");
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("lets the agent post at most 10 times a run without a card", async () => {
+    const created = await task(mark, "Chatty run");
+    await say(mark, created.id, mention("talk to me"));
+    const work = await claimJob(auth);
+    await work.open();
+    for (let index = 0; index < 10; index += 1) {
+      const posted = await work.ask({ toolUseId: `chat-${index}`, toolName: "mcp__orbit__post_task_discussion", input: { taskId: created.id, text: `Update ${index}` } });
+      assert.deepEqual(posted.decision, { behavior: "allow" });
+    }
+    const eleventh = await work.ask({ toolUseId: "chat-10", toolName: "mcp__orbit__post_task_discussion", input: { taskId: created.id, text: "One too many" } });
+    assert.equal(eleventh.decision, null);
+    await stopTaskRun(mark, created.id);
   });
 
   it("posts the agent's reply in the discussion as Orbit Agent asked by the owner, without a card, only on its own task, and it never retriggers", async () => {
-    const { created, work } = await working("Draft Q1 plan");
+    const created = await task(mark, "Draft Q1 plan");
+    await addTaskParticipants(mark, created.id, [sam.userId]);
+    await say(mark, created.id, mention("draft it"));
+    const work = await claimJob(auth);
+    await work.open();
     const other = await task(mark, "Another task");
     const replied = await work.ask({ toolUseId: "reply-1", toolName: "mcp__orbit__post_task_discussion", input: { taskId: created.id, text: `Found "Acme brief, Nov". ${AGENT_MENTION_TOKEN} I'll add the pricing.` } });
     assert.deepEqual(replied.decision, { behavior: "allow" });
     const elsewhere = await work.ask({ toolUseId: "reply-2", toolName: "mcp__orbit__post_task_discussion", input: { taskId: other.id, text: "Not mine" } });
     assert.equal(elsewhere.decision, null, "posting on another task still needs a card");
     const discussion = await readTaskDiscussion(sam, { taskId: created.id });
-    const posted = discussion.messages![0] as { author: { id: string | null }; text: string | null; writtenBy?: { kind: string; name: string } };
+    const posted = discussion.messages!.find((message) => message.text?.startsWith("Found")) as { author: { id: string | null }; text: string | null; writtenBy?: { kind: string; name: string } };
     assert.equal(posted.author.id, mark.userId);
     assert.deepEqual(posted.writtenBy, { kind: "assistant", name: "Orbit Agent" });
     assert.equal((await jobs(created.id)).length, 1, "its own post never starts another run");
@@ -291,7 +370,7 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     await stopTaskRun(there, away.id);
   });
 
-  it("asks rather than offering Looks done after a silent Cancel, and offers once a reason was given", async () => {
+  it("asks rather than offering Looks done after a silent Cancel, and offers once the owner has written to it", async () => {
     assert.match(TASK_RUN_REQUEST, /If I decline a step without saying why, or decline the main step of the work, don't propose closing the task/);
     assert.match(TASK_RUN_REQUEST, /search for one|look for one that already exists/);
     const { created, work } = await working("Send revised quote to Acme");
@@ -304,13 +383,25 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     await work.ask({ toolUseId: "quote-2", toolName: "mcp__orbit__create_task", input: { title: "Send the quote again" } });
     await answerTaskRunCard(mark, created.id, "quote-2", { approve: false, message: "Use the March figures" });
     assert.deepEqual((await work.wait("quote-2")).decision, { behavior: "deny", message: `${DECLINED_BECAUSE}Use the March figures` });
-    await say(mark, created.id, mention("fine, wrap up"));
     const offered = await work.ask({ toolUseId: "close-2", toolName: "mcp__orbit__update_task", input: { taskId: created.id, completed: true } });
     assert.deepEqual(offered.decision, { behavior: "deny", message: JSON.stringify({ error: TASK_RUN_OFFERED }) });
     const lines = await activity(mark, created.id);
     assert.ok(lines.includes("Mark Ridgeon cancelled it"), lines.join("\n"));
-    assert.ok(lines.includes("Mark Ridgeon cancelled it: Use the March figures"), lines.join("\n"));
+    assert.equal(lines.filter((line) => line === "Mark Ridgeon cancelled it").length, 2, lines.join("\n"));
     assert.ok(lines.includes("Orbit Agent offered to close the task (asked by Mark Ridgeon)"), lines.join("\n"));
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("offers Looks done after a silent Cancel once the owner cancels a later card by mentioning it", async () => {
+    const { created, work } = await working("Book Corvid review");
+    await work.ask({ toolUseId: "silent-1", toolName: "mcp__orbit__create_task", input: { title: "First go" } });
+    await answerTaskRunCard(mark, created.id, "silent-1", { approve: false });
+    await work.wait("silent-1");
+    await work.ask({ toolUseId: "silent-2", toolName: "mcp__orbit__create_task", input: { title: "Second go" } });
+    await say(mark, created.id, mention("not that either, just wrap up"));
+    assert.equal((await work.wait("silent-2")).decision?.behavior, "deny");
+    const offered = await work.ask({ toolUseId: "silent-close", toolName: "mcp__orbit__update_task", input: { taskId: created.id, completed: true } });
+    assert.deepEqual(offered.decision, { behavior: "deny", message: JSON.stringify({ error: TASK_RUN_OFFERED }) });
     await stopTaskRun(mark, created.id);
   });
 
@@ -339,11 +430,19 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     );
     assert.match(notes[0].page_context ?? "", /New title: Refresh Q2 targets/);
     assert.match(notes[1].page_context ?? "", /Checklist: add the item "Pull the new numbers"/);
+    await updateTask(mark, created.id, { status: "waiting" }, { provenance: PROVENANCE });
+    await until(
+      () => userRows(created.id).then((rows) => rows.filter((row) => row.content === CHANGE_NOTE && /New board column: Waiting/.test(row.page_context ?? ""))),
+      (rows) => rows.length === 1,
+      "a board column move should reach the agent",
+    );
     assert.ok(notes.every((row) => row.steering === "waiting"));
     await stopTaskRun(mark, created.id);
+    assert.equal((await userRows(created.id)).filter((row) => row.content === CHANGE_NOTE).length, 0, "Stop drops notes the agent never read");
     await updateTask(mark, created.id, { title: "Refresh Q3 targets" }, { provenance: PROVENANCE });
+    await updateTask(mark, created.id, { status: "doing" }, { provenance: PROVENANCE });
     await sleep(200);
-    assert.equal((await userRows(created.id)).filter((row) => row.content === CHANGE_NOTE).length, 2);
+    assert.equal((await userRows(created.id)).filter((row) => row.content === CHANGE_NOTE).length, 0);
   });
 
   it("records every step of a run in the task's activity with who did it", async () => {
@@ -363,7 +462,7 @@ describe("talking to Orbit Agent in a task's discussion", () => {
       "Mark Ridgeon created the task",
       "Mark Ridgeon tagged Sam Taylor",
       "Mark Ridgeon handed this to Orbit Agent",
-      "Orbit Agent asked to create task: Book the review call (asked by Mark Ridgeon)",
+      "Orbit Agent asked for approval (asked by Mark Ridgeon)",
       "Mark Ridgeon approved it",
       "Orbit Agent offered to close the task (asked by Mark Ridgeon)",
       "Mark Ridgeon chose Not yet",
@@ -376,13 +475,13 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     assert.ok((await activity(sam, created.id)).includes("Mark Ridgeon handed this to Orbit Agent"), "tagged people see the run's history");
   });
 
-  it("records a failed run with its reason, a stopped run and a run whose Mac went offline", async () => {
+  it("records a failed run, a stopped run and a run whose Mac went offline, with the reason only in the owner's panel", async () => {
     const failing = await working("Pull Leeds numbers");
     await failCompanionJob(auth, failing.work.job.id, "Claude Code ran out of usage.");
     const view = await taskRunView(mark, failing.created.id);
     assert.equal(view?.state, "failed");
     assert.equal(view?.reason, "Claude Code ran out of usage.");
-    assert.ok((await activity(mark, failing.created.id)).includes("Orbit Agent couldn't finish: Claude Code ran out of usage. (asked by Mark Ridgeon)"));
+    assert.ok((await activity(mark, failing.created.id)).includes("Orbit Agent couldn't finish (asked by Mark Ridgeon)"));
     const stopping = await working("Stop me");
     await stopTaskRun(mark, stopping.created.id);
     assert.ok((await activity(mark, stopping.created.id)).includes("Mark Ridgeon stopped Orbit Agent"));
@@ -428,6 +527,52 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     await postTaskRunOutput(mark, edited.created.id, output.id, "Edited summary for the team.");
     const shown = await readTaskDiscussion(sam, { taskId: edited.created.id });
     assert.equal(shown.messages![0].text, "Edited summary for the team.");
+  });
+
+  it("never shows a tagged person or a webhook the run's card titles, the owner's reasons or the Mac's errors", async () => {
+    const network = { lookup: async () => ["93.184.216.34"] };
+    const hook = (await createWebhook(mark, { url: "https://hooks.example.com/private-run", events: ["task.orbit_agent"] }, network)).endpoint;
+    const { created, work } = await working("Private details");
+    await work.ask({ toolUseId: "secret-card", toolName: "mcp__orbit__create_task", input: { title: "SECRET-TITLE call the lawyer" } });
+    await answerTaskRunCard(mark, created.id, "secret-card", { approve: false, message: "SECRET-REASON salary talk" });
+    await work.ask({ toolUseId: "secret-question", toolName: "AskUserQuestion", input: { questions: [{ question: "SECRET-QUESTION which client?", header: "SECRET-HEADER", options: [] }] } });
+    await answerTaskRunCard(mark, created.id, "secret-question", { approve: false, message: "SECRET-REASON-2" });
+    await failCompanionJob(auth, work.job.id, "SECRET-ERROR /Users/mark/private.txt");
+    const secret = /SECRET/;
+    const rows = await queryAsUser(sam.userId, "select changes::text as changes from crm.audit_events where entity_id = $1 and event_type = 'task.orbit_agent'", [created.id]);
+    assert.ok(rows.length >= 5);
+    for (const row of rows as { changes: string }[]) assert.doesNotMatch(row.changes, secret);
+    for (const line of await activity(sam, created.id)) assert.doesNotMatch(line, secret);
+    const payloads = await sql<{ payload: string }>("select payload::text as payload from crm.webhook_deliveries where endpoint_id = $1", [hook.id]);
+    assert.ok(payloads.length >= 5);
+    for (const row of payloads) assert.doesNotMatch(row.payload, secret);
+    assert.match((await taskRunView(mark, created.id))?.reason ?? "", /SECRET-ERROR/, "the owner still sees why in the panel");
+  });
+
+  it("keeps run events out of undo, recent changes and the repeating-task checks", async () => {
+    const created = await task(mark, "Undo around a run");
+    await handTaskToAgent(mark, created.id);
+    await stopTaskRun(mark, created.id);
+    const recent = await listRecentChanges(mark, { limit: 50 });
+    assert.equal(recent.some((change) => change.summary.includes("Orbit Agent") || (change as { eventType?: string }).eventType === "task.orbit_agent"), false);
+    const { work } = await (async () => {
+      await handTaskToAgent(mark, created.id);
+      const claimed = await claimJob(auth);
+      await claimed.open();
+      return { work: claimed };
+    })();
+    await work.ask({ toolUseId: "undo-close", toolName: "mcp__orbit__update_task", input: { taskId: created.id, completed: true } });
+    await closeTaskFromAgentOffer(mark, created.id);
+    const completed = await sql<{ id: string }>("select id from crm.audit_events where entity_id = $1 and event_type = 'task.completed'", [created.id]);
+    await undoAuditEvent(mark, completed[0].id, { operation: "undo_change", source: "web" });
+    assert.equal((await sql<{ completed_at: string | null }>("select completed_at from crm.tasks where id = $1", [created.id]))[0].completed_at, null, "closing from Looks done undoes like any completion");
+    const weekly = (await createRepeatingTask(mark, { title: "Weekly with a run", dueAt: "2027-03-04T14:00:00.000Z" }, { every: "week" })).body.task;
+    await completeTask(mark, weekly.id);
+    const next = (await sql<{ id: string }>("select id from crm.tasks where series_id = $1 and id <> $2", [weekly.seriesId, weekly.id]))[0];
+    await handTaskToAgent(mark, next.id);
+    await stopTaskRun(mark, next.id);
+    await reopenTask(mark, weekly.id);
+    assert.ok((await sql<{ archived_at: string | null }>("select archived_at from crm.tasks where id = $1", [next.id]))[0].archived_at, "a run alone doesn't count as touching the next one");
   });
 
   it("sends run events only to webhooks whose creator can see the task", async () => {

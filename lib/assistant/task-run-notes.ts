@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fenceText, messageFence } from "@/lib/assistant/untrusted";
 import { afterCommit } from "@/lib/crm/after-commit";
+import { taskStatusLabel } from "@/lib/crm/task-status";
 import type { Provenance } from "@/lib/crm/types";
 import { query, type Db } from "@/lib/db/pool";
 
@@ -22,6 +23,7 @@ const NOTED_FIELDS: Record<string, string> = {
   docIds: "linked docs",
   mailThreadKey: "linked email",
   priority: "priority",
+  status: "board column",
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,7 +53,7 @@ export function describeTaskChange(eventType: string, changes: Record<string, un
   const fields = Array.isArray(changes.fields) ? changes.fields.filter((field): field is string => typeof field === "string" && field in NOTED_FIELDS) : [];
   if (fields.length === 0) return null;
   const after = record(changes.after);
-  return fields.map((field) => `New ${NOTED_FIELDS[field]}: ${shown(after[field])}`).join("\n");
+  return fields.map((field) => `New ${NOTED_FIELDS[field]}: ${field === "status" ? taskStatusLabel(after[field]) : shown(after[field])}`).join("\n");
 }
 
 export async function noteToRun(taskId: string, content: string, untrusted: string | null) {

@@ -24,6 +24,10 @@ export const AGENT_CANCEL_HINT = "Mention Orbit Agent to cancel the waiting step
 
 export const SUMMARY_PART_MAX = 10_000;
 
+export const SUMMARY_TEXT_MAX = 100_000;
+
+export const SUMMARY_TOO_LONG = `Keep it to ${SUMMARY_TEXT_MAX.toLocaleString("en-GB")} characters.`;
+
 function cutAt(text: string, max: number) {
   if (text.length <= max) return text.length;
   for (const breaker of ["\n\n", "\n", ". ", " "]) {

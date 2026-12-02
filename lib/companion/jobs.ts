@@ -2,7 +2,8 @@ import { EXPIRED, TASK_RUN_AGENT_VERSION, type AgentProvider, type CompanionEndi
 import { findTool, isWriteCall, runTool, toolJson } from "@/lib/assistant/tools";
 import { untrustedToken } from "@/lib/assistant/untrusted";
 import { notifyTaskRunEndedLater, refusedInTaskRun } from "@/lib/assistant/task-run-guard";
-import { agentDid, recordRunsEnded, recordTaskRunInDb, type TaskRunChange } from "@/lib/assistant/task-run-events";
+import { agentDid, recordRunsEnded, recordTaskRunInDb, type EndedRun, type TaskRunChange } from "@/lib/assistant/task-run-events";
+import { after } from "next/server";
 import { versionBefore } from "@/companion/src/release";
 import { actorFor, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
@@ -118,11 +119,20 @@ async function expireStale(db: Db, actor: UserActor, except: string | null = nul
   return [...expired.rows, ...lost.rows].map((row) => ({ conversationId: row.conversation_id, workspaceId: row.workspace_id, jobId: row.id, taskRun: row.task_run }));
 }
 
+function recordRunsEndedLater(runs: EndedRun[], actor: UserActor) {
+  const work = () => recordRunsEnded(runs, { action: "offline" }, actor).catch(() => undefined);
+  try {
+    after(work);
+  } catch {
+    void work();
+  }
+}
+
 function answerLater(actor: UserActor, expired: Expired[]) {
   if (expired.length === 0) return;
   notifyTaskRunEndedLater(actor, expired.map((row) => row.conversationId));
   const runs = expired.filter((row) => row.taskRun).map((row) => ({ userId: actor.userId, workspaceId: row.workspaceId, conversationId: row.conversationId }));
-  if (runs.length > 0) void recordRunsEnded(runs, { action: "offline" }, actor).catch(() => undefined);
+  if (runs.length > 0) recordRunsEndedLater(runs, actor);
   void import("@/lib/assistant/chat")
     .then(async ({ continueSteersLater }) => {
       const seen = new Set<string>();
@@ -598,7 +608,7 @@ export async function failCompanionJob(auth: AuthenticatedCompanion, jobId: stri
     );
     await expireAgentCards(db, { jobIds: failed.rows.length > 0 ? [jobId] : [] });
     await closeJobs(db, auth.actor, failed.rows.map((row) => row.conversation_id), failureReply(message));
-    if (failed.rows[0]?.task_run) await recordRunEnd(db, auth.actor, failed.rows[0].conversation_id, { action: "failed", reason: message });
+    if (failed.rows[0]?.task_run) await recordRunEnd(db, auth.actor, failed.rows[0].conversation_id, { action: "failed" });
     return failed.rows[0]?.conversation_id ?? null;
   });
 }

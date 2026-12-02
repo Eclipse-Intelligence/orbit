@@ -38,7 +38,11 @@ import { approvalNote, turnContext } from "@/lib/assistant/prompt";
 import { ACTION_ALTERNATIVES, findTool, isWriteCall, resolveToolCall, runTool, toolJson, toolLabel } from "@/lib/assistant/tools";
 import { messageFence, turnFence, withoutMarkers } from "@/lib/assistant/untrusted";
 import {
+  DISCUSSION_ASK,
+  RUN_REQUEST_LEAD,
+  UNASKED_POSTS_MAX,
   DECLINED_BECAUSE,
+  DECLINED_IN_DISCUSSION,
   DECLINED_SILENTLY,
   TASK_RUN_ASK_FIRST,
   TASK_RUN_NO_COMPLETE,
@@ -779,7 +783,7 @@ async function orbitPermission(
   const executed = withoutMarkers(permission.input);
   const unattended = !job.task_run && (await editsWithoutApproval(actor, name, executed).catch(() => false));
   const ticking = !unattended && runTask !== null && ticksRunChecklist(name, executed, runTask);
-  const discussing = !unattended && !ticking && runTask !== null && postsRunDiscussion(name, executed, runTask);
+  const discussing = !unattended && !ticking && runTask !== null && postsRunDiscussion(name, executed, runTask) && (await mayReplyUnasked(actor, conversationId, jobId));
   const resolved = resolveToolCall(name, executed);
   const allowed =
     !unattended &&
@@ -821,10 +825,38 @@ async function orbitPermission(
 async function recordAsked(actor: UserActor, conversationId: string, card: AssistantAction) {
   try {
     const taskId = await runTaskOf(actor, conversationId);
-    if (taskId) await recordTaskRun(actor, taskId, { action: "asked", title: card.title, kind: card.agent?.kind ?? null }, agentDid("task_agent_asked"));
+    if (taskId) await recordTaskRun(actor, taskId, { action: "asked", kind: card.agent?.kind ?? null }, agentDid("task_agent_asked"));
   } catch (error) {
     console.error("Couldn't record Orbit Agent's request", error instanceof Error ? error.message : error);
   }
+}
+
+async function mayReplyUnasked(actor: UserActor, conversationId: string, jobId: string) {
+  return withActor(actor, async (db) => {
+    const found = await db.query<{ addressed: boolean; posts: number }>(
+      `select (
+         exists (
+           select 1 from crm.assistant_messages said
+           where said.conversation_id = $1 and said.role = 'user' and said.model is null and strpos(said.content, $3) > 0
+             and said.seq >= coalesce((
+               select max(request.seq) from crm.assistant_messages request
+               where request.conversation_id = $1 and request.role = 'user' and starts_with(request.content, $4)
+             ), 0)
+         )
+         or exists (
+           select 1 from crm.assistant_messages m, jsonb_array_elements(m.actions) card
+           where m.conversation_id = $1 and m.actions is not null and card -> 'agent' ->> 'jobId' = $2
+             and card ->> 'status' = 'declined' and starts_with(card -> 'agent' -> 'decision' ->> 'message', $5)
+         )
+       ) as addressed,
+       (select count(*)::int from crm.assistant_messages m, jsonb_array_elements(m.actions) card
+        where m.conversation_id = $1 and m.actions is not null and card -> 'agent' ->> 'jobId' = $2
+          and card ->> 'name' = 'post_task_discussion' and coalesce((card ->> 'unattended')::boolean, false)) as posts`,
+      [conversationId, jobId, DISCUSSION_ASK, RUN_REQUEST_LEAD, DECLINED_IN_DISCUSSION],
+    );
+    const row = found.rows[0];
+    return Boolean(row?.addressed) && (row?.posts ?? 0) < UNASKED_POSTS_MAX;
+  });
 }
 
 async function agentOffered(actor: UserActor, taskId: string) {
@@ -846,8 +878,15 @@ async function declinedSilently(actor: UserActor, conversationId: string, jobId:
            where said.conversation_id = m.conversation_id and said.role = 'user' and said.model is null
              and said.created_at > coalesce((card -> 'agent' ->> 'decidedAt')::timestamptz, m.created_at)
          )
+         and not exists (
+           select 1 from crm.assistant_messages later, jsonb_array_elements(later.actions) answer
+           where later.conversation_id = m.conversation_id and later.actions is not null
+             and answer ->> 'status' = 'declined'
+             and (starts_with(answer -> 'agent' -> 'decision' ->> 'message', $4) or starts_with(answer -> 'agent' -> 'decision' ->> 'message', $5))
+             and (answer -> 'agent' ->> 'decidedAt')::timestamptz > coalesce((card -> 'agent' ->> 'decidedAt')::timestamptz, m.created_at)
+         )
        limit 1`,
-      [conversationId, jobId, DECLINED_SILENTLY],
+      [conversationId, jobId, DECLINED_SILENTLY, DECLINED_IN_DISCUSSION, DECLINED_BECAUSE],
     );
     return (found.rowCount ?? 0) > 0;
   });
@@ -910,8 +949,8 @@ export async function answerAgentCard(
   input: { conversationId: string; id: string } & AgentAnswer,
   options: { source?: "email"; agentMailId?: string | null; taskRun?: { taskId: string } } = {},
 ) {
-  const decided = (db: Db, card: AssistantAction, change: Omit<TaskRunChange, "title" | "kind">) =>
-    options.taskRun ? recordTaskRunInDb(db, actor, options.taskRun.taskId, { ...change, title: card.title, kind: card.agent?.kind ?? null }, personDid("answer_task_agent_card")) : Promise.resolve();
+  const decided = (db: Db, card: AssistantAction, change: Pick<TaskRunChange, "action">) =>
+    options.taskRun ? recordTaskRunInDb(db, actor, options.taskRun.taskId, { action: change.action, kind: card.agent?.kind ?? null }, personDid("answer_task_agent_card")) : Promise.resolve();
   const claimed = await withActor(actor, async (db): Promise<Claimed> => {
     const conversation = await readConversation(db, actor, input.conversationId);
     if (conversation.task_id && !options.taskRun) throw new CrmError("not_found", "Conversation not found.", 404);
@@ -959,7 +998,7 @@ export async function answerAgentCard(
     if (!input.approve) {
       decision = { behavior: "deny", message: options.taskRun ? (reason ? `${DECLINED_BECAUSE}${reason}` : DECLINED_SILENTLY) : reason || DECLINED };
       patch = { status: "declined", agent: { decision, decidedAt: new Date().toISOString() } };
-      await decided(db, card, { action: "cancelled", reason: reason || null });
+      await decided(db, card, { action: "cancelled" });
     } else if (agent.kind === "question") {
       const answers = Object.fromEntries(
         (agent.questions ?? []).map((question) => [question.question, typeof input.answers?.[question.question] === "string" ? input.answers[question.question].slice(0, 4_000) : ""]),

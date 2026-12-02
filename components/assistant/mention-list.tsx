@@ -40,6 +40,13 @@ export const AGENT_OPTION: MentionOption = {
   detail: AGENT_OPTION_DETAIL,
 };
 
+export function withAgent(options: MentionOption[], query: string) {
+  const others = options.filter((option) => option.id !== AGENT_OPTION.id);
+  if (!query.trim()) return [AGENT_OPTION, ...others];
+  const people = others.filter((option) => option.kind === "member").length;
+  return [...others.slice(0, people), AGENT_OPTION, ...others.slice(people)];
+}
+
 export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[] | undefined, roomMention: boolean | undefined, agentMention?: boolean) {
   const [found, setFound] = useState<{
     query: string;
@@ -72,7 +79,7 @@ export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[
   const searched = searchedNow ? found.options : [];
   const roomPlace = roomMention && open ? roomOfferPlace(open.query, searchedNow) : null;
   const withRoom = roomPlace === "first" ? [ROOM_OPTION, ...searched] : roomPlace === "last" ? [...searched, ROOM_OPTION] : searched;
-  const options = agentMention && open && agentOffered(open.query) ? [AGENT_OPTION, ...withRoom.filter((option) => option.id !== AGENT_OPTION.id)] : withRoom;
+  const options = agentMention && open && agentOffered(open.query) ? withAgent(withRoom, open.query) : withRoom;
   return {
     options,
     highlight,

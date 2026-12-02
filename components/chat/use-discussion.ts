@@ -87,6 +87,11 @@ export function useDiscussion(kind: ChatSubjectKind, id: string, person: ChatPer
   const [threadId, setThreadId] = useState<string | null>(null);
   const [editing, setEditing] = useState<ChatEditing>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [sticky, setSticky] = useState(false);
+  const notify = useCallback((message: string, options?: { sticky?: boolean }) => {
+    setNotice(message);
+    setSticky(options?.sticky === true);
+  }, []);
   const [now, setNow] = useState(() => Date.now());
   const [needsShare, setNeedsShare] = useState<NeedsSharePrompt | null>(null);
   const [composerVersion, setComposerVersion] = useState(0);
@@ -95,8 +100,10 @@ export function useDiscussion(kind: ChatSubjectKind, id: string, person: ChatPer
   const noteRefusal = useCallback((clientKey: string, needs: ChatNeedsShare) => {
     refusals.current.set(clientKey, needs);
   }, []);
-  const actions = useChatActions(dispatch, state, viewer.id, setNotice, noteRefusal);
-  const saved = useSavedMessages(setNotice, enabled);
+  const sent = useRef(options.onSent);
+  const delivered = useCallback((message: ChatMessage) => sent.current?.(message), []);
+  const actions = useChatActions(dispatch, state, viewer.id, notify, noteRefusal, delivered);
+  const saved = useSavedMessages(notify, enabled);
   const { loadMessages, loadThread, deliver } = actions;
   const joined = useChatJoined();
   const subjectKey = `${enabled ? "on" : "off"}:${draftSubjectKey(subject)}`;
@@ -118,7 +125,6 @@ export function useDiscussion(kind: ChatSubjectKind, id: string, person: ChatPer
     latest.current = { conversationId, threadId, subjectKey };
   });
   const draftId = draftSubjectKey(subject);
-  const sent = useRef(options.onSent);
   useLayoutEffect(() => {
     sent.current = options.onSent;
   });
@@ -161,10 +167,10 @@ export function useDiscussion(kind: ChatSubjectKind, id: string, person: ChatPer
   }, []);
 
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || sticky) return;
     const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
     return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [notice, sticky]);
 
   const settle = useRef(0);
   const reloadSoon = useCallback(() => {
@@ -308,10 +314,7 @@ export function useDiscussion(kind: ChatSubjectKind, id: string, person: ChatPer
       setNeedsShare(null);
       setKeptDraft(null);
       const error = await deliver(message);
-      if (error === null) {
-        sent.current?.(message);
-        return null;
-      }
+      if (error === null) return null;
       const refused = message.clientKey ? refusals.current.get(message.clientKey) : undefined;
       if (!refused) return null;
       refusals.current.delete(message.clientKey!);
@@ -358,10 +361,10 @@ export function useDiscussion(kind: ChatSubjectKind, id: string, person: ChatPer
       await navigator.clipboard.writeText(`${window.location.origin}${messageLink().href}`);
       return true;
     } catch {
-      setNotice("Couldn't copy the link. Try again.");
+      notify("Couldn't copy the link. Try again.");
       return false;
     }
-  }, [messageLink]);
+  }, [messageLink, notify]);
 
   const emoji = useEmojiPrefs(viewer.id);
   const context = useMemo<ChatContextValue>(

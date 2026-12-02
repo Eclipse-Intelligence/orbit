@@ -1,7 +1,7 @@
 import { alertMembers } from "@/lib/alerts";
 import { ORBIT_AGENT_NAME, type Writer } from "@/lib/authorship";
 import { addressesAgent, isAgentMentionId, worksFor } from "@/lib/assistant/agent-mention";
-import { talkToTaskAgent } from "@/lib/assistant/task-run";
+import { AGENT_BUSY, talkToTaskAgent } from "@/lib/assistant/task-run";
 import { runOwnerId } from "@/lib/assistant/task-run-labels";
 import { COMMENT_NOTE, noteToRun } from "@/lib/assistant/task-run-notes";
 import { taskPanelHref } from "@/lib/chat/discussions";
@@ -41,7 +41,7 @@ function ownPost(actor: Actor, post: DiscussionPost, owner: string | null) {
 function failed(error: unknown) {
   if (error instanceof CrmError) return error.message;
   console.error("Couldn't pass the comment to Orbit Agent", error instanceof Error ? error.message : error);
-  return "Couldn't reach Orbit Agent. Try again.";
+  return AGENT_BUSY;
 }
 
 async function askOwner(actor: UserActor, taskId: string, title: string, owner: string, messageId: string, workspaceId: string) {
