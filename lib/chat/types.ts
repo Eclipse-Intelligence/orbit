@@ -27,7 +27,7 @@ export type ChatSubjectKind = "task" | "doc" | "mail_thread";
 
 export type ChatSubject = { kind: ChatSubjectKind; id: string };
 
-export type ChatPerson = { id: string; name: string };
+export type ChatPerson = { id: string; name: string; agent?: Writer | null };
 
 export const CHAT_BODY_MAX = 10_000;
 export const CHAT_PAGE_SIZE = 50;

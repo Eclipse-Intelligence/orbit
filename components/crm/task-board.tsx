@@ -9,7 +9,6 @@ import { MemberAvatar, type AssignableMember } from "@/components/crm/assignee-p
 import { canChangeTaskAs } from "@/components/crm/task-fields";
 import { TagChip } from "@/components/crm/tags";
 import { TaskRunBadgeMark } from "@/components/crm/task-run-chip";
-import type { TaskRunBadge } from "@/lib/assistant/task-run";
 import type { Viewer } from "@/components/crm/viewer";
 import { setTaskStatusAction, type MoveResult } from "@/app/(crm)/tasks/board";
 import { TASK_COLUMNS, type TaskColumn } from "@/lib/crm/task-status";
@@ -55,7 +54,6 @@ export default function TaskBoard({
   now,
   more,
   handlers,
-  agentRuns = {},
 }: {
   tasks: Task[];
   done: Set<string>;
@@ -65,7 +63,6 @@ export default function TaskBoard({
   now: number;
   more: { open: boolean; done: boolean };
   handlers: TaskBoardHandlers;
-  agentRuns?: Record<string, TaskRunBadge>;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState<Record<string, TaskColumn>>({});
@@ -258,7 +255,6 @@ export default function TaskBoard({
       tags={task.companyId ? (companyTags[task.companyId] ?? []) : []}
       now={now}
       readOnly={!canChange(task)}
-      run={agentRuns[task.id] ?? null}
       dragging={dragId === task.id}
       onPointerDown={(event) => (desktop ? beginDrag(event, task) : pressPhoneCard(event, task))}
       onKeyDown={(event) => onCardKey(event, task)}
@@ -398,7 +394,6 @@ function BoardTaskCard({
   tags,
   now,
   readOnly,
-  run,
   dragging,
   onPointerDown,
   onKeyDown,
@@ -411,12 +406,12 @@ function BoardTaskCard({
   tags: string[];
   now: number;
   readOnly: boolean;
-  run: TaskRunBadge | null;
   dragging: boolean;
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }) {
   const finished = column === "done";
+  const agent = finished ? null : (task.withAgent ?? null);
   const due = task.dueAt && !finished ? taskDueState(task.dueAt, now) : null;
   const owner = task.ownerId ? (members.find((member) => member.id === task.ownerId) ?? { id: task.ownerId, name: task.ownerName ?? "Former member" }) : null;
   const shownTags = tags.slice(0, 3);
@@ -471,13 +466,13 @@ function BoardTaskCard({
             <UsersIcon aria-hidden className="size-3 text-(--tag-blue-text)" />
           </span>
         )}
-        {run && (
+        {agent && (
           <span className="ml-auto inline-flex">
-            <TaskRunBadgeMark badge={run} />
+            <TaskRunBadgeMark state={agent.state} ownerName={owner?.name ?? null} />
           </span>
         )}
         {owner && (
-          <span className={cn("inline-flex", !run && "ml-auto")} title={`Assignee: ${owner.name}`}>
+          <span className={cn("inline-flex", !agent && "ml-auto")} title={agent ? `Orbit Agent for ${owner.name}` : `Assignee: ${owner.name}`}>
             <MemberAvatar member={owner} viewerId={viewer.id} size="xs" />
             <span className="sr-only">Assignee: {owner.name}</span>
           </span>

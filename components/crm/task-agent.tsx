@@ -10,6 +10,7 @@ import {
   answerTaskRunCardAction,
   closeFromAgentOfferAction,
   dismissAgentOfferAction,
+  dismissTaskRunAction,
   dismissTaskRunOutputAction,
   handTaskToAgentAction,
   postTaskRunOutputAction,
@@ -19,9 +20,9 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, UPDATE_FOR_TASKS, WITH_ORBIT_AGENT, seesTaskRun, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
+import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, UPDATE_FOR_TASKS, publicRunState, seesTaskRun, taskRunActive, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunChip } from "@/components/crm/task-run-chip";
-import type { Task } from "@/lib/crm/types";
+import type { Task, TaskAgentState } from "@/lib/crm/types";
 
 const POLL_MS = 4_000;
 
@@ -32,14 +33,17 @@ export function useTaskRun(task: Task, viewerId: string) {
   const enabled = seesTaskRun(task, viewerId);
   const [run, setRun] = useState<TaskRunView | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
   const ticket = useRef(0);
   const apply = useCallback((result: Result, acted: boolean) => {
     if (result.error) {
-      setError(result.error);
+      if (acted) setError(result.error);
+      else setLoadError(result.error);
       return false;
     }
     if (acted) setError(null);
+    setLoadError(null);
     setRun(result.run ?? null);
     setLoaded(true);
     return true;
@@ -71,19 +75,22 @@ export function useTaskRun(task: Task, viewerId: string) {
     },
     [apply],
   );
-  return { run, loaded, error, setError, act, enabled };
+  return { run, loaded, error: actionError ?? loadError, setError, act, enabled };
 }
 
 export type TaskRunControl = ReturnType<typeof useTaskRun>;
 
-export function WithOrbitAgent({ control }: { control: TaskRunControl }) {
-  const run = control.run;
-  if (!control.enabled || !run || !taskRunActive(run.state)) return null;
+export function agentStateOf(task: Task, control: TaskRunControl): TaskAgentState | null {
+  if (control.enabled && control.loaded) return control.run ? publicRunState(control.run.state) : null;
+  return task.withAgent?.state ?? null;
+}
+
+export function WithOrbitAgent({ state }: { state: TaskAgentState }) {
   return (
-    <span className="caption-style text-soft inline-flex items-center gap-1.5">
+    <span className="inline-flex min-w-0 items-center gap-2">
       <AgentMark size="sm" decorative />
-      {WITH_ORBIT_AGENT}
-      <span className="text-subtle">· {taskRunLabel(run)}</span>
+      <span className="text-[13.5px]">{ORBIT_AGENT_FOR}</span>
+      <TaskRunChip badge={{ state, approvals: 0 }} />
     </span>
   );
 }
@@ -128,6 +135,7 @@ export default function TaskAgent({ task, done, control }: { task: Task; done: b
 
   const active = run ? taskRunActive(run.state) : false;
   const retry = run && (run.state === "failed" || run.state === "offline");
+  const ended = run && (run.state === "failed" || run.state === "offline" || run.state === "stopped");
   const canHand = !done && !task.archivedAt && !active;
 
   return (
@@ -143,6 +151,11 @@ export default function TaskAgent({ task, done, control }: { task: Task; done: b
           {canHand && retry && (
             <Button variant="ghost" size="sm" disabled={busy} onClick={hand} className="hit">
               Try again
+            </Button>
+          )}
+          {ended && (
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform(() => dismissTaskRunAction(task.id), "Couldn't dismiss it. Try again.", true)} className="hit">
+              Dismiss
             </Button>
           )}
           {canHand && !retry && (

@@ -9,6 +9,7 @@ import {
   answerTaskRunCard,
   closeTaskFromAgentOffer,
   dismissAgentOffer,
+  dismissTaskRun,
   dismissTaskRunOutput,
   handTaskToAgent,
   postTaskRunOutput,
@@ -92,6 +93,18 @@ export async function answerTaskRunCardAction(taskId: string, cardId: string, an
     return { run: await taskRunView(user, taskId) };
   } catch (error) {
     return { error: failed(error, "Couldn't send that. Try again.") };
+  }
+}
+
+export async function dismissTaskRunAction(taskId: string): Promise<RunResult> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    const run = await dismissTaskRun(user, taskId);
+    refresh();
+    return { run };
+  } catch (error) {
+    return { error: failed(error, "Couldn't dismiss it. Try again.") };
   }
 }
 

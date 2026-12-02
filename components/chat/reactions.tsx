@@ -1,5 +1,7 @@
 "use client";
 
+import { bylineText } from "@/lib/authorship";
+
 import { useMemo, useSyncExternalStore } from "react";
 import { readRecentEmojiText, readSkinTone, recentEmoji, subscribeEmojiPrefs } from "@/lib/chat/client";
 import { CHAT_REACTION_MAX, type ChatMessage, type ChatPerson, type ChatReaction } from "@/lib/chat/types";
@@ -10,7 +12,10 @@ const NAMES_SHOWN = 10;
 
 export function reactorNames(people: ChatPerson[], viewerId: string) {
   const ordered = [...people.filter((person) => person.id === viewerId), ...people.filter((person) => person.id !== viewerId)];
-  const names = ordered.slice(0, NAMES_SHOWN).map((person) => (person.id === viewerId ? "You" : person.name));
+  const names = ordered.slice(0, NAMES_SHOWN).map((person) => {
+    const who = person.id === viewerId ? (person.agent ? "you" : "You") : person.name;
+    return bylineText(who, person.agent);
+  });
   const rest = ordered.length - names.length;
   if (rest > 0) return `${names.join(", ")} and ${rest === 1 ? "1 other" : `${rest} others`}`;
   if (names.length <= 1) return names.join("");

@@ -11,7 +11,7 @@ import type { AssignableMember } from "@/components/crm/assignee-picker";
 import { activateRow } from "@/components/shortcuts/keyboard-list";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
-import TaskAgent, { WithOrbitAgent, useTaskRun } from "@/components/crm/task-agent";
+import TaskAgent, { WithOrbitAgent, agentStateOf, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
@@ -154,6 +154,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   const { error, setError } = details;
   const extras = useTaskExtras(task.id);
   const agentRun = useTaskRun(task, viewer.id);
+  const agentState = done ? null : agentStateOf(task, agentRun);
   const [openedAt] = useState(() => Date.now());
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [seenStatus, setSeenStatus] = useState(task.status);
@@ -232,8 +233,9 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
     complete();
   }
 
+  const madeBy = extras.activity?.find((item) => item.created && item.askedBy && (item.kind === "assistant" || item.kind === "token"));
   const created = [
-    creator ? `Created by ${firstName(creator.name)}` : task.createdByAgentId ? "Created by an agent" : null,
+    madeBy ? `Created by ${madeBy.who} (asked by ${firstName(madeBy.askedBy!)})` : creator ? `Created by ${firstName(creator.name)}` : task.createdByAgentId ? "Created by an agent" : null,
     formatTaskWhen({ day: "numeric", month: "short" }, task.createdAt),
   ]
     .filter(Boolean)
@@ -389,7 +391,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     done={done}
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
-                    assigneeExtra={<WithOrbitAgent control={agentRun} />}
+                    assigneeExtra={agentState ? <WithOrbitAgent state={agentState} /> : undefined}
                     extra={
                       readOnly && isTagged ? (
                         <p role="note" className="caption-style text-soft flex items-start gap-2 rounded-xl bg-white/[0.04] px-3 py-2.5">

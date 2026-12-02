@@ -1048,9 +1048,10 @@ export default function TaskFields({
       <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-2.5 max-md:grid-cols-[5.5rem_minmax(0,1fr)] [@media(pointer:coarse)]:gap-y-4">
         <Field label="Assignee">
           {assigneeExtra ? (
-            <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-              <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
               {assigneeExtra}
+              <span className="caption-style text-subtle">for</span>
+              <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
             </span>
           ) : (
             <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />

@@ -14,7 +14,7 @@ import {
   handTaskToAgent,
   postTaskRunOutput,
   stopTaskRun,
-  taskRunBadges,
+  dismissTaskRun,
   taskRunView,
 } from "@/lib/assistant/task-run";
 import { readTaskDiscussion } from "@/lib/chat/task-discussion";
@@ -32,7 +32,12 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { savePushSubscription } from "@/lib/push";
 import { createDoc } from "@/lib/docs/store";
 import { taskActivity } from "@/lib/crm/task-activity";
-import { WITH_ORBIT_AGENT, seesTaskRun } from "@/lib/assistant/task-run-labels";
+import { seesTaskRun } from "@/lib/assistant/task-run-labels";
+import { GET as getTaskRoute } from "@/app/api/v1/tasks/[id]/route";
+import { getTask } from "@/lib/crm/tasks";
+import { chatWorkSettled, createRoom, openDiscussion, postMessage, reactToMessage, listThread } from "@/lib/crm/chat";
+import { reactChat } from "@/lib/chat/tools";
+import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { createAgent, createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
 import { agentJob, claimJob, pairMac } from "./agent-helpers";
 
@@ -147,10 +152,10 @@ describe("handing a task to Orbit Agent", () => {
     assert.equal(view?.state, "needs_you");
     assert.equal(view?.approvals, 1);
     assert.equal(view?.cards.length, 1);
-    assert.deepEqual(await taskRunBadges(mark, [created.id]), { [created.id]: { state: "needs_you", approvals: 1 } });
+    assert.deepEqual((await getTask(mark, created.id)).withAgent?.state, "needs_you");
     for (const person of [sam, priya, ada]) {
       assert.equal(await taskRunView(person, created.id), null);
-      assert.deepEqual(await taskRunBadges(person, [created.id]), {});
+      assert.equal((await getTask(person, created.id)).withAgent?.state, "needs_you", "everyone who sees the task sees it is with Orbit Agent");
       assert.equal((await queryAsUser(person.userId, "select id from crm.assistant_conversations where task_id = $1", [created.id])).length, 0);
       assert.equal((await queryAsUser(person.userId, "select id from crm.ai_companion_jobs where id = $1", [work.job.id])).length, 0);
       await assert.rejects(answerTaskRunCard(person, created.id, "card-1", { approve: true }), refusal("forbidden"));
@@ -330,7 +335,81 @@ describe("handing a task to Orbit Agent", () => {
     assert.equal(seesTaskRun(shared, priya.userId), false);
     assert.equal(seesTaskRun(shared, sam.userId), false);
     assert.equal(seesTaskRun({ ownerId: null, createdByUserId: priya.userId }, priya.userId), true);
-    assert.equal(WITH_ORBIT_AGENT, "With Orbit Agent");
+  });
+
+  it("shows everyone who can see the task that it is with Orbit Agent, and nobody else, and nobody can write that state", async () => {
+    const outsider = await join(await createUser("run-outsider@orbit.test", "Olly Outsider"), mark, "member");
+    const created = await task(priya, "Shared run state", { ownerId: mark.userId });
+    await addTaskParticipants(mark, created.id, [sam.userId]);
+    await handTaskToAgent(mark, created.id);
+    for (const person of [mark, priya, sam]) assert.equal((await getTask(person, created.id)).withAgent?.state, "queued");
+    await assert.rejects(getTask(outsider, created.id), refusal("not_found"));
+    assert.equal((await queryAsUser(outsider.userId, "select 1 from crm.task_agent_runs where task_id = $1", [created.id])).length, 0);
+    assert.equal((await queryAsUser(sam.userId, "select state from crm.task_agent_runs where task_id = $1", [created.id])).length, 1);
+    for (const person of [mark, sam]) {
+      await assert.rejects(queryAsUser(person.userId, "update crm.task_agent_runs set state = 'looks_done' where task_id = $1", [created.id]), /permission denied/);
+      await assert.rejects(queryAsUser(person.userId, "insert into crm.task_agent_runs (task_id, state) values ($1, 'working')", [created.id]), /permission denied/);
+      await assert.rejects(queryAsUser(person.userId, "delete from crm.task_agent_runs where task_id = $1", [created.id]), /permission denied/);
+    }
+    const work = await claimJob(auth);
+    await work.open();
+    assert.equal((await getTask(sam, created.id)).withAgent?.state, "working");
+    await work.ask({ toolUseId: "shared-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
+    assert.equal((await getTask(sam, created.id)).withAgent?.state, "needs_you");
+    await answerTaskRunCard(mark, created.id, "shared-card", { approve: false });
+    assert.equal((await getTask(sam, created.id)).withAgent?.state, "working");
+
+    const { actor: agent, token } = await createAgent(mark.workspaceId, ["crm:read", "tasks:write"]);
+    void agent;
+    const listed = (await runTool(sam, "list_tasks", { taskId: created.id })) as { tasks?: { id: string; withAgent?: { state: string } }[]; task?: { withAgent?: { state: string } } };
+    const fromTool = listed.tasks?.find((item) => item.id === created.id)?.withAgent ?? listed.task?.withAgent;
+    assert.equal(fromTool?.state, "working");
+    const agentTask = (await createTask(agent, { title: "Agent sees it", ownerId: mark.userId }, { provenance: { operation: "create_task", source: "api" } })).body.task;
+    await work.complete();
+    await handTaskToAgent(mark, agentTask.id);
+    const rest = await getTaskRoute(new Request(`https://orbit.test/api/v1/tasks/${agentTask.id}`, { headers: { authorization: `Bearer ${token}` } }), { params: Promise.resolve({ id: agentTask.id }) });
+    assert.equal(((await rest.json()) as { task: { withAgent: { state: string } } }).task.withAgent.state, "queued");
+
+    await stopTaskRun(mark, agentTask.id);
+    assert.equal((await getTask(priya, created.id)).withAgent ?? null, null, "a run that finished with nothing to decide shows nothing");
+    assert.equal((await getTask(mark, agentTask.id)).withAgent?.state, "stopped", "an ended run stays visible");
+    await assert.rejects(dismissTaskRun(sam, agentTask.id), refusal("not_found"));
+    await dismissTaskRun(mark, agentTask.id);
+    assert.equal((await getTask(mark, agentTask.id)).withAgent ?? null, null);
+    assert.equal((await taskRunView(mark, agentTask.id))?.state, "done", "the owner still has the run after dismissing it");
+
+    const reassigned = await task(mark, "Clears on reassign");
+    await handTaskToAgent(mark, reassigned.id);
+    await updateTask(mark, reassigned.id, { ownerId: sam.userId }, { provenance: PROVENANCE });
+    assert.equal((await getTask(sam, reassigned.id)).withAgent ?? null, null);
+  });
+
+  it("shows an agent's replies in a task discussion and its reactions in Chat as the agent, and a web reaction can't claim to be one", async () => {
+    const created = await task(mark, "Discussion authorship");
+    await addTaskParticipants(mark, created.id, [sam.userId]);
+    const { conversationId } = await openDiscussion(mark, { kind: "task", id: created.id });
+    const root = await postMessage(sam, { conversationId, parentId: null, body: "Root", format: "markdown" });
+    await postMessage(mark, { conversationId, parentId: root.message.id, body: "Agent reply", format: "markdown" }, { writer: ASSISTANT_WRITER });
+    await chatWorkSettled();
+    const thread = await listThread(sam, root.message.id, { limit: 10 });
+    assert.deepEqual(thread.root.replyAuthors, [{ id: mark.userId, name: "Mark Ridgeon", agent: { kind: "assistant", name: "Orbit Agent" } }]);
+
+    const room = (await createRoom(mark, { name: "run-reactions", memberIds: [sam.userId] })).id;
+    const said = await postMessage(sam, { conversationId: room, parentId: null, body: "Room message", format: "markdown" });
+    const personal = { ...mark, token: { id: "00000000-0000-4000-8000-0000000000aa", name: "Claude Code" } } as UserActor;
+    const reacted = await reactChat(personal, { messageId: said.message.id, emoji: "👍" });
+    assert.equal(reacted.changed, true);
+    const web = await reactToMessage(sam, said.message.id, "🎉", { want: true });
+    const byEmoji = Object.fromEntries(web.reactions.map((reaction) => [reaction.emoji, reaction.people]));
+    assert.deepEqual(byEmoji[reacted.emoji], [{ id: mark.userId, name: "Mark Ridgeon", agent: { kind: "token", name: "Claude Code" } }]);
+    assert.deepEqual(byEmoji[web.emoji], [{ id: sam.userId, name: "Sam Taylor" }]);
+    assert.deepEqual(await sql("select via_agent, via_agent_name from crm.chat_reactions where message_id = $1 order by emoji", [said.message.id]), [
+      { via_agent: null, via_agent_name: null },
+      { via_agent: "token", via_agent_name: "Claude Code" },
+    ]);
+    for (const person of [mark, sam]) {
+      await assert.rejects(queryAsUser(person.userId, "insert into crm.chat_reactions (message_id, user_id, emoji, via_agent) values ($1, $2, '😀', 'assistant')", [said.message.id, person.userId]), /permission denied/);
+    }
   });
 
   it("keeps Looks done's activity rule for every other kind", async () => {

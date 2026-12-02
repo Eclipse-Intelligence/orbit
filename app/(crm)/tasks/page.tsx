@@ -12,7 +12,6 @@ import { taskDoneNotes } from "@/lib/crm/task-done";
 import { getTask, listTaskParticipants } from "@/lib/crm/tasks";
 import { actorForTask } from "@/lib/crm/workspaces";
 import { taskBoard } from "@/lib/crm/task-board";
-import { taskRunBadges } from "@/lib/assistant/task-run";
 import { isTaskLayout, taskLayout } from "@/lib/crm/task-layout";
 
 export const dynamic = "force-dynamic";
@@ -55,12 +54,11 @@ export default async function TasksPage({
   }
   const switchTo = elsewhere ? `/open?workspace=${elsewhere.workspaceId}&to=${encodeURIComponent(`${TASKS_PATH}?${original.toString()}`)}` : null;
   const ids = [...listed.map((task) => task.id), ...(openTask ? [openTask.id] : [])];
-  const [tagged, taggedCount, discussions, doneNotes, agentRuns] = await Promise.all([
+  const [tagged, taggedCount, discussions, doneNotes] = await Promise.all([
     team ? listTaskParticipants(user, ids) : Promise.resolve({}),
     !team ? Promise.resolve(0) : scope.tagged ? Promise.resolve(counts.all) : countTaskViews(user, { tagged: true }).then((views) => views.all),
     discussionCounts(user, "task", ids),
     taskDoneNotes(user, ids),
-    taskRunBadges(user, ids).catch(() => ({})),
   ]);
 
   return (
@@ -90,7 +88,6 @@ export default async function TasksPage({
       openTask={elsewhere ? null : openTask}
       switchTo={switchTo}
       total={due.total}
-      agentRuns={agentRuns}
     />
   );
 }

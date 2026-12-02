@@ -1,4 +1,5 @@
 import type { TaskRunBadge, TaskRunState } from "@/lib/assistant/task-run";
+import type { TaskAgentState } from "@/lib/crm/types";
 
 export const TASK_RUN_LABELS: Record<TaskRunState, string> = {
   queued: "Queued",
@@ -15,7 +16,11 @@ export const UPDATE_FOR_TASKS = "Update Orbit Agent on your Mac to hand it tasks
 
 export const MAC_NOT_RUNNING = "Orbit Agent on your Mac isn't running. It starts when your Mac is back.";
 
-export const WITH_ORBIT_AGENT = "With Orbit Agent";
+export const ORBIT_AGENT_FOR = "Orbit Agent";
+
+export function publicRunState(state: TaskRunState): TaskAgentState | null {
+  return state === "done" ? null : state;
+}
 
 type RunTask = { ownerId: string | null; createdByUserId: string | null };
 

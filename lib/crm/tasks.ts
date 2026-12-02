@@ -31,6 +31,7 @@ import {
   type Provenance,
   type Task,
   type TaskListQuery,
+  type TaskAgentState,
   type TaskPriority,
   type TaskScheduledBy,
   type TaskStatus,
@@ -67,6 +68,8 @@ const TASK_SQL = `
     t.status,
     cl.done as checklist_done,
     cl.total as checklist_total,
+    ar.state as agent_run_state,
+    ar.changed_at as agent_run_at,
     t.priority,
     t.owner_id,
     p.full_name as owner_name,
@@ -118,6 +121,7 @@ const TASK_SQL = `
   left join crm.contacts ct on ct.id = t.contact_id
   left join crm.opportunities op on op.id = t.opportunity_id
   left join crm.task_series rs on rs.id = t.series_id
+  left join crm.task_agent_runs ar on ar.task_id = t.id
   left join lateral (
     select count(*)::int as total, (count(*) filter (where ci.done_at is not null))::int as done
     from crm.task_checklist_items ci
@@ -156,6 +160,8 @@ type TaskRow = {
   status: TaskStatus;
   checklist_done: number | null;
   checklist_total: number | null;
+  agent_run_state: TaskAgentState | null;
+  agent_run_at: Date | string | null;
   priority: TaskPriority;
   owner_id: string | null;
   owner_name: string | null;
@@ -254,6 +260,7 @@ function mapTask(row: TaskRow): Task {
     completedAt: iso(row.completed_at),
     status: row.status ?? "todo",
     checklist: { done: row.checklist_done ?? 0, total: row.checklist_total ?? 0 },
+    withAgent: row.agent_run_state ? { state: row.agent_run_state, since: iso(row.agent_run_at) } : null,
     priority: row.priority,
     ownerId: row.owner_id,
     ownerName: row.owner_name,

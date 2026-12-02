@@ -92,7 +92,7 @@ export type MessageRow = {
   edited_at: Stamp | null;
   deleted_at: Stamp | null;
   created_at: Stamp;
-  reply_authors: ChatPerson[] | null;
+  reply_authors: PersonRow[] | null;
   hook: { title?: unknown; url?: unknown; block?: unknown } | null;
   attachments: ChatAttachment[] | null;
   previews: StoredPreview[] | null;
@@ -100,7 +100,14 @@ export type MessageRow = {
   quoted_id: string | null;
 };
 
-type ReactionRow = { emoji: string; people: { id: string; name: string | null }[] };
+type PersonRow = { id: string; name: string | null; viaAgent?: string | null; viaAgentName?: string | null };
+
+type ReactionRow = { emoji: string; people: PersonRow[] };
+
+function personOf(row: PersonRow): ChatPerson {
+  const agent = writerOf(row.viaAgent, row.viaAgentName);
+  return agent ? { id: row.id, name: row.name || FORMER, agent } : { id: row.id, name: row.name || FORMER };
+}
 
 type ConversationRow = {
   id: string;
@@ -158,12 +165,12 @@ export function messageColumns(alias = "m") {
   return `${alias}.id, ${alias}.conversation_id, ${alias}.parent_id, ${alias}.kind, ${alias}.author_user_id, ${alias}.author_name, ${alias}.via_workflow_id, ${alias}.via_workflow_name, ${alias}.via_agent, ${alias}.via_agent_name, ${alias}.client_key, ${alias}.body, ${alias}.format,
     ${alias}.mentions::text[] as mentions, ${alias}.reply_count, ${alias}.last_reply_at, ${alias}.edited_at, ${alias}.deleted_at, ${alias}.created_at, ${alias}.hook, ${alias}.quoted_message_id as quoted_id,
     case when ${alias}.reply_count > 0 then coalesce((
-      select json_agg(json_build_object('id', a.author_user_id, 'name', a.author_name) order by a.latest desc)
+      select json_agg(json_build_object('id', a.author_user_id, 'name', a.author_name, 'viaAgent', a.via_agent, 'viaAgentName', a.via_agent_name) order by a.latest desc)
       from (
-        select r.author_user_id, (array_agg(r.author_name order by r.created_at desc))[1] as author_name, max(r.created_at) as latest
+        select r.author_user_id, r.via_agent, r.via_agent_name, (array_agg(r.author_name order by r.created_at desc))[1] as author_name, max(r.created_at) as latest
         from crm.chat_messages r
         where r.parent_id = ${alias}.id and r.deleted_at is null and r.author_user_id is not null
-        group by r.author_user_id
+        group by r.author_user_id, r.via_agent, r.via_agent_name
         order by latest desc
         limit 3
       ) a
@@ -187,7 +194,7 @@ function reactionsColumn(alias: string) {
       select json_agg(json_build_object('emoji', g.emoji, 'people', g.people) order by g.first_at, g.emoji)
       from (
         select x.emoji, min(x.created_at) as first_at,
-          json_agg(json_build_object('id', x.user_id, 'name', ${MEMBER_NAME("cm", "p")}) order by x.created_at, x.user_id) as people
+          json_agg(json_build_object('id', x.user_id, 'name', ${MEMBER_NAME("cm", "p")}, 'viaAgent', x.via_agent, 'viaAgentName', x.via_agent_name) order by x.created_at, x.user_id) as people
         from crm.chat_reactions x
         left join crm.chat_members cm on cm.conversation_id = ${alias}.conversation_id and cm.user_id = x.user_id
         left join crm.profiles p on p.id = x.user_id
@@ -199,7 +206,7 @@ function reactionsColumn(alias: string) {
 
 function toReactions(rows: ReactionRow[] | null, viewerId: string): ChatReaction[] {
   return (rows ?? []).map((row) => {
-    const people = row.people.map((person) => ({ id: person.id, name: person.name || FORMER }));
+    const people = row.people.map(personOf);
     return { emoji: row.emoji, count: people.length, mine: people.some((person) => person.id === viewerId), people };
   });
 }
@@ -224,7 +231,7 @@ export function toMessage(row: MessageRow, viewerId: string): ChatMessage {
     everyone: (row.mentions ?? []).includes(ROOM_SENTINEL),
     replyCount: row.reply_count,
     lastReplyAt: iso(row.last_reply_at),
-    replyAuthors: row.reply_authors ?? [],
+    replyAuthors: (row.reply_authors ?? []).map(personOf),
     editedAt: iso(row.edited_at),
     deletedAt: iso(row.deleted_at),
     createdAt: iso(row.created_at),
@@ -1611,17 +1618,19 @@ export async function messageKind(actor: UserActor, id: string): Promise<{ conve
   });
 }
 
-export async function reactToMessage(actor: UserActor, id: string, emoji: unknown, options: { want?: boolean | null } = {}): Promise<ChatReacted> {
+export async function reactToMessage(actor: UserActor, id: string, emoji: unknown, options: { want?: boolean | null; writer?: Writer | null } = {}): Promise<ChatReacted> {
   const messageId = checkId(id, "message");
   const value = chatEmoji(emoji);
   if (!value) throw new CrmError("invalid_input", "Pick an emoji from the list.", 400, { field: "emoji" });
   let toggled: { present: boolean; changed: boolean; conversation_id: string; parent_id: string | null; changed_at: Stamp };
   try {
-    const result = await query<typeof toggled>("select present, changed, conversation_id, parent_id, changed_at from private.chat_toggle_reaction($1, $2, $3, $4)", [
+    const result = await query<typeof toggled>("select present, changed, conversation_id, parent_id, changed_at from private.chat_toggle_reaction($1, $2, $3, $4, $5, $6)", [
       actor.userId,
       messageId,
       value,
       typeof options.want === "boolean" ? options.want : null,
+      options.writer?.kind ?? null,
+      options.writer?.kind === "token" ? options.writer.name : null,
     ]);
     toggled = result.rows[0];
   } catch (error) {

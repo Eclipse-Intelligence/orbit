@@ -27,7 +27,6 @@ import { claimUndoKey, undoLinkChange } from "@/lib/task-link-undo";
 import { taskWindowAction, type TaskWindow } from "@/app/(crm)/tasks/actions";
 import { setTaskLayoutAction } from "@/app/(crm)/tasks/board";
 import TaskBoard, { type TaskBoardHandlers } from "@/components/crm/task-board";
-import type { TaskRunBadge } from "@/lib/assistant/task-run";
 import { relativeWhen } from "@/lib/companies";
 import type { ClickUpPicker } from "@/lib/crm/clickup";
 import { TASK_PARAM } from "@/lib/chat/discussions";
@@ -127,7 +126,6 @@ export default function ActionsScreen({
   total = 0,
   layout = "list",
   board = null,
-  agentRuns = {},
 }: {
   viewer: Viewer;
   view: TaskView;
@@ -148,7 +146,6 @@ export default function ActionsScreen({
   total?: number;
   layout?: TaskLayout;
   board?: { companyTags: Record<string, string[]>; more: { open: boolean; done: boolean } } | null;
-  agentRuns?: Record<string, TaskRunBadge>;
 }) {
   const team = members.length > 1;
   const onBoard = layout === "board" && board !== null;
@@ -706,7 +703,6 @@ export default function ActionsScreen({
           now={now}
           more={board.more}
           handlers={boardHandlers}
-          agentRuns={agentRuns}
         />
       ) : (
       <div
@@ -785,7 +781,6 @@ export default function ActionsScreen({
                 outcome={outcome?.place === "row" && outcome.task.id === entry.task.id ? { focus: outcome.focus, saving: concluding.saving === entry.task.id, outcomeId: outcome.outcomeId } : null}
                 outcomeHandlers={outcomeHandlers}
                 looksDone={offerOf(entry.task.id)}
-                agentRun={agentRuns[entry.task.id] ?? null}
                 closedAfter={allClosedAfter[entry.task.id] ?? null}
                 looksDoneHandlers={looksDoneHandlers}
               />
