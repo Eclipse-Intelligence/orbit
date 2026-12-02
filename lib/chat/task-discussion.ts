@@ -9,6 +9,7 @@ import type { UserActor } from "@/lib/crm/types";
 import { actorWriter, type Writer } from "@/lib/authorship";
 import { TASK_LOOKUP_FAILED, taskActorOrError } from "@/lib/crm/workspaces";
 import { ROOM_SENTINEL } from "@/lib/mentions";
+import { isAgentMentionId } from "@/lib/assistant/agent-mention";
 
 export type TaskMentionMode = "tag" | "plain";
 
@@ -74,7 +75,7 @@ function mentionedMembers(body: string) {
   const named = new Map<string, string>();
   for (const mention of formatMentions(body, "markdown")) {
     const id = mention.id.toLowerCase();
-    if (mention.kind !== "member" || !isUuid(id) || id === ROOM_SENTINEL || named.has(id)) continue;
+    if (mention.kind !== "member" || !isUuid(id) || id === ROOM_SENTINEL || isAgentMentionId(id) || named.has(id)) continue;
     named.set(id, mention.name.trim() || "Someone");
   }
   return named;

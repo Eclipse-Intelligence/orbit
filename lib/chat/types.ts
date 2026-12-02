@@ -281,7 +281,7 @@ export type ChatSearchHit = {
 
 export type ChatSearch = { hits: ChatSearchHit[]; next: string | null };
 
-export type ChatPost = { message: ChatMessage; root: ChatRoot | null; duplicate: boolean };
+export type ChatPost = { message: ChatMessage; root: ChatRoot | null; duplicate: boolean; agentNotice?: string };
 
 export type ChatReacted = { conversationId: string; messageId: string; parentId: string | null; emoji: string; present: boolean; changed: boolean; reactions: ChatReaction[]; at: string };
 

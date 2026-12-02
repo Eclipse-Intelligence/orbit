@@ -468,7 +468,7 @@ async function eventIds(db: Db, entityIds: string[]) {
   const result = await db.query<{ id: string }>(
     `select e.id from crm.audit_events e
      where e.entity_id = any($1::uuid[]) and e.created_at = now()
-       and e.event_type not like '%.undone' and e.event_type not like 'task.participant_%'
+       and e.event_type not like '%.undone' and e.event_type not like 'task.participant_%' and e.event_type <> 'task.orbit_agent'
        and not coalesce((e.changes ->> 'followsChange')::boolean, false)
        and (e.changes ->> 'undoing') is distinct from 'true'
        and not (e.event_type = 'task.archived' and exists (select 1 from crm.audit_events d where d.entity_id = e.entity_id and d.created_at = e.created_at and d.event_type = 'task_series.deleted'))
@@ -757,7 +757,7 @@ export async function seriesAfterTaskChange(db: Db, actor: Actor, before: Task, 
 async function untouched(db: Db, taskId: string) {
   const result = await db.query<{ total: number }>(
     `select count(*)::int as total from crm.audit_events
-     where entity_type = 'task' and entity_id = $1 and event_type <> 'task.created' and event_type not like 'task.participant_%'`,
+     where entity_type = 'task' and entity_id = $1 and event_type <> 'task.created' and event_type not like 'task.participant_%' and event_type <> 'task.orbit_agent'`,
     [taskId],
   );
   return (result.rows[0]?.total ?? 0) === 0;

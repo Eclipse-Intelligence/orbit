@@ -471,6 +471,16 @@ export function formatMentions(body: string, format: ChatFormat): Mention[] {
   return found;
 }
 
+export function directMentions(body: string, format: ChatFormat): Mention[] {
+  if (format !== "markdown") return mentionsIn(body);
+  const found: Mention[] = [];
+  for (const block of parseMarkdown(body)) {
+    if (block.type === "paragraph") inlineMentions(block.children, found);
+    else if (block.type === "list") for (const item of block.items) inlineMentions(item, found);
+  }
+  return found;
+}
+
 export function cleanFormat(value: unknown, fallback: ChatFormat = "plain"): ChatFormat {
   return value === "markdown" || value === "plain" ? value : fallback;
 }

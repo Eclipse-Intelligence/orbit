@@ -135,7 +135,7 @@ export { PAST_DAY };
 
 async function freshEvents(db: Db, taskId: string) {
   const result = await db.query<{ id: string }>(
-    "select id from crm.audit_events where entity_id = $1 and created_at = now() and event_type not like '%.undone' and (changes ->> 'undoing') is distinct from 'true' order by created_at desc, id desc",
+    "select id from crm.audit_events where entity_id = $1 and created_at = now() and event_type not like '%.undone' and event_type <> 'task.orbit_agent' and (changes ->> 'undoing') is distinct from 'true' order by created_at desc, id desc",
     [taskId],
   );
   return result.rows.map((row) => row.id);

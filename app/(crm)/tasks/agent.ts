@@ -100,6 +100,7 @@ export async function answerTaskRunCardAction(taskId: string, cardId: string, an
       always: answer?.always === true,
       answers: answer?.answers && typeof answer.answers === "object" ? answer.answers : undefined,
       variant: answer?.variant === "send" ? "send" : undefined,
+      message: typeof answer?.message === "string" ? answer.message.slice(0, 4_000) : undefined,
     });
     refresh();
     return { run: await taskRunView(user, taskId) };
@@ -120,11 +121,11 @@ export async function dismissTaskRunAction(taskId: string): Promise<RunResult> {
   }
 }
 
-export async function postTaskRunOutputAction(taskId: string, messageId: string): Promise<RunResult> {
+export async function postTaskRunOutputAction(taskId: string, messageId: string, text?: string | null): Promise<RunResult> {
   const user = await signedIn(taskId);
   if (typeof user === "string") return { error: user };
   try {
-    await postTaskRunOutput(user, taskId, String(messageId));
+    await postTaskRunOutput(user, taskId, String(messageId), typeof text === "string" ? text : null);
     return { run: await taskRunView(user, taskId) };
   } catch (error) {
     return { error: failed(error, "Couldn't post it. Try again.") };

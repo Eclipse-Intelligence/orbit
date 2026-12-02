@@ -18,6 +18,33 @@ export const MAC_NOT_RUNNING = "Orbit Agent on your Mac isn't running. It starts
 
 export const ORBIT_AGENT_FOR = "Orbit Agent";
 
+export const WRITING_STEP = "Writing";
+
+export const AGENT_CANCEL_HINT = "Mention Orbit Agent to cancel the waiting step, with your comment as the reason.";
+
+export const SUMMARY_PART_MAX = 10_000;
+
+function cutAt(text: string, max: number) {
+  if (text.length <= max) return text.length;
+  for (const breaker of ["\n\n", "\n", ". ", " "]) {
+    const at = text.lastIndexOf(breaker, max - breaker.length);
+    if (at > max / 2) return at + breaker.length;
+  }
+  return max;
+}
+
+export function summaryParts(text: string, max = SUMMARY_PART_MAX) {
+  const parts: string[] = [];
+  let rest = text.trim();
+  while (rest.length > 0) {
+    const at = cutAt(rest, max);
+    const part = rest.slice(0, at).trim();
+    if (part) parts.push(part);
+    rest = rest.slice(at).trim();
+  }
+  return parts;
+}
+
 export function agentStateLabel(agent: Pick<TaskWithAgent, "state" | "forUserId" | "forName">, viewerId: string) {
   if (agent.state !== "needs_you" || !agent.forUserId || agent.forUserId === viewerId) return TASK_RUN_LABELS[agent.state];
   const first = agent.forName?.trim().split(/\s+/)[0];

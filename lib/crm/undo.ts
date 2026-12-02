@@ -758,7 +758,7 @@ async function actionIds(db: Db, actor: Actor, eventId: string) {
     `select e.id from crm.audit_events e join crm.audit_events t on t.id = $1 and t.workspace_id = $2 and t.entity_type = 'task'
      where e.workspace_id = t.workspace_id and e.entity_type = 'task' and e.entity_id = t.entity_id and e.created_at = t.created_at
        and e.actor_user_id is not distinct from t.actor_user_id and e.actor_agent_id is not distinct from t.actor_agent_id
-       and e.event_type not like '%.undone' and e.event_type not like 'task.participant_%' and e.event_type <> 'task.checklist_changed' and not coalesce((e.changes ->> 'followsChange')::boolean, false)
+       and e.event_type not like '%.undone' and e.event_type not like 'task.participant_%' and e.event_type <> 'task.checklist_changed' and e.event_type <> 'task.orbit_agent' and not coalesce((e.changes ->> 'followsChange')::boolean, false)
        and (e.changes ->> 'undoing') is distinct from 'true'
        and not (e.event_type = 'task.archived' and exists (select 1 from crm.audit_events d where d.entity_id = e.entity_id and d.created_at = e.created_at and d.event_type = 'task_series.deleted'))
        and not (e.event_type = 'task.created' and e.changes -> 'after' ->> 'seriesId' is not null)`,
@@ -859,6 +859,7 @@ export async function listRecentChanges(actor: Actor, options: { limit?: number;
       "e.event_type <> 'company.ai_field_changed'",
       "e.event_type not like 'task.participant_%'",
       "e.event_type <> 'task.checklist_changed'",
+      "e.event_type <> 'task.orbit_agent'",
     ];
     if (options.entityType && isEntity(options.entityType)) {
       values.push(options.entityType);

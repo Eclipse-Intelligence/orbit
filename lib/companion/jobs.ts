@@ -2,6 +2,7 @@ import { EXPIRED, TASK_RUN_AGENT_VERSION, type AgentProvider, type CompanionEndi
 import { findTool, isWriteCall, runTool, toolJson } from "@/lib/assistant/tools";
 import { untrustedToken } from "@/lib/assistant/untrusted";
 import { notifyTaskRunEndedLater, refusedInTaskRun } from "@/lib/assistant/task-run-guard";
+import { agentDid, recordRunsEnded, recordTaskRunInDb, type TaskRunChange } from "@/lib/assistant/task-run-events";
 import { versionBefore } from "@/companion/src/release";
 import { actorFor, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { withActor } from "@/lib/crm/context";
@@ -87,39 +88,41 @@ export async function expireAgentCards(db: Db, scope: { jobIds?: string[]; conve
   );
 }
 
-type Expired = { conversationId: string; workspaceId: string };
+type Expired = { conversationId: string; workspaceId: string; jobId: string; taskRun: boolean };
 
 const QUEUED_STALE = `j.user_id = $1 and j.status = 'queued' and j.created_at < now() - ${QUEUE_LIMIT}`;
 const RUNNING_STALE = `j.user_id = $1 and j.status = 'running' and j.finished_at is null and j.updated_at < now() - interval '${SILENT_LIMIT}'`;
 
 async function expireStale(db: Db, actor: UserActor, except: string | null = null): Promise<Expired[]> {
   await lockConversationsOf(db, `((${QUEUED_STALE}) or (${RUNNING_STALE})) and j.conversation_id is distinct from $2::uuid`, [actor.userId, except]);
-  const expired = await db.query<{ conversation_id: string; workspace_id: string }>(
+  const expired = await db.query<{ id: string; conversation_id: string; workspace_id: string; task_run: boolean }>(
     `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now(), end_reason = 'expired'
      where j.user_id = $1 and j.status = 'queued'
        and j.created_at < now() - ${QUEUE_LIMIT}
        and j.conversation_id is distinct from $2::uuid
-     returning j.conversation_id, j.workspace_id`,
+     returning j.id, j.conversation_id, j.workspace_id, j.task_run`,
     [actor.userId, except],
   );
   await closeJobs(db, actor, expired.rows.map((row) => row.conversation_id), EXPIRED_MESSAGE);
-  const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string }>(
+  const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string; task_run: boolean }>(
     `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now(), end_reason = 'lost'
      where j.user_id = $1 and j.status = 'running' and j.finished_at is null
        and j.updated_at < now() - interval '${SILENT_LIMIT}'
        and not ${WAITING_ON_CARD}
        and j.conversation_id is distinct from $2::uuid
-     returning j.id, j.conversation_id, j.workspace_id`,
+     returning j.id, j.conversation_id, j.workspace_id, j.task_run`,
     [actor.userId, except],
   );
   await expireAgentCards(db, { jobIds: lost.rows.map((row) => row.id) });
   await closeJobs(db, actor, lost.rows.map((row) => row.conversation_id), LOST_MESSAGE);
-  return [...expired.rows, ...lost.rows].map((row) => ({ conversationId: row.conversation_id, workspaceId: row.workspace_id }));
+  return [...expired.rows, ...lost.rows].map((row) => ({ conversationId: row.conversation_id, workspaceId: row.workspace_id, jobId: row.id, taskRun: row.task_run }));
 }
 
 function answerLater(actor: UserActor, expired: Expired[]) {
   if (expired.length === 0) return;
   notifyTaskRunEndedLater(actor, expired.map((row) => row.conversationId));
+  const runs = expired.filter((row) => row.taskRun).map((row) => ({ userId: actor.userId, workspaceId: row.workspaceId, conversationId: row.conversationId }));
+  if (runs.length > 0) void recordRunsEnded(runs, { action: "offline" }, actor).catch(() => undefined);
   void import("@/lib/assistant/chat")
     .then(async ({ continueSteersLater }) => {
       const seen = new Set<string>();
@@ -171,12 +174,13 @@ const NO_SWITCHES: JobSwitches = { multiWorkspace: false, eclipse: false, linear
 
 export async function cancelConversationJobs(db: Db, conversationId: string) {
   await lockConversation(db, conversationId);
-  const cancelled = await db.query<{ id: string }>(
+  const cancelled = await db.query<{ id: string; task_run: boolean }>(
     `update crm.ai_companion_jobs set status = 'cancelled', finished_at = now(), end_reason = 'stopped'
-     where conversation_id = $1 and status in ('queued', 'running') and finished_at is null returning id`,
+     where conversation_id = $1 and status in ('queued', 'running') and finished_at is null returning id, task_run`,
     [conversationId],
   );
   await expireAgentCards(db, { jobIds: cancelled.rows.map((row) => row.id) });
+  return cancelled.rows;
 }
 
 export class StoppedConversation extends Error {
@@ -531,6 +535,12 @@ export async function checkCompanionJob(auth: AuthenticatedCompanion, jobId: str
   );
 }
 
+async function recordRunEnd(db: Db, actor: UserActor, conversationId: string, change: TaskRunChange) {
+  const found = await db.query<{ task_id: string | null }>("select task_id from crm.assistant_conversations where id = $1", [conversationId]);
+  const taskId = found.rows[0]?.task_id;
+  if (taskId) await recordTaskRunInDb(db, actor, taskId, change, agentDid(`task_agent_${change.action}`));
+}
+
 export async function finishCompanionJob(auth: AuthenticatedCompanion, jobId: string, ending: CompanionEnding & { reply?: string | null }) {
   return withActor(auth.actor, async (db) => {
     await lockJobConversation(db, jobId, auth.actor.userId);
@@ -572,6 +582,7 @@ export async function finishCompanionJob(auth: AuthenticatedCompanion, jobId: st
       jobId,
       JSON.stringify({ messageIds: ids.rows.map((row) => row.id) }),
     ]);
+    if (job.task_run) await recordRunEnd(db, auth.actor, conversationId, { action: "finished" });
     return conversationId;
   });
 }
@@ -581,12 +592,13 @@ export async function failCompanionJob(auth: AuthenticatedCompanion, jobId: stri
   const message = typeof error === "string" && error.trim() ? error.trim().slice(0, 1_000) : "Orbit Agent couldn't answer.";
   return withActor(auth.actor, async (db) => {
     await lockJobConversation(db, jobId, auth.actor.userId);
-    const failed = await db.query<{ conversation_id: string }>(
-      "update crm.ai_companion_jobs set status = 'failed', error = $2, finished_at = now() where id = $1 and status = 'running' and finished_at is null returning conversation_id",
+    const failed = await db.query<{ conversation_id: string; task_run: boolean }>(
+      "update crm.ai_companion_jobs set status = 'failed', error = $2, finished_at = now() where id = $1 and status = 'running' and finished_at is null returning conversation_id, task_run",
       [jobId, message],
     );
     await expireAgentCards(db, { jobIds: failed.rows.length > 0 ? [jobId] : [] });
     await closeJobs(db, auth.actor, failed.rows.map((row) => row.conversation_id), failureReply(message));
+    if (failed.rows[0]?.task_run) await recordRunEnd(db, auth.actor, failed.rows[0].conversation_id, { action: "failed", reason: message });
     return failed.rows[0]?.conversation_id ?? null;
   });
 }
@@ -598,16 +610,16 @@ export async function closeAgentJobs(actor: UserActor, companionId: string | nul
       "j.user_id = $1 and j.status = 'running' and j.finished_at is null and (j.companion_id = $2 or j.companion_id in (select c.id from crm.ai_companions c where c.user_id = $1 and c.revoked_at is not null))",
       [actor.userId, companionId],
     );
-    const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string }>(
+    const lost = await db.query<{ id: string; conversation_id: string; workspace_id: string; task_run: boolean }>(
       `update crm.ai_companion_jobs j set status = 'cancelled', finished_at = now(), end_reason = 'lost'
        where j.user_id = $1 and j.status = 'running' and j.finished_at is null
          and (j.companion_id = $2 or j.companion_id in (select c.id from crm.ai_companions c where c.user_id = $1 and c.revoked_at is not null))
-       returning j.id, j.conversation_id, j.workspace_id`,
+       returning j.id, j.conversation_id, j.workspace_id, j.task_run`,
       [actor.userId, companionId],
     );
     await expireAgentCards(db, { jobIds: lost.rows.map((row) => row.id) });
     await closeJobs(db, actor, lost.rows.map((row) => row.conversation_id), LOST_MESSAGE);
-    return lost.rows.map((row) => ({ conversationId: row.conversation_id, workspaceId: row.workspace_id }));
+    return lost.rows.map((row) => ({ conversationId: row.conversation_id, workspaceId: row.workspace_id, jobId: row.id, taskRun: row.task_run }));
   });
   answerLater(actor, expired);
   return expired.length;

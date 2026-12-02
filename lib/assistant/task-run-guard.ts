@@ -3,6 +3,7 @@ import { sendAlert } from "@/lib/alerts";
 import { resolveToolCall } from "@/lib/assistant/tools";
 import { taskPanelHref } from "@/lib/chat/discussions";
 import { actorFor } from "@/lib/companion/pairing";
+import { recordRunsEnded } from "@/lib/assistant/task-run-events";
 import { withActor } from "@/lib/crm/context";
 import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
@@ -17,6 +18,11 @@ export const TASK_RUN_NO_COMPLETE = "Orbit Agent can't complete tasks. The user 
 export const TASK_RUN_OFFERED =
   "Orbit Agent can't complete tasks, so Orbit has offered the user to close this one. Don't ask again: finish with a short summary of what you did and anything left for them.";
 export const TASK_RUN_NO_UNDO = "Orbit Agent can't undo changes while working on a task.";
+export const DECLINED_SILENTLY =
+  "The user declined this without saying why. Don't propose closing the task: post in the task's discussion why you stopped and ask them what they want, then end.";
+export const DECLINED_BECAUSE = "The user declined this and said: ";
+export const TASK_RUN_ASK_FIRST =
+  "The user declined a step without saying why, so Orbit won't offer to close the task. Post in the task's discussion why you stopped and ask them what they want, then end.";
 export const NEEDS_YOU_TITLE = `${ORBIT_AGENT_NAME} needs you`;
 export const FINISHED_TITLE = `${ORBIT_AGENT_NAME} finished`;
 export const COULDNT_FINISH_TITLE = `${ORBIT_AGENT_NAME} couldn't finish`;
@@ -43,6 +49,13 @@ export function ticksRunChecklist(name: string, args: Args, taskId: string) {
   if (resolved?.name !== "update_task_checklist") return false;
   const target = typeof resolved.args.taskId === "string" ? resolved.args.taskId.trim().toLowerCase() : "";
   return resolved.args.action === "tick" && isUuid(target) && target === taskId.toLowerCase();
+}
+
+export function postsRunDiscussion(name: string, args: Args, taskId: string) {
+  const resolved = resolveToolCall(name, args);
+  if (resolved?.name !== "post_task_discussion") return false;
+  const target = typeof resolved.args.taskId === "string" ? resolved.args.taskId.trim().toLowerCase() : "";
+  return isUuid(target) && target === taskId.toLowerCase() && typeof resolved.args.text === "string" && resolved.args.text.trim().length > 0;
 }
 
 export function completedTaskId(name: string, args: Args) {
@@ -156,7 +169,15 @@ export async function alertEndedRuns(ended: EndedRun[], options: AlertOptions = 
 
 export async function sweepStaleTaskRuns() {
   const ended = await expireStaleTaskRuns();
-  if (ended.length > 0) later(() => alertEndedRuns(ended));
+  if (ended.length > 0) {
+    later(async () => {
+      await recordRunsEnded(
+        ended.map((row) => ({ userId: row.user_id, workspaceId: row.workspace_id, conversationId: row.conversation_id })),
+        { action: "offline" },
+      );
+      await alertEndedRuns(ended);
+    });
+  }
   return ended.length;
 }
 
