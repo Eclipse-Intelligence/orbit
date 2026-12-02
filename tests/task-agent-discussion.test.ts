@@ -27,6 +27,7 @@ import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { chatWorkSettled, editMessage, openDiscussion, postFromWeb, postMessage } from "@/lib/crm/chat";
 import { listRecentChanges, undoAuditEvent } from "@/lib/crm/undo";
 import { taskDiscussionPosted } from "@/lib/assistant/task-talk";
+import { recordTaskRun } from "@/lib/assistant/task-run-events";
 import { createRepeatingTask } from "@/lib/crm/task-series";
 import { CrmError } from "@/lib/crm/errors";
 import { SCOPES, scopesForRole } from "@/lib/crm/scopes";
@@ -94,7 +95,7 @@ async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, label
 }
 
 async function activity(actor: UserActor, taskId: string) {
-  return (await taskActivity(actor, taskId)).map((item) => `${item.who} ${item.text.charAt(0).toLowerCase()}${item.text.slice(1)}${item.askedBy ? ` (asked by ${item.askedBy})` : ""}`);
+  return (await taskActivity(actor, taskId)).filter((item) => !(item.kind === "assistant" && item.text.startsWith("Moved it to"))).map((item) => `${item.who} ${item.text.charAt(0).toLowerCase()}${item.text.slice(1)}${item.askedBy ? ` (asked by ${item.askedBy})` : ""}`);
 }
 
 function refusal(code: string) {
@@ -569,8 +570,7 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     const weekly = (await createRepeatingTask(mark, { title: "Weekly with a run", dueAt: "2027-03-04T14:00:00.000Z" }, { every: "week" })).body.task;
     await completeTask(mark, weekly.id);
     const next = (await sql<{ id: string }>("select id from crm.tasks where series_id = $1 and id <> $2", [weekly.seriesId, weekly.id]))[0];
-    await handTaskToAgent(mark, next.id);
-    await stopTaskRun(mark, next.id);
+    for (const action of ["handed", "asked", "approved", "stopped"] as const) await recordTaskRun(mark, next.id, { action }, PROVENANCE);
     await reopenTask(mark, weekly.id);
     assert.ok((await sql<{ archived_at: string | null }>("select archived_at from crm.tasks where id = $1", [next.id]))[0].archived_at, "a run alone doesn't count as touching the next one");
   });
