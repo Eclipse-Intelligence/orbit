@@ -9,6 +9,8 @@ import { ClickUpBadge } from "@/components/crm/clickup";
 import Button from "@/components/_ui/button";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskSpamMenu from "@/components/crm/task-spam";
+import { RowTaskAgent } from "@/components/crm/task-agent";
+import { seesTaskRun } from "@/lib/assistant/task-run-labels";
 import TaskAskButton from "@/components/crm/task-ask";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskFields, { canChangeTaskAs, TaskTitleField, useTaskDetails } from "@/components/crm/task-fields";
@@ -170,6 +172,8 @@ function ActionTask({
   looksDone = null,
   closedAfter = null,
   looksDoneHandlers,
+  agentInline = false,
+  handOver = false,
 }: {
   task: Task;
   completed: boolean;
@@ -199,6 +203,8 @@ function ActionTask({
   looksDone?: TaskDoneOffer | null;
   closedAfter?: TaskClosedAfter | null;
   looksDoneHandlers?: LooksDoneHandlers;
+  agentInline?: boolean;
+  handOver?: boolean;
 }) {
   const complete = canComplete && onComplete ? () => onComplete(task) : undefined;
   const swipeDone = canComplete && onComplete ? () => onComplete(task, "swipe") : undefined;
@@ -449,6 +455,11 @@ function ActionTask({
             <LooksDoneLine task={task} offer={looksDone} handlers={looksDoneHandlers} canChange={canChange} />
           </div>
         )}
+        {agentInline && !completed && !concluding && task.withAgent && (task.withAgent.state === "needs_you" || task.withAgent.state === "looks_done") && seesTaskRun(task, viewer.id) && (
+          <div className="px-3 pb-2.5 @xl:pl-[46px]">
+            <RowTaskAgent task={task} viewerId={viewer.id} />
+          </div>
+        )}
         {closedAfter && completed && (
           <div className="px-3 pb-2.5 @xl:pl-[46px]">
             <ClosedAfter reason={closedAfter} />
@@ -486,7 +497,7 @@ function ActionTask({
                       <TaskAskButton taskId={task.id} variant="ghost" className="max-sm:hidden" />
                       {prepare}
                       <span className="flex-1 max-sm:hidden" />
-                      {canChange && <TaskSpamMenu task={task} onSpam={onSpam} />}
+                      <TaskSpamMenu task={task} onSpam={canChange ? onSpam : undefined} handFor={handOver && !completed ? viewer.id : null} />
                       <Button variant="secondary" size="md" onClick={open} aria-haspopup="dialog" shortcut={keyboard ? ["⇧", "↵"] : undefined} className="hit max-sm:flex-1">
                         Open
                       </Button>

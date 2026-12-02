@@ -312,3 +312,8 @@ export default function TaskAgent({ task, done, control }: { task: Task; done: b
     </section>
   );
 }
+
+export function RowTaskAgent({ task, viewerId }: { task: Task; viewerId: string }) {
+  const control = useTaskRun(task, viewerId);
+  return <TaskAgent task={task} done={false} control={control} />;
+}
