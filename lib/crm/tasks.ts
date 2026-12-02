@@ -1,5 +1,5 @@
 import { isAssistantSource } from "@/lib/assistant/source";
-import { actorWriter, alertTitle, ASSISTANT_WRITER, bylineText, type Writer } from "@/lib/authorship";
+import { actorWriter, ALERT_TITLE_MAX, alertTitle, ASSISTANT_WRITER, type Writer } from "@/lib/authorship";
 import type { Db } from "@/lib/db/pool";
 import { alertMembersAfterCommit } from "@/lib/alerts";
 import { taskPanelHref } from "@/lib/chat/discussions";
@@ -493,7 +493,7 @@ function taskAlerts(db: Db, actor: Actor, before: Task | null, task: Task, prove
     alertMembersAfterCommit(db, actor, [task.createdByUserId], {
       source: "task",
       key: `task:${task.id}:done`,
-      title: `Done by ${bylineText(name, writer)}`,
+      title: `Done by ${alertTitle(name, writer, "", ALERT_TITLE_MAX - 8)}`,
       body: task.title,
       href: `${TASKS_PATH}?view=completed&task=${task.id}`,
       tag: `task:${task.id}`,
