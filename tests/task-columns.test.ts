@@ -735,6 +735,30 @@ describe("Orbit Agent moves the task between columns", () => {
     assert.equal(await column(created.id), "Waiting");
   });
 
+  it("keeps a person's drag to To do out of a column that is then removed, even with a skipped move pending", async () => {
+    const left = named(await addTaskColumn(owner, { name: "Left behind" }), "Left behind");
+    const created = await handed("Dragged out before a removal");
+    const work = await claimJob(auth);
+    await work.open();
+    await updateTask(owner, created.id, { column: left.id }, { provenance: PROVENANCE });
+    const holder = await getAdminPool().connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from crm.tasks where id = $1 for no key update", [created.id]);
+      await work.ask({ toolUseId: "dragged-out-card", toolName: "mcp__orbit__create_task", input: { title: "Call them" } });
+      await holder.query("commit");
+    } finally {
+      holder.release();
+    }
+    await updateTask(owner, created.id, { status: "todo" }, { provenance: PROVENANCE });
+    await removeTaskColumn(owner, left.id);
+    const todo = (await columnsOf(owner)).find((item) => item.kind === "todo")!;
+    const run = await sql<{ skipped: string | null }>("select skipped_column::text as skipped from crm.task_agent_runs where task_id = $1", [created.id]);
+    assert.notEqual(run[0].skipped, todo.id);
+    await query("select private.place_task_agent_runs()");
+    assert.equal(await column(created.id), "To do");
+  });
+
   it("shows an agent's move in recent changes as Orbit Agent, asked by the owner, and the owner can still undo it", async () => {
     const created = await handed("Recent change by the agent");
     const moves = await sql<{ id: string }>("select id from crm.audit_events where entity_id = $1 and operation = 'agent_move_task'", [created.id]);

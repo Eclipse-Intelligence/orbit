@@ -475,6 +475,11 @@ begin
   select c.* into v_todo from crm.task_columns c where c.id = private.task_column_of_kind(p_workspace, 'todo');
   perform 1 from crm.tasks t where t.column_id = p_column order by t.id for no key update;
   perform 1 from crm.task_columns c where c.id = p_column for update;
+  perform pg_advisory_xact_lock(hashtextextended('task-agent-run|' || held.id::text, 0))
+  from (select t.id from crm.tasks t where t.column_id = p_column order by t.id) held;
+  update crm.task_agent_runs r set skipped_column = v_todo.id
+  from crm.tasks t
+  where t.id = r.task_id and t.column_id = p_column and r.skipped_column = p_column;
   with moved as (
     update crm.tasks t set column_id = v_todo.id
     where t.column_id = p_column
@@ -510,7 +515,6 @@ begin
    and endpoint.archived_at is null
    and endpoint.enabled
    and (events.event_type = any(endpoint.events) or '*' = any(endpoint.events));
-  update crm.task_agent_runs r set skipped_column = v_todo.id where r.skipped_column = p_column;
   delete from crm.task_columns where id = p_column;
   update crm.task_columns c
   set position = ranked.position
