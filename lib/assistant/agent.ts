@@ -48,10 +48,10 @@ import {
   TASK_RUN_NO_COMPLETE,
   TASK_RUN_NO_UNDO,
   TASK_RUN_OFFERED,
+  closeOfferReply,
   completedTaskId,
   completesTask,
   notifyNeedsYouLater,
-  offerToCloseFromRun,
   postsRunDiscussion,
   refusedInTaskRun,
   runTaskOf,
@@ -770,9 +770,9 @@ async function orbitPermission(
     const own = runTask !== null && completedTaskId(name, withoutMarkers(permission.input)) === runTask;
     if (own && (await declinedSilently(actor, conversationId, jobId))) return { decision: { behavior: "deny", message: toolJson({ error: TASK_RUN_ASK_FIRST }) } };
     const before = own ? await agentOffered(actor, runTask!) : true;
-    const offered = own && (await offerToCloseFromRun(actor, runTask!).catch(() => false));
-    if (offered && !before) await recordTaskRun(actor, runTask!, { action: "offered" }, agentDid("offer_task_done_by_agent")).catch(() => undefined);
-    return { decision: { behavior: "deny", message: toolJson({ error: offered ? TASK_RUN_OFFERED : TASK_RUN_NO_COMPLETE }) } };
+    const reply = own ? await closeOfferReply(actor, runTask!).catch(() => TASK_RUN_NO_COMPLETE) : TASK_RUN_NO_COMPLETE;
+    if (reply === TASK_RUN_OFFERED && !before) await recordTaskRun(actor, runTask!, { action: "offered" }, agentDid("offer_task_done_by_agent")).catch(() => undefined);
+    return { decision: { behavior: "deny", message: toolJson({ error: reply }) } };
   }
   if (job.task_run && undoesChange(name, withoutMarkers(permission.input))) return { decision: { behavior: "deny", message: toolJson({ error: TASK_RUN_NO_UNDO }) } };
   const rows = await conversationRows(actor, conversationId);

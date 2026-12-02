@@ -17,7 +17,7 @@ import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound } from "@/lib/crm/errors";
 import { iso, isUuid } from "@/lib/crm/mutate";
 import { readTaskChecklist } from "@/lib/crm/task-checklist";
-import { taskStatusLabel } from "@/lib/crm/task-status";
+import { taskColumnLabel } from "@/lib/crm/task-status";
 import { taskDetail } from "@/lib/crm/task-detail";
 import { readTaskInDb, updateTaskInDb } from "@/lib/crm/tasks";
 import type { Provenance, Task, TaskAgentState, UserActor } from "@/lib/crm/types";
@@ -112,7 +112,7 @@ export async function taskRunContext(home: UserActor, taskId: string, fence: str
   const checklist = await readTaskChecklist(home, taskId);
   const discussion = await readTaskDiscussion(home, { taskId, limit: DISCUSSION_LOOKBACK }).catch(() => null);
   const lines = taskDetailLines(detail, "The task");
-  lines.push(`Board column: ${taskStatusLabel(detail.task.status)}.`);
+  lines.push(`Board column: ${taskColumnLabel(detail.task)}.`);
   const docs = detail.docs.filter((doc) => doc.readable);
   lines.push(
     docs.length === 0

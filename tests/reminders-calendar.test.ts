@@ -92,6 +92,8 @@ function timedTask(title: string, dueAt: string, durationMinutes = 30): Task {
     remindMinutes: null,
     completedAt: null,
     status: "todo",
+    columnId: "",
+    columnName: "To do",
     checklist: { done: 0, total: 0 },
     priority: "normal",
     ownerId: VIEWER,

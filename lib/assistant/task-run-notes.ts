@@ -23,7 +23,7 @@ const NOTED_FIELDS: Record<string, string> = {
   docIds: "linked docs",
   mailThreadKey: "linked email",
   priority: "priority",
-  status: "board column",
+  columnId: "board column",
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,6 +40,10 @@ function shown(value: unknown) {
   return text.length > VALUE_MAX ? `${text.slice(0, VALUE_MAX)}…` : text;
 }
 
+function columnOf(after: Record<string, unknown>) {
+  return typeof after.columnName === "string" && after.columnName.trim() ? after.columnName.trim() : taskStatusLabel(after.status);
+}
+
 export function describeTaskChange(eventType: string, changes: Record<string, unknown>): string | null {
   if (eventType === "task.checklist_changed") {
     const checklist = record(changes.checklist);
@@ -53,7 +57,7 @@ export function describeTaskChange(eventType: string, changes: Record<string, un
   const fields = Array.isArray(changes.fields) ? changes.fields.filter((field): field is string => typeof field === "string" && field in NOTED_FIELDS) : [];
   if (fields.length === 0) return null;
   const after = record(changes.after);
-  return fields.map((field) => `New ${NOTED_FIELDS[field]}: ${field === "status" ? taskStatusLabel(after[field]) : shown(after[field])}`).join("\n");
+  return fields.map((field) => `New ${NOTED_FIELDS[field]}: ${field === "columnId" ? columnOf(after) : shown(after[field])}`).join("\n");
 }
 
 export async function noteToRun(taskId: string, content: string, untrusted: string | null) {

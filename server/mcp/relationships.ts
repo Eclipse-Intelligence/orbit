@@ -12,6 +12,7 @@ import {
 } from "@/lib/crm/opportunities";
 import { findStaleRelationships, getCompanyContext, getDueActions } from "@/lib/crm/relationships";
 import { taskDetail } from "@/lib/crm/task-detail";
+import { listTaskColumns } from "@/lib/crm/task-columns";
 import { closeTaskFromOffer, withLooksDone } from "@/lib/crm/task-done";
 import { completeTask } from "@/lib/crm/tasks";
 import { createTaskFromApi } from "@/lib/crm/task-series";
@@ -407,6 +408,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
         opportunityId: z.uuid().nullable().optional(),
         mailThreadKey: z.string().max(500).nullable().optional().describe("Pins the task to an email thread: a thread key from mail_search, in your own mailbox. null unpins it. Agent tokens have no mailbox."),
         status: z.enum(TASK_STATUSES).optional().describe("todo (the default), doing or waiting: its column on the Tasks board."),
+        column: z.string().min(1).max(200).optional().describe("A column on the Tasks board by name or id, from list_task_columns, for a column other than To do, Doing or Waiting. Send status or column, not both."),
         repeat: repeatSchema.optional().describe("Makes the task repeat on a fixed schedule from its due day (today when it has none). every: day, weekday (Monday to Friday), week, month or year; interval for every 2 weeks and so on; days for weekly (mo, tu, we, th, fr, sa, su); monthDay (1 to 31, the last day in shorter months) or monthWeek ({ n: 1 to 4 or -1 for last, weekday }) for monthly; ends { after: N } or { on: YYYY-MM-DD }. Only the open one is a task; the next is made when it is done, and a missed one moves to the latest date."),
         docIds: z.array(z.uuid()).max(20).nullable().optional().describe("Docs linked to the task: the whole list of doc ids from search_docs or list_docs, in this workspace. [] or null takes them all off. You can only link docs you can read; agent tokens only see shared docs. Docs can also mention a task with @[Title](task:id)."),
         idempotency_key: z
@@ -437,6 +439,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
             mailThreadKey: args.mailThreadKey,
             docIds: args.docIds,
             status: args.status,
+            column: args.column,
           },
           { provenance: provenance(args, "create_task"), idempotencyKey: mcpIdempotencyKey(args.idempotency_key) },
         );
@@ -570,5 +573,14 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
       inputSchema: {},
     },
     async () => run(() => listPipeline(actor)),
+  );
+
+  server.registerTool(
+    "list_task_columns",
+    {
+      description: "List the columns of this workspace's Tasks board in order, with id, name and kind (todo, doing, waiting or custom). To do is always first and Done, which is completing the task, always last.",
+      inputSchema: {},
+    },
+    async () => run(async () => ({ columns: await listTaskColumns(actor) })),
   );
 }

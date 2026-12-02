@@ -202,6 +202,16 @@ export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export const TASK_STATUSES = ["todo", "doing", "waiting"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export const TASK_COLUMN_KINDS = ["todo", "doing", "waiting", "custom"] as const;
+export type TaskColumnKind = (typeof TASK_COLUMN_KINDS)[number];
+
+export type TaskBoardColumn = {
+  id: string;
+  name: string;
+  kind: TaskColumnKind;
+  position: number;
+};
+
 export const TASK_LAYOUTS = ["list", "board"] as const;
 export type TaskLayout = (typeof TASK_LAYOUTS)[number];
 
@@ -414,7 +424,9 @@ export type Task = {
   scheduledBy: TaskScheduledBy | null;
   remindMinutes: number | null;
   completedAt: string | null;
-  status: TaskStatus;
+  status: TaskColumnKind;
+  columnId: string;
+  columnName: string;
   checklist: TaskChecklistCount;
   withAgent?: TaskWithAgent | null;
   priority: TaskPriority;
@@ -522,12 +534,14 @@ export type TaskWrite = {
   docIds?: string[] | null;
   completed?: boolean;
   status?: TaskStatus;
+  column?: string;
 };
 
 export type TaskListQuery = {
   query?: string;
   view?: TaskView;
   status?: TaskStatus;
+  column?: string;
   mine?: boolean;
   tagged?: boolean;
   companyId?: string;
