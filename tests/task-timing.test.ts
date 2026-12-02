@@ -180,8 +180,14 @@ describe("date-only and timed tasks", () => {
   it("exports the day, the time and the duration", async () => {
     await createTask(mark, { title: "Exported timed", dueAt: "2026-12-08T09:45", durationMinutes: 45 });
     await createTask(mark, { title: "Exported day", dueDate: "2026-12-08" });
+    await createTask(mark, { title: "Exported waiting", status: "waiting" });
+    const finished = (await createTask(mark, { title: "Exported finished", status: "doing" })).body.task;
+    await updateTask(mark, finished.id, { completed: true });
     const exported = await exportTasksCsv(mark);
-    assert.deepEqual(exported.rows[0], ["Title", "Company", "Due", "Due time", "Duration", "Priority", "Completed"]);
+    assert.deepEqual(exported.rows[0], ["Title", "Company", "Due", "Due time", "Duration", "Priority", "Status", "Completed"]);
+    assert.equal(exported.rows.find((row) => row[0] === "Exported waiting")?.[6], "Waiting");
+    assert.equal(exported.rows.find((row) => row[0] === "Exported day")?.[6], "To do");
+    assert.equal(exported.rows.find((row) => row[0] === "Exported finished")?.[6], "Done");
     const timed = exported.rows.find((row) => row[0] === "Exported timed");
     const day = exported.rows.find((row) => row[0] === "Exported day");
     assert.deepEqual(timed?.slice(2, 5), ["2026-12-08", "09:45", "45"]);

@@ -51,13 +51,22 @@ export function taskRunOwner(task: Pick<Task, "ownerId" | "createdByUserId">) {
   return runOwnerId(task);
 }
 
-async function ownTask(home: UserActor, taskId: string, options: { open?: boolean } = {}) {
-  if (!isUuid(taskId)) throw notFound("task");
-  const task = await withActor(home, (db) => readTaskInDb(db, home, taskId));
+function runnable(home: UserActor, task: Task | null, options: { open?: boolean }) {
   if (!task || task.workspaceId !== home.workspaceId) throw notFound("task");
   if (taskRunOwner(task) !== home.userId) throw new CrmError("forbidden", ONLY_OWNER_RUN, 403);
   if (options.open && (task.archivedAt || task.completedAt)) throw new CrmError("invalid_input", TASK_RUN_CLOSED, 400);
   return task;
+}
+
+async function ownTask(home: UserActor, taskId: string, options: { open?: boolean } = {}) {
+  if (!isUuid(taskId)) throw notFound("task");
+  return runnable(home, await withActor(home, (db) => readTaskInDb(db, home, taskId)), options);
+}
+
+async function lockOpenTask(db: Db, home: UserActor, taskId: string) {
+  const locked = await db.query("select 1 from crm.tasks where id = $1 for no key update", [taskId]);
+  runnable(home, await readTaskInDb(db, home, taskId), { open: true });
+  if ((locked.rowCount ?? 0) === 0) throw notFound("task");
 }
 
 async function homeFor(actor: UserActor, taskId: string) {
@@ -154,6 +163,7 @@ export async function handTaskToAgent(actor: UserActor, taskId: string, options:
   const context = await taskRunContext(home, task.id, messageFence(messageId));
   await expireStaleJobs(home, conversation.id).catch(() => undefined);
   await withActor(home, async (db) => {
+    await lockOpenTask(db, home, task.id);
     const current = await runConversation(db, home, task.id, true);
     if (!current) throw notFound("task");
     const active = await db.query("select 1 from crm.ai_companion_jobs where conversation_id = $1 and status in ('queued', 'running') and finished_at is null", [current.id]);
@@ -309,7 +319,7 @@ export async function answerTaskRunCard(actor: UserActor, taskId: string, cardId
   await ownTask(home, taskId);
   const conversation = await withActor(home, (db) => runConversation(db, home, taskId));
   if (!conversation) throw new CrmError("not_found", NO_TASK_RUN, 404);
-  return answerAgentCard(home, { conversationId: conversation.id, id: cardId, ...answer });
+  return answerAgentCard(home, { conversationId: conversation.id, id: cardId, ...answer }, { taskRun: true });
 }
 
 export async function dismissTaskRun(actor: UserActor, taskId: string) {

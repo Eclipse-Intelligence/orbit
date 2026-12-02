@@ -676,7 +676,7 @@ export default function OpportunitiesScreen({
                     label={`${opportunity.name}, ${phoneStage.name}. Hold to move.`}
                     onPointerDown={(event) => pressPhoneCard(event, opportunity)}
                     onKeyDown={(event) => {
-                      if (event.key !== "Enter") return;
+                      if (event.key !== "Enter" && event.key !== " ") return;
                       event.preventDefault();
                       openCard(opportunity);
                     }}
@@ -826,7 +826,7 @@ export default function OpportunitiesScreen({
                                 collapsed ? [...current, stage.id] : current.filter((id) => id !== stage.id),
                               )
                             }
-                            className={cn("shrink-0", (!amounts || collapsed) && "ml-auto")}
+                            className={cn("hit shrink-0", (!amounts || collapsed) && "ml-auto")}
                           >
                             <ChevronRightIcon
                               aria-hidden
@@ -862,7 +862,7 @@ export default function OpportunitiesScreen({
                         desktop
                         onPointerDown={(event) => beginCardDrag(event, opportunity.id)}
                         onKeyDown={(event) => {
-                          if (event.key === "Enter") {
+                          if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
                             openCard(opportunity);
                             return;
@@ -1447,7 +1447,7 @@ function BoardCard({
       role="button"
       tabIndex={0}
       aria-label={label}
-      aria-keyshortcuts={desktop ? "Enter Shift+ArrowLeft Shift+ArrowRight" : "Enter"}
+      aria-keyshortcuts={desktop ? "Enter Space Shift+ArrowLeft Shift+ArrowRight" : "Enter Space"}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
       className={cn(

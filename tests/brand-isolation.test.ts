@@ -10,6 +10,7 @@ import { createContact } from "@/lib/crm/contacts";
 import { withActor } from "@/lib/crm/context";
 import { saveMailbox } from "@/lib/crm/inbox";
 import { aboutWriterNote, aboutYouSection, getPersonalContext, saveAboutYou, saveYou } from "@/lib/crm/personal-context";
+import { createTask } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
 import { createWorkspace } from "@/lib/crm/workspaces";
 import { encryptSecret } from "@/lib/crypto/secret";
@@ -257,11 +258,29 @@ describe("brand isolation between workspaces", () => {
       ridgeon.workspaceId,
       ridgeon.userId,
     ]);
+    const handed = (await createTask(ridgeon, { title: "Handed to Orbit Agent" }, { provenance: WEB })).body.task;
+    const taskRun = await admin.query<{ id: string }>(
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, task_id) values ($1, $2, 'Task: Handed', 'claude-sonnet-5-5', 'medium', $3) returning id",
+      [ridgeon.workspaceId, ridgeon.userId, handed.id],
+    );
+    await admin.query("insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content) values ($1, $2, $3, 'user', 'TASK RUN REQUEST Work on the task below for me.')", [
+      taskRun.rows[0].id,
+      ridgeon.workspaceId,
+      ridgeon.userId,
+    ]);
+    await admin.query("insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, actions) values ($1, $2, $3, 'assistant', 'TASK RUN REPLY', $4::jsonb)", [
+      taskRun.rows[0].id,
+      ridgeon.workspaceId,
+      ridgeon.userId,
+      JSON.stringify([{ id: "run-card", title: "TASK RUN DECISION", status: "declined" }]),
+    ]);
     await learnNow(ridgeon, { kinds: ["personal"], deadline: Date.now() + 600_000, fetchImpl: run.fetchImpl });
     const personal = run.prompts.find((prompt) => prompt.system.includes("long-term memory"));
     assert.ok(personal);
     assert.match(personal.user, /What Mark Ridgeon wrote in About you: RIDGEON ABOUT/);
     assert.doesNotMatch(personal.user, /ECLIPSE ABOUT/);
+    assert.match(personal.user, /Keep consulting emails short/);
+    assert.doesNotMatch(personal.user, /TASK RUN/, "a task run is work done for a task, not the person's own chat");
   });
 
   it("sends a new email from the address homed in the workspace, and shows it on the card", async () => {

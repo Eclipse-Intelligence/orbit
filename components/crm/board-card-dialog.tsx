@@ -20,7 +20,9 @@ import type { Viewer } from "@/components/crm/viewer";
 import { cardContextAction, removeCardAction, saveCardAction } from "@/app/(crm)/boards";
 import type { CardContext, CardPatch } from "@/lib/crm/board-cards";
 import { activityDay, formatWhen } from "@/lib/companies";
-import { askedByLine } from "@/lib/authorship";
+import { ActorMark } from "@/components/assistant/agent-mark";
+import { askedByLine, type ActorKind } from "@/lib/authorship";
+import { fieldCommitValue } from "@/lib/crm/field-commit";
 import { companyHref, dealHref } from "@/lib/crm/hrefs";
 import type { StageStay } from "@/lib/crm/pipeline-history";
 import type { Activity, Opportunity, PipelineStage } from "@/lib/crm/types";
@@ -299,7 +301,7 @@ function CardBody({
   if (!opportunity) {
     const missing = Boolean(loaded) && !context?.card;
     return (
-      <div className="flex flex-col gap-3 p-5">
+      <div className="flex flex-col gap-3 p-5 pt-[max(1.25rem,env(safe-area-inset-top))] md:pt-5">
         <div className="flex items-center gap-2">
           <DialogPrimitive.Title className="ui-style text-subtle mr-auto">
             {missing ? (loaded?.error ?? "Card not found") : "Loading…"}
@@ -532,8 +534,8 @@ function CardBody({
             </Field>
             <div className="col-span-2 flex flex-col gap-2 pt-1 md:col-span-1">
               {board ? (
-                <Button variant="secondary" size="sm" href={companyHref(company.id)} className="hit">
-                  Open {company.name}
+                <Button variant="secondary" size="sm" href={companyHref(company.id)} className="hit min-w-0" title={`Open ${company.name}`}>
+                  <span className="min-w-0 truncate">Open {company.name}</span>
                 </Button>
               ) : (
                 <Button variant="secondary" size="sm" href={dealHref(opportunity.id)} className="hit">
@@ -628,7 +630,10 @@ function CardBody({
                 <ul className="flex flex-col gap-2.5">
                   {feed.map((item) => (
                     <li key={item.key} className="flex items-baseline gap-3">
-                      <span className="ui-style min-w-0 flex-1 break-words">{item.text}</span>
+                      <span className="ui-style min-w-0 flex-1 break-words">
+                        {item.mark && <ActorMark kind={item.mark.kind} name={item.mark.name} size="xs" decorative className="mr-1.5 align-[-3px]" />}
+                        {item.text}
+                      </span>
                       <time dateTime={item.at} className="caption-style text-faint shrink-0 whitespace-nowrap" title={formatWhen(item.at)}>
                         {activityDay(item.at, now)}
                       </time>
@@ -692,6 +697,7 @@ function TextField({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
+  const focusedRef = useRef("");
   const finishRef = useRef<(next: string) => void>(() => undefined);
   const base = pending?.value ?? value;
   const shown = draft ?? base;
@@ -704,10 +710,8 @@ function TextField({
   function finish(next: string) {
     if (draftRef.current === null) return;
     change(null);
-    const cleaned = next.trim();
-    if (required && !cleaned) return;
-    if (cleaned === base.trim() && !pending?.failed) return;
-    onCommit(cleaned);
+    const cleaned = fieldCommitValue({ draft: next, shownAtFocus: focusedRef.current, base, required, failed: pending?.failed });
+    if (cleaned !== null) onCommit(cleaned);
   }
 
   useEffect(() => {
@@ -728,7 +732,10 @@ function TextField({
     placeholder,
     "aria-label": hideLabel ? label : undefined,
     "aria-invalid": pending?.failed ? true : undefined,
-    onFocus: () => change(base),
+    onFocus: () => {
+      focusedRef.current = base;
+      change(base);
+    },
     onChange: (event: { target: { value: string } }) => change(event.target.value),
     onBlur: (event: { target: { value: string } }) => finish(event.target.value),
   };
@@ -766,7 +773,7 @@ function composing(event: { nativeEvent: KeyboardEvent }) {
   return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
 }
 
-type FeedItem = { key: string; at: string; text: ReactNode };
+type FeedItem = { key: string; at: string; text: ReactNode; mark: { kind: ActorKind; name: string } | null };
 
 function feedItems(activities: Activity[], stays: StageStay[]): FeedItem[] {
   const items: FeedItem[] = [];
@@ -779,6 +786,7 @@ function feedItems(activities: Activity[], stays: StageStay[]): FeedItem[] {
     items.push({
       key: `activity-${activity.id}`,
       at: activity.occurredAt,
+      mark: activity.actorAgentId ? { kind: "agent", name: who ?? "An agent" } : null,
       text: (
         <>
           {who && <span className="text-soft font-medium">{who} </span>}
@@ -793,6 +801,7 @@ function feedItems(activities: Activity[], stays: StageStay[]): FeedItem[] {
     items.push({
       key: `stay-${index}-${stay.enteredAt}`,
       at: stay.enteredAt,
+      mark: stay.by.kind && stay.by.kind !== "person" && stay.by.kind !== "system" ? { kind: stay.by.kind, name: who } : null,
       text: (
         <>
           <span className="text-soft font-medium">{who} </span>

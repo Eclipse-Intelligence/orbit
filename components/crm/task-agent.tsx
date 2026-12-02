@@ -48,12 +48,17 @@ export function useTaskRun(task: Task, viewerId: string) {
     setLoaded(true);
     return true;
   }, []);
+  const loading = useRef(0);
   const load = useCallback(() => {
     const mine = ++ticket.current;
+    loading.current = mine;
     void taskRunAction(taskId)
       .catch((): Result => ({ error: "Couldn't load Orbit Agent. Try again." }))
       .then((result) => {
         if (mine === ticket.current) apply(result, false);
+      })
+      .finally(() => {
+        if (loading.current === mine) loading.current = 0;
       });
   }, [taskId, apply]);
   useEffect(() => {
@@ -63,7 +68,7 @@ export function useTaskRun(task: Task, viewerId: string) {
   useEffect(() => {
     if (!enabled || !active) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") load();
+      if (document.visibilityState === "visible" && loading.current === 0) load();
     }, POLL_MS);
     return () => window.clearInterval(timer);
   }, [enabled, active, load]);

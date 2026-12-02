@@ -60,7 +60,8 @@ import { CrmError, notFound, pgFailure } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import { assertScope } from "@/lib/crm/scopes";
 import { addTaskParticipantsInDb } from "@/lib/crm/tasks";
-import type { UserActor } from "@/lib/crm/types";
+import type { Provenance, UserActor } from "@/lib/crm/types";
+import { toolSource } from "@/lib/assistant/source";
 import { cleanFormat, formatMentions, usesRoomMention, type ChatFormat } from "@/lib/chat/markdown";
 import { previewUrls } from "@/lib/chat/links";
 import { siteOrigin } from "@/lib/site-url";
@@ -1420,7 +1421,7 @@ export async function postMessage(
       writable(conversation);
       if (quotedId) await checkQuotable(db, conversation, quotedId);
       await checkRoomMention(db, conversation, parentId, body, format, roomMention);
-      const tagged = await tagFromDiscussion(db, actor, conversation, peopleMentioned(mentions));
+      const tagged = await tagFromDiscussion(db, actor, conversation, peopleMentioned(mentions), writer);
       await assertReachable(db, conversation);
       const via = options.viaWorkflowId ?? null;
       const inserted = await db.query<{ id: string }>(
@@ -1524,6 +1525,7 @@ export async function editMessage(
         actor,
         conversation,
         peopleMentioned(mentions).filter((person) => !before.has(person)),
+        actorWriter(actor),
       );
       const updated = await db.query("update crm.chat_messages set body = $2, format = $5, mentions = $3::uuid[] where id = $1 and author_user_id = $4", [messageId, text, mentions, actor.userId, format]);
       if ((updated.rowCount ?? 0) === 0) throw notFound("message");
@@ -1884,7 +1886,13 @@ async function refuseOutsiders(db: Db, actor: UserActor, shareId: string, people
   throw new CrmError("conflict", message, 409, { field: "body", needsShare: { people: outsiders, canAdd } });
 }
 
-async function tagFromDiscussion(db: Db, actor: UserActor, conversation: ConversationRow, people: string[]) {
+function writtenAs(actor: UserActor, writer: Writer | null): { actor: UserActor; provenance: Provenance } {
+  if (writer?.kind === "assistant") return { actor, provenance: { operation: "tag_task", source: toolSource() } };
+  const signed = writer?.kind === "token" && actor.token?.name !== writer.name ? { ...actor, token: { id: actor.token?.id ?? "", name: writer.name } } : actor;
+  return { actor: signed, provenance: { operation: "tag_task", source: "chat" } };
+}
+
+async function tagFromDiscussion(db: Db, actor: UserActor, conversation: ConversationRow, people: string[], writer: Writer | null) {
   if (conversation.kind === "mail_thread" && conversation.mail_share_id) {
     await refuseOutsiders(db, actor, conversation.mail_share_id, people);
     return [];
@@ -1908,7 +1916,8 @@ async function tagFromDiscussion(db: Db, actor: UserActor, conversation: Convers
   if (fresh.length === 0) return [];
   assertScope(actor.scopes, "tasks:write");
   try {
-    return await addTaskParticipantsInDb(db, actor, conversation.task_id, fresh, { operation: "tag_task", source: "chat" }, { alert: false });
+    const as = writtenAs(actor, writer);
+    return await addTaskParticipantsInDb(db, as.actor, conversation.task_id, fresh, as.provenance, { alert: false });
   } catch (error) {
     if (error instanceof CrmError && error.code === "invalid_input") {
       throw new CrmError("invalid_input", "Tag people in this task's workspace.", 400, { field: "body" });

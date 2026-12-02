@@ -267,7 +267,7 @@ async function learnPersonal(actor: UserActor, since: Date, options: Options): P
     const chat = await db.query<{ conversation_id: string; title: string; role: string; content: string; created_at: Date }>(
       `select m.conversation_id, c.title, m.role, m.content, m.created_at from crm.assistant_messages m
        join crm.assistant_conversations c on c.id = m.conversation_id
-       where m.user_id = $1 and c.workspace_id = $4 and m.created_at > $2 and m.role in ('user', 'assistant') and coalesce(m.content, '') <> ''
+       where m.user_id = $1 and c.workspace_id = $4 and c.task_id is null and m.created_at > $2 and m.role in ('user', 'assistant') and coalesce(m.content, '') <> ''
          and m.model is distinct from $3
        order by m.created_at limit 120`,
       [actor.userId, since, BRIEF_MESSAGE_MODEL, actor.workspaceId],
@@ -276,7 +276,7 @@ async function learnPersonal(actor: UserActor, since: Date, options: Options): P
       `select a->>'title' as title, a->>'status' as status, m.created_at from crm.assistant_messages m
        join crm.assistant_conversations c on c.id = m.conversation_id,
        jsonb_array_elements(case when jsonb_typeof(m.actions) = 'array' then m.actions else '[]'::jsonb end) a
-       where m.user_id = $1 and c.workspace_id = $3 and m.created_at > $2 and a->>'status' in ('declined', 'done', 'failed') order by m.created_at limit 40`,
+       where m.user_id = $1 and c.workspace_id = $3 and c.task_id is null and m.created_at > $2 and a->>'status' in ('declined', 'done', 'failed') order by m.created_at limit 40`,
       [actor.userId, since, actor.workspaceId],
     );
     const edits = await db.query<{ body: string; sent_body: string; updated_at: Date; people: string[] | null }>(
