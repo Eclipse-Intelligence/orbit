@@ -120,20 +120,44 @@ export async function notifyTaskRunEnded(actor: UserActor, conversationId: strin
 
 type SweptRun = { user_id?: unknown; workspace_id?: unknown; conversation_id?: unknown };
 
-function isSwept(row: SweptRun): row is { user_id: string; workspace_id: string; conversation_id: string } {
+export type EndedRun = { user_id: string; workspace_id: string; conversation_id: string };
+
+const SWEEP_ALERTS_AT_ONCE = 4;
+
+function isSwept(row: SweptRun): row is EndedRun {
   return typeof row.user_id === "string" && typeof row.workspace_id === "string" && typeof row.conversation_id === "string";
 }
 
-export async function sweepStaleTaskRuns(options: AlertOptions = {}) {
-  const swept = await query<SweptRun>("select * from private.expire_stale_task_runs()");
-  const ended = swept.rows.filter(isSwept);
-  let alerted = 0;
-  for (const row of ended) {
-    const owner = await actorFor(row.user_id, row.workspace_id).catch(() => null);
-    if (!owner) continue;
-    if (await notifyTaskRunEnded(owner, row.conversation_id, options).catch(failedAlert)) alerted += 1;
+const UNDEFINED_FUNCTION = "42883";
+
+export async function expireStaleTaskRuns(): Promise<EndedRun[]> {
+  try {
+    const swept = await query<SweptRun>("select * from private.end_stale_task_runs()");
+    return swept.rows.filter(isSwept);
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code !== UNDEFINED_FUNCTION) throw error;
+    await query("select private.expire_stale_task_runs()");
+    return [];
   }
-  return { ended: ended.length, alerted };
+}
+
+export async function alertEndedRuns(ended: EndedRun[], options: AlertOptions = {}) {
+  const queue = [...ended];
+  let alerted = 0;
+  const worker = async () => {
+    for (let row = queue.shift(); row; row = queue.shift()) {
+      const owner = await actorFor(row.user_id, row.workspace_id).catch(() => null);
+      if (owner && (await notifyTaskRunEnded(owner, row.conversation_id, options).catch(failedAlert))) alerted += 1;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SWEEP_ALERTS_AT_ONCE, queue.length) }, worker));
+  return alerted;
+}
+
+export async function sweepStaleTaskRuns() {
+  const ended = await expireStaleTaskRuns();
+  if (ended.length > 0) later(() => alertEndedRuns(ended));
+  return ended.length;
 }
 
 function failedAlert(error: unknown) {

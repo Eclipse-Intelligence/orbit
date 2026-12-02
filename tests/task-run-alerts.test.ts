@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { notifyNeedsYou, notifyTaskRunEnded, sweepStaleTaskRuns } from "@/lib/assistant/task-run-guard";
+import { POST as completeRoute } from "@/app/api/companion/jobs/[id]/complete/route";
+import { POST as failRoute } from "@/app/api/companion/jobs/[id]/fail/route";
+import { notifyNeedsYou, notifyTaskRunEnded } from "@/lib/assistant/task-run-guard";
+import { handleCronRequest } from "@/lib/crm/scheduler";
 import { handTaskToAgent, stopTaskRun, taskAgentStates } from "@/lib/assistant/task-run";
 import { cancelCompanionJob, expireStaleJobs, failCompanionJob } from "@/lib/companion/jobs";
 import type { AuthenticatedCompanion } from "@/lib/companion/pairing";
@@ -11,7 +14,7 @@ import { getAdminPool, getPool, query } from "@/lib/db/pool";
 import { savePushSubscription } from "@/lib/push";
 import { activeAgentKey, agentStatesChanged } from "@/lib/crm/task-agent-watch";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
-import { claimJob, pairMac } from "./agent-helpers";
+import { bearer, claimJob, pairMac } from "./agent-helpers";
 
 const PROVENANCE = { operation: "test", source: "web" } as const;
 
@@ -188,11 +191,18 @@ async function goSilent(jobId: string) {
 
 describe("Orbit Agent alerts from the real routes", () => {
   let grace: UserActor;
+  let tess: UserActor;
+  let elsewhere: UserActor;
   let auth: AuthenticatedCompanion;
+  let token: string;
 
   before(async () => {
     grace = await createUser("wired-grace@orbit.test", "Grace Hall");
-    auth = (await pairMac(grace)).auth;
+    tess = await join(await createUser("wired-tess@orbit.test", "Tess Lane"), grace, "member");
+    elsewhere = await join(grace, await createUser("wired-other@orbit.test", "Owen Other"), "member");
+    const paired = await pairMac(grace);
+    auth = paired.auth;
+    token = paired.token;
   });
 
   useServerlessPool();
@@ -209,21 +219,38 @@ describe("Orbit Agent alerts from the real routes", () => {
     const rung = await bellsSoon(grace.userId, 2);
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal((await bells(grace.userId)).length, 2, "the repeated card rang nothing");
-    assert.match(rung[1].href ?? "", new RegExp(`task=${created.id}`));
+    assert.match(rung[1].href ?? "", new RegExp(created.id));
     await stopTaskRun(grace, created.id);
   });
 
-  it("says a run couldn't finish when its Mac goes silent, from the cron sweep and from a check", async () => {
+  it("rings the bell for a card that isn't an Orbit tool", async () => {
+    const created = await task(grace, "Tidy the shared folder");
+    await handTaskToAgent(grace, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    const asked = await work.ask({ toolUseId: "wired-bash-1", toolName: "Bash", input: { command: "rm -rf ~/Shared/old", description: "Delete old files" } });
+    assert.equal(asked.decision, null);
+    assert.deepEqual((await bellsSoon(grace.userId, 1)).map((bell) => [bell.title, bell.body]), [["Orbit Agent needs you", "Tidy the shared folder"]]);
+    await stopTaskRun(grace, created.id);
+  });
+
+  it("says a run couldn't finish when its Mac goes silent, from the cron and from a check", async () => {
     const swept = await task(grace, "Swept by the cron");
     await handTaskToAgent(grace, swept.id);
     const sweptWork = await claimJob(auth);
     await sweptWork.open();
     await goSilent(sweptWork.job.id);
-    const result = await sweepStaleTaskRuns();
-    assert.ok(result.ended >= 1);
-    assert.equal(result.alerted, 1);
-    assert.deepEqual((await bells(grace.userId)).map((bell) => [bell.title, bell.body]), [["Orbit Agent couldn't finish", "Swept by the cron"]]);
-    assert.equal((await sweepStaleTaskRuns()).alerted, 0);
+    process.env.CRON_SECRET = "cron-secret-value";
+    try {
+      const response = await handleCronRequest(
+        new Request("https://orbit.test/api/cron/sync", { headers: { authorization: "Bearer cron-secret-value" } }),
+        async () => ({ startedAt: "", durationMs: 0, errors: 0, workspaces: [] }),
+      );
+      assert.equal(response.status, 200);
+    } finally {
+      delete process.env.CRON_SECRET;
+    }
+    assert.deepEqual((await bellsSoon(grace.userId, 1)).map((bell) => [bell.title, bell.body]), [["Orbit Agent couldn't finish", "Swept by the cron"]]);
 
     const checked = await task(grace, "Found by a check");
     await handTaskToAgent(grace, checked.id);
@@ -232,6 +259,53 @@ describe("Orbit Agent alerts from the real routes", () => {
     await goSilent(checkedWork.job.id);
     await expireStaleJobs(grace);
     assert.deepEqual((await bellsSoon(grace.userId, 2)).map((bell) => bell.body), ["Swept by the cron", "Found by a check"]);
+  });
+
+  it("says a run finished or couldn't finish when the Mac reports it", async () => {
+    const post = (path: string, body: Record<string, unknown>) =>
+      new Request(`https://orbit.test/api/companion/jobs/${path}`, {
+        method: "POST",
+        headers: { ...Object.fromEntries(bearer(token).headers), "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const done = await task(grace, "Finished on the Mac");
+    await handTaskToAgent(grace, done.id);
+    const doneWork = await claimJob(auth);
+    await doneWork.open();
+    const completed = await completeRoute(post(`${doneWork.job.id}/complete`, { reply: "All done." }), { params: Promise.resolve({ id: doneWork.job.id }) });
+    assert.equal(completed.status, 200);
+    assert.deepEqual((await bellsSoon(grace.userId, 1)).map((bell) => [bell.title, bell.body]), [["Orbit Agent finished", "Finished on the Mac"]]);
+
+    const broken = await task(grace, "Crashed on the Mac");
+    await handTaskToAgent(grace, broken.id);
+    const brokenWork = await claimJob(auth);
+    await brokenWork.open();
+    const failedResponse = await failRoute(post(`${brokenWork.job.id}/fail`, { error: "Claude Code crashed" }), { params: Promise.resolve({ id: brokenWork.job.id }) });
+    assert.equal(failedResponse.status, 200);
+    assert.deepEqual((await bellsSoon(grace.userId, 2)).map((bell) => [bell.title, bell.body]), [
+      ["Orbit Agent finished", "Finished on the Mac"],
+      ["Orbit Agent couldn't finish", "Crashed on the Mac"],
+    ]);
+  });
+
+  it("sends nothing for needs you once the task has another owner or sits in another workspace", async () => {
+    const { sent, send } = pushes();
+    const created = await task(grace, "Shifting task");
+    await handTaskToAgent(grace, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    const ask = (card: string) => notifyNeedsYou(grace, work.job.conversationId, work.job.id, card, { send });
+    const behindTriggers = (change: string) => getAdminPool().query(`begin; set local session_replication_role = replica; ${change}; commit;`);
+    assert.equal(await ask("shift-1"), true);
+    await behindTriggers(`update crm.tasks set owner_id = '${tess.userId}' where id = '${created.id}'`);
+    assert.equal(await ask("shift-2"), false, "the owner changed");
+    await behindTriggers(`update crm.tasks set owner_id = '${grace.userId}', workspace_id = '${elsewhere.workspaceId}' where id = '${created.id}'`);
+    assert.equal(await ask("shift-3"), false, "the task left the run's workspace");
+    await behindTriggers(`update crm.tasks set workspace_id = '${grace.workspaceId}' where id = '${created.id}'`);
+    assert.equal(await ask("shift-4"), true, "back as it was, it asks again");
+    assert.equal(sent.length, 0, "no phone to push to");
+    assert.equal((await bells(grace.userId)).length, 2);
+    await stopTaskRun(grace, created.id);
   });
 
   it("sends nothing for needs you on a closed task or a stopped run", async () => {

@@ -1,6 +1,4 @@
-drop function if exists private.expire_stale_task_runs();
-
-create function private.expire_stale_task_runs()
+create or replace function private.end_stale_task_runs()
 returns table (user_id uuid, workspace_id uuid, conversation_id uuid)
 language plpgsql
 security definer
@@ -44,6 +42,18 @@ begin
   )
   select e.user_id, e.workspace_id, e.conversation_id from ended e;
 end;
+$$;
+
+revoke all on function private.end_stale_task_runs() from public;
+grant execute on function private.end_stale_task_runs() to crm_app;
+
+create or replace function private.expire_stale_task_runs()
+returns integer
+language sql
+security definer
+set search_path = ''
+as $$
+  select count(*)::int from private.end_stale_task_runs();
 $$;
 
 revoke all on function private.expire_stale_task_runs() from public;
