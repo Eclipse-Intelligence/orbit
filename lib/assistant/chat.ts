@@ -678,6 +678,7 @@ const CROSS_BRAND_NOUNS: Record<string, string> = {
   eclipse_action: "Eclipse action",
   linear_create_issue: "issue",
   team_chat: "message",
+  post_task_discussion: "message",
 };
 
 function memoryWorkspaces(content: string) {
