@@ -77,7 +77,7 @@ export function TaskDoneCircle({ done, disabled, title, onClick, className }: { 
   );
 }
 
-const PANEL_IGNORED = new Set(["o", "j", "k", "1", "2", "3", "4", "5", "6"]);
+const PANEL_IGNORED = new Set(["o", "j", "k", "1", "2", "3", "4", "5", "6", "7"]);
 const FIELD = "input, textarea, select, [contenteditable='true'], [role='combobox'], [role='listbox'], [role='menu']";
 
 function shown(element: HTMLElement) {

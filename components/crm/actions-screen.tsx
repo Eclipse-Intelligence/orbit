@@ -105,6 +105,7 @@ const VIEWS: { id: TaskView; label: string }[] = [
   { id: "upcoming", label: "Upcoming" },
   { id: "completed", label: "Completed" },
   { id: "none", label: "Without tasks" },
+  { id: "agent", label: "With Orbit Agent" },
 ];
 
 export default function ActionsScreen({
@@ -747,7 +748,7 @@ export default function ActionsScreen({
           ))}
         </RecordList>
       ) : (
-        <RecordList count={shownTasks.length} empty={who === "tagged" ? "No tasks you're tagged in" : "No tasks"} footer={more}>
+        <RecordList count={shownTasks.length} empty={view === "agent" ? "Nothing with Orbit Agent" : who === "tagged" ? "No tasks you're tagged in" : "No tasks"} footer={more}>
           {entries.map((entry) =>
             entry.kind === "heading" ? (
               <li key={entry.key}>
