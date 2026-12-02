@@ -7,6 +7,9 @@ import { answerTaskRunCard, handTaskToAgent, stopTaskRun, talkToTaskAgent, taskR
 import { inLine, taskRunLabel } from "@/lib/assistant/task-run-labels";
 import { modelUnavailable, readTaskRunSettings, removeTaskRunRule, saveTaskRunModel } from "@/lib/assistant/task-run-settings";
 import { checkCompanionJob, companionForJob, enqueueCompanionJob, expireStaleJobs, failCompanionJob, nextCompanionJob, startCompanion } from "@/lib/companion/jobs";
+import { RULES_FULL } from "@/lib/assistant/task-run-settings";
+import { createWorkspace } from "@/lib/crm/workspaces";
+import { scopesForRole as rolesScopes } from "@/lib/crm/scopes";
 import { listCompanions, type AuthenticatedCompanion } from "@/lib/companion/pairing";
 import { CrmError } from "@/lib/crm/errors";
 import { scopesForRole } from "@/lib/crm/scopes";
@@ -15,7 +18,7 @@ import { createTask } from "@/lib/crm/tasks";
 import type { UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { getAdminPool, getPool, query } from "@/lib/db/pool";
 import { savePushSubscription } from "@/lib/push";
-import { createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
+import { createUser, queryAsUser, reapplyMigrationsFrom, resetDatabase, useServerlessPool } from "./helpers";
 import { agentJob, claimJob, pairMac } from "./agent-helpers";
 
 const PROVENANCE = { operation: "test", source: "web" } as const;
@@ -52,7 +55,7 @@ async function goSilent(jobId: string) {
 }
 
 async function waitedADay(jobId: string) {
-  await sql("update crm.ai_companion_jobs set requeued_at = now() - interval '25 hours' where id = $1 and status = 'queued'", [jobId]);
+  await sql("update crm.ai_companion_jobs set queued_at = now() - interval '25 hours' where id = $1 and status = 'queued'", [jobId]);
 }
 
 async function bells(userId: string) {
@@ -144,8 +147,6 @@ describe("a task run while the Mac sleeps", () => {
     await again.post({ kind: "step", key: "after-wake", text: "Carrying on." });
     assert.equal((await sql("select 1 from crm.assistant_messages where agent_key = 'msg:after-wake'")).length, 1, "posts from the new session are saved");
     assert.equal((await taskRunView(mark, created.id))?.state, "working");
-    const second = await again.open(true);
-    assert.equal(second.messages.filter((message) => message.text.includes(RUN_RESUMED)).length, 0, "the note is sent once");
     await stopTaskRun(mark, created.id);
   });
 
@@ -189,10 +190,85 @@ describe("a task run while the Mac sleeps", () => {
     await stopTaskRun(mark, created.id);
   });
 
-  it("puts a run stopped on the Mac back in the queue instead of failing it", async () => {
+  it("puts a run stopped on the Mac back in the queue instead of failing it, and a late heartbeat from that Mac can't take it back", async () => {
     const { created, work } = await working("Quit mid-run");
     assert.equal(await failCompanionJob(auth, work.job.id, STOPPED_ON_MAC), null);
     assert.deepEqual([(await jobOf(created.id)).status, (await taskRunView(mark, created.id))?.state], ["queued", "queued"]);
+    await assert.rejects(companionForJob(auth, work.job.id).then((late) => checkCompanionJob(late, work.job.id)));
+    assert.equal((await jobOf(created.id)).status, "queued");
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("gives a run put back after its session post, before any step, something to carry on with", async () => {
+    const created = await task(mark, "Asleep before the first step");
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    const input = await work.open();
+    await work.post({ kind: "session", sessionId: `session-${created.id}`, through: input.through });
+    await goSilent(work.job.id);
+    await expireStaleJobs(mark);
+    assert.equal((await jobOf(created.id)).status, "queued");
+    const again = await claimJob(auth);
+    const resumed = await again.open(true);
+    assert.ok(resumed.messages.length > 0, "a resumed run always has input");
+    assert.ok(resumed.messages.map((message) => message.text).join("\n").includes(RUN_RESUMED));
+
+    await again.post({ kind: "session", sessionId: `session-${created.id}`, through: resumed.through });
+    const empty = await again.open(true);
+    assert.ok(empty.messages.length > 0, "even an /open with nothing new after the watermark gets the note");
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("ends a run held by an Orbit Agent too old to take it back when that agent restarts", async () => {
+    const { created } = await working("Old agent restarts");
+    await startCompanion({ ...auth, version: "2.3.0" });
+    assert.deepEqual([(await jobOf(created.id)).status, (await jobOf(created.id)).end_reason], ["cancelled", "lost"]);
+    assert.equal((await taskRunView(mark, created.id))?.state, "offline");
+  });
+
+  it("allows a Claude Code tool approved before a restart once more without a card, for exactly that call", async () => {
+    const { created, work } = await working("Approve once");
+    await work.ask({ toolUseId: "approved-before", toolName: "Bash", input: { command: "npm test" } });
+    await answerTaskRunCard(mark, created.id, "approved-before", { approve: true });
+    await startCompanion(auth);
+    const again = await claimJob(auth);
+    const input = await again.open(true);
+    assert.match(input.messages.map((message) => message.text).join("\n"), /allowed/);
+    assert.deepEqual((await again.ask({ toolUseId: "other-call", toolName: "Bash", input: { command: "rm -rf /" } })).decision, null, "a different call still asks");
+    await answerTaskRunCard(mark, created.id, "other-call", { approve: false });
+    assert.deepEqual((await again.ask({ toolUseId: "same-call", toolName: "Bash", input: { command: "npm test" } })).decision, { behavior: "allow" });
+    assert.equal((await again.ask({ toolUseId: "same-call-again", toolName: "Bash", input: { command: "npm test" } })).decision, null, "only once");
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("lets only one of two Macs carry on a run when one wakes as the other claims it", async () => {
+    const other = (await pairMac(mark, "Mark's laptop")).auth;
+    for (let round = 0; round < 8; round += 1) {
+      const { created, work } = await working(`Wake race ${round}`);
+      await goSilent(work.job.id);
+      await expireStaleJobs(mark);
+      const results = await Promise.allSettled([companionForJob(auth, work.job.id).then((woken) => checkCompanionJob(woken, work.job.id)), nextCompanionJob(other, 0)]);
+      for (const result of results) if (result.status === "rejected") assert.doesNotMatch(String(result.reason), /deadlock/i);
+      const owner = await sql<{ status: string; companion_id: string }>("select status, companion_id from crm.ai_companion_jobs where id = $1", [work.job.id]);
+      assert.equal(owner[0].status, "running", `round ${round}`);
+      const loser = owner[0].companion_id === auth.companionId ? other : auth;
+      await assert.rejects(agentJob(loser, work.job).post({ kind: "step", key: `late-${round}`, text: "Late" }), `round ${round}: the other Mac can't post`);
+      await stopTaskRun(mark, created.id);
+    }
+  });
+
+  it("refuses a stale Mac's posts to a run another Mac claimed", async () => {
+    const other = (await pairMac(mark, "Mark's iMac")).auth;
+    const { created, work } = await working("Claimed elsewhere");
+    await goSilent(work.job.id);
+    await expireStaleJobs(mark);
+    const taken = await nextCompanionJob(other, 0);
+    assert.equal(taken?.id, work.job.id);
+    const stale = agentJob(await companionForJob(auth, work.job.id), work.job);
+    await assert.rejects(stale.post({ kind: "step", key: "stale", text: "Still here" }));
+    await assert.rejects(checkCompanionJob(auth, work.job.id));
+    const row = await sql<{ status: string; companion_id: string }>("select status, companion_id from crm.ai_companion_jobs where id = $1", [work.job.id]);
+    assert.deepEqual(row[0], { status: "running", companion_id: other.companionId });
     await stopTaskRun(mark, created.id);
   });
 
@@ -234,6 +310,45 @@ describe("Always allow for task runs", () => {
 
   const ALWAYS = [{ type: "addRules" as const, rules: [{ toolName: "Bash", ruleContent: "npm test:*" }], behavior: "allow" as const }];
 
+  it("refuses Always allow when the list is full and keeps the card waiting", async () => {
+    const full = Array.from({ length: 200 }, (_, index) => ({ type: "addRules", rules: [{ toolName: "Bash", ruleContent: `cmd-${index}:*` }], behavior: "allow" }));
+    await sql("insert into crm.task_run_settings (user_id, rules) values ($1, $2::jsonb) on conflict (user_id) do update set rules = excluded.rules", [mark.userId, JSON.stringify(full)]);
+    const created = await task(mark, "Full list");
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    await work.ask({ toolUseId: "full-card", toolName: "Bash", input: { command: "ls" }, granted: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls:*" }], behavior: "allow" }] });
+    await assert.rejects(answerTaskRunCard(mark, created.id, "full-card", { approve: true, always: true }), refusal(RULES_FULL));
+    assert.equal((await taskRunView(mark, created.id))?.cards.find((card) => card.id === "full-card")?.status, "pending");
+    const allowed = await answerTaskRunCard(mark, created.id, "full-card", { approve: true });
+    assert.equal(allowed.find((card) => card.id === "full-card")?.status, "done");
+    assert.equal((await readTaskRunSettings(mark)).rules.length, 200);
+    await sql("delete from crm.task_run_settings where user_id = $1", [mark.userId]);
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("copies rules saved on task-run conversations before this into each person's list, once", async () => {
+    const created = await task(mark, "Old rules");
+    await handTaskToAgent(mark, created.id);
+    await stopTaskRun(mark, created.id);
+    const conversation = (await jobOf(created.id)).conversation_id;
+    const old = [
+      { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "make:*" }, { toolName: "Read" }], behavior: "allow" },
+      { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "make:*" }], behavior: "allow" },
+      { type: "addDirectories", directories: ["/Users/mark/notes"] },
+      { type: "setMode", mode: "acceptEdits" },
+    ];
+    await sql("update crm.assistant_conversations set agent_rules = $2::jsonb where id = $1", [conversation, JSON.stringify(old)]);
+    const chatId = await chat(mark, "Chat rules stay");
+    await sql("update crm.assistant_conversations set agent_rules = $2::jsonb where id = $1", [chatId, JSON.stringify([{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "chat:*" }], behavior: "allow" }])]);
+    await sql("delete from crm.task_run_settings where user_id = $1", [mark.userId]);
+    await reapplyMigrationsFrom("20270329100000_task_run_reliability.sql");
+    await reapplyMigrationsFrom("20270329100000_task_run_reliability.sql");
+    assert.deepEqual((await readTaskRunSettings(mark)).rules.map((rule) => rule.label).sort(), ["Bash(make:*)", "Edit files without asking", "Read", "Work in /Users/mark/notes"]);
+    await sql("delete from crm.task_run_settings where user_id = $1", [mark.userId]);
+    await sql("update crm.assistant_conversations set agent_rules = '[]'::jsonb where id = any($1::uuid[])", [[conversation, chatId]]);
+  });
+
   it("saves a rule once for all of the person's task runs, never for their chats or anyone else", async () => {
     const first = await task(mark, "Run the tests");
     await handTaskToAgent(mark, first.id);
@@ -272,7 +387,7 @@ describe("Always allow for task runs", () => {
 
     const removed = await removeTaskRunRule(mark, settings.rules[0].rule);
     assert.deepEqual(removed.rules, []);
-    await assert.rejects(removeTaskRunRule(mark, settings.rules[0].rule), refusal("That rule was already removed."));
+    assert.deepEqual((await removeTaskRunRule(mark, settings.rules[0].rule)).rules, [], "removing a rule already gone just returns the list");
     const third = await task(mark, "After removing");
     await handTaskToAgent(mark, third.id);
     assert.deepEqual((await claimJob(auth)).job.request.granted, []);
@@ -317,7 +432,7 @@ describe("the model and web search for task runs", () => {
 
   it("uses the person's chosen model and reasoning everywhere, and refuses clearly when that model isn't available", async () => {
     await assert.rejects(saveTaskRunModel(mark, { model: "chatgpt/gpt-6.1-sol", reasoning: "high" }, await connected()), refusal(modelUnavailable("chatgpt/gpt-6.1-sol")));
-    await assert.rejects(saveTaskRunModel(mark, { model: "claude/made-up", reasoning: "high" }, await connected()), refusal("Pick a model for task runs."));
+    await assert.rejects(saveTaskRunModel(mark, { model: "claude/made-up", reasoning: "high" }, await connected()), refusal("Choose a model for task runs."));
     await sql("update crm.ai_companions set accounts = accounts || '{\"codex\": true}'::jsonb where id = $1", [auth.companionId]);
     const saved = await saveTaskRunModel(mark, { model: "chatgpt/gpt-6.1-sol", reasoning: "max" }, await connected());
     assert.deepEqual([saved.model, saved.reasoning, saved.chosen], ["chatgpt/gpt-6.1-sol", "xhigh", true]);
@@ -384,6 +499,7 @@ describe("three task runs at once", () => {
     await enqueueCompanionJob(mark, emailChat, CHAT_REQUEST, { agentMailId: mail[0].id });
     assert.equal((await nextCompanionJob(auth, 0))?.conversationId, emailChat, "nor does an emailed job");
 
+    await agentJob(auth, claimed[1]!).post({ kind: "step", key: "line-done", text: "Done." });
     await agentJob(auth, claimed[1]!).complete();
     const next = await nextCompanionJob(auth, 0);
     assert.equal(next?.conversationId, (await jobOf(tasks[3].id)).conversation_id, "the next in line starts when a slot frees");
@@ -411,6 +527,43 @@ describe("three task runs at once", () => {
       );
       assert.deepEqual(order.map((row) => row.status), ["running", "running", "running", "queued", "queued"], `round ${round}: in hand-over order`);
     }
+  });
+
+  it("never ends a run on the 24-hour clock while it only waits for a slot", async () => {
+    const tasks = await handOver(4, "Slot wait");
+    const claimed = [];
+    for (let index = 0; index < 3; index += 1) claimed.push(agentJob(auth, (await nextCompanionJob(auth, 0))!));
+    for (const [index, work] of claimed.entries()) await work.ask({ toolUseId: `slot-card-${index}`, toolName: "Bash", input: { command: "ls" } });
+    const waiting = await jobOf(tasks[3].id);
+    await sql("update crm.ai_companion_jobs set created_at = now() - interval '30 hours' where id = $1", [waiting.id]);
+    await expireStaleJobs(mark);
+    await query("select private.expire_stale_task_runs()");
+    assert.equal((await jobOf(tasks[3].id)).status, "queued");
+    await sql("update crm.ai_companion_jobs set queued_at = now() - interval '30 hours' where id = $1", [waiting.id]);
+    await query("select private.expire_stale_task_runs()");
+    await expireStaleJobs(mark);
+    assert.equal((await jobOf(tasks[3].id)).status, "queued", "the clock starts again while three are running");
+    await stopTaskRun(mark, tasks[0].id);
+    assert.equal((await nextCompanionJob(auth, 0))?.id, waiting.id, "it starts when a slot frees");
+    for (const created of tasks) await stopTaskRun(mark, created.id).catch(() => undefined);
+  });
+
+  it("counts the three across every workspace the person is in", async () => {
+    const other = await createWorkspace(mark, { name: "Ridgeon Consulting" });
+    const there: UserActor = { ...mark, workspaceId: other.id, workspaceName: other.name, role: "owner", scopes: rolesScopes("owner") };
+    const here = await handOver(2, "Here");
+    const away = [];
+    for (let index = 0; index < 2; index += 1) {
+      const created = await task(there, `There ${index + 1}`);
+      await handTaskToAgent(there, created.id);
+      away.push(created);
+    }
+    for (let index = 0; index < 4; index += 1) await nextCompanionJob(index % 2 === 0 ? auth : second, 0);
+    const running = await sql<{ count: number }>("select count(*)::int as count from crm.ai_companion_jobs where user_id = $1 and task_run and status = 'running'", [mark.userId]);
+    assert.equal(running[0].count, 3);
+    assert.equal((await taskRunView(there, away[1].id))?.line, 1);
+    for (const created of here) await stopTaskRun(mark, created.id).catch(() => undefined);
+    for (const created of away) await stopTaskRun(there, created.id).catch(() => undefined);
   });
 
   it("says where a run is in line", () => {

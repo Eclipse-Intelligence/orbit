@@ -11,9 +11,9 @@ export type TaskRunRule = { rule: ClaudeGrant; label: string };
 
 export type TaskRunSettings = { model: string; reasoning: ReasoningLevel; chosen: boolean; rules: TaskRunRule[] };
 
-export const PICK_A_MODEL = "Pick a model for task runs.";
+export const CHOOSE_A_MODEL = "Choose a model for task runs.";
 
-export const RULE_GONE = "That rule was already removed.";
+export const RULES_FULL = "Always allow list is full. Remove a rule in Settings › Connections.";
 
 const SOURCE_NAMES: Record<ModelSource, string> = { claude: "Claude", chatgpt: "ChatGPT" };
 
@@ -21,7 +21,7 @@ export function modelUnavailable(model: string) {
   const known = assistantModel(model);
   const label = known?.label ?? "That model";
   const source = SOURCE_NAMES[known?.source ?? "claude"];
-  return `Task runs use ${label}, which needs ${source} signed in on Orbit Agent. Sign in on your Mac, or pick another model in Settings › Connections.`;
+  return `Task runs use ${label}, which needs ${source} signed in on Orbit Agent. Sign in on your Mac, or choose another model in Settings › Connections.`;
 }
 
 function text(value: unknown, max: number) {
@@ -92,7 +92,7 @@ export function taskRunModelFor(settings: Pick<TaskRunSettings, "model" | "reaso
 
 export async function saveTaskRunModel(actor: UserActor, input: { model?: unknown; reasoning?: unknown }, connected: readonly ModelSource[]) {
   const known = assistantModel(input.model);
-  if (!known) throw new CrmError("invalid_input", PICK_A_MODEL, 400, { field: "model" });
+  if (!known) throw new CrmError("invalid_input", CHOOSE_A_MODEL, 400, { field: "model" });
   if (!connected.includes(known.source)) throw new CrmError("invalid_input", modelUnavailable(known.id), 400, { field: "model" });
   const settings = settingsFor(known.id, input.reasoning);
   await withActor(actor, (db) =>
@@ -107,28 +107,20 @@ export async function saveTaskRunModel(actor: UserActor, input: { model?: unknow
 
 export async function addTaskRunRulesInDb(db: Db, userId: string, grants: ClaudeGrant[]) {
   const units = ruleUnits(grants);
-  if (units.length === 0) return;
+  if (units.length === 0) return true;
   await db.query("insert into crm.task_run_settings (user_id) values ($1) on conflict (user_id) do nothing", [userId]);
-  await db.query(
-    `update crm.task_run_settings s
-     set rules = s.rules || coalesce((
-         select jsonb_agg(wanted.value order by wanted.position)
-         from (
-           select distinct on (unit.value) unit.value, unit.position
-           from jsonb_array_elements($2::jsonb) with ordinality as unit(value, position)
-           order by unit.value, unit.position
-         ) wanted
-         where not exists (select 1 from jsonb_array_elements(s.rules) kept where kept.value = wanted.value)
-       ), '[]'::jsonb),
-       updated_at = now()
-     where s.user_id = $1 and jsonb_array_length(s.rules) < ${TASK_RUN_RULES_MAX}`,
-    [userId, JSON.stringify(units)],
-  );
+  const found = await db.query<{ rules: unknown[] }>("select rules from crm.task_run_settings where user_id = $1 for update", [userId]);
+  const kept = new Set((found.rows[0]?.rules ?? []).map((rule) => JSON.stringify(ruleUnit(rule))));
+  const added = [...new Map(units.map((unit) => [JSON.stringify(ruleUnit(unit)), unit])).entries()].filter(([key]) => !kept.has(key)).map(([, unit]) => unit);
+  if (added.length === 0) return true;
+  if (kept.size + added.length > TASK_RUN_RULES_MAX) return false;
+  await db.query("update crm.task_run_settings set rules = rules || $2::jsonb, updated_at = now() where user_id = $1", [userId, JSON.stringify(added)]);
+  return true;
 }
 
 export async function removeTaskRunRule(actor: UserActor, value: unknown) {
   const rule = ruleUnit(value);
-  if (!rule) throw new CrmError("not_found", RULE_GONE, 404);
+  if (!rule) return readTaskRunSettings(actor);
   await withActor(actor, async (db) => {
     const removed = await db.query(
       `update crm.task_run_settings s
@@ -141,7 +133,7 @@ export async function removeTaskRunRule(actor: UserActor, value: unknown) {
        where s.user_id = $1 and exists (select 1 from jsonb_array_elements(s.rules) found where found.value = $2::jsonb)`,
       [actor.userId, JSON.stringify(rule)],
     );
-    if ((removed.rowCount ?? 0) === 0) throw new CrmError("not_found", RULE_GONE, 404);
+    return removed;
   });
   return readTaskRunSettings(actor);
 }

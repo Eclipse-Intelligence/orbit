@@ -429,7 +429,7 @@ describe("handing a task to Orbit Agent", () => {
     assert.equal(requeued.rows[0].count, 0, "putting a run back in the queue ends nothing");
     assert.deepEqual([(await jobOf(created.id)).status, (await jobOf(created.id)).end_reason], ["queued", null]);
     assert.equal((await getTask(sam, created.id)).withAgent?.state, "queued");
-    await sql("update crm.ai_companion_jobs set requeued_at = now() - interval '25 hours' where id = $1", [work.job.id]);
+    await sql("update crm.ai_companion_jobs set queued_at = now() - interval '25 hours' where id = $1", [work.job.id]);
     const swept = await query<{ count: number }>("select private.expire_stale_task_runs() as count");
     assert.ok(swept.rows[0].count >= 1);
     assert.deepEqual([(await jobOf(created.id)).status, (await jobOf(created.id)).end_reason], ["cancelled", "lost"]);
@@ -760,7 +760,7 @@ describe("how a run ends", () => {
     await sql("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
     await expireStaleJobs(mark);
     assert.deepEqual(await ended(silent.created.id), { status: "queued", reason: null, state: "queued" });
-    await sql("update crm.ai_companion_jobs set requeued_at = now() - interval '25 hours' where id = $1", [silent.work.job.id]);
+    await sql("update crm.ai_companion_jobs set queued_at = now() - interval '25 hours' where id = $1", [silent.work.job.id]);
     await expireStaleJobs(mark);
     assert.deepEqual(await ended(silent.created.id), { status: "cancelled", reason: "lost", state: "offline" });
     const restarted = await running("Restarted");

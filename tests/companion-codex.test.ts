@@ -11,6 +11,8 @@ import { ALLOW, ALLOW_SESSION, CANCEL, WRONG_THREAD, codexEnv, readCodexAccount,
 import { startOrbitMcp } from "@/companion/src/orbit-mcp";
 import { promptHash } from "@/companion/src/prompt-hash";
 import { CARRY_ON, StoppedInOrbit, createWorkClock } from "@/companion/src/check-in";
+
+const WHOLE = { ticking: false, maxTickMs: Number.MAX_SAFE_INTEGER };
 import { CHECK_IN_TOOL } from "@/companion/src/protocol";
 import { readRules, removeRules } from "@/companion/src/rules";
 import type { CompanionCall, CompanionInput, CompanionJob, CompanionPermission, CompanionPost, CompanionSteer } from "@/companion/src/protocol";
@@ -240,7 +242,7 @@ describe("Codex task runs: the working-time check", () => {
 
   it("interrupts after the step that ran out the time, asks whether to carry on, and carries on in a new turn on the same thread", async () => {
     let now = 0;
-    const clock = createWorkClock(() => now);
+    const clock = createWorkClock(() => now, WHOLE);
     const codex = fakeCodex({ turns: [longStep(() => (now = 31 * 60_000)), async (fake, turn) => fake.finish(turn.id)] });
     const api = fakeApi();
     api.wait = async (toolUseId) => (toolUseId.startsWith("check-in:") ? { decision: { behavior: "allow" } } : { decision: null });
@@ -256,7 +258,7 @@ describe("Codex task runs: the working-time check", () => {
 
   it("stops when the owner chooses Stop", async () => {
     let now = 0;
-    const clock = createWorkClock(() => now);
+    const clock = createWorkClock(() => now, WHOLE);
     const codex = fakeCodex({ turns: [longStep(() => (now = 31 * 60_000))] });
     const api = fakeApi();
     api.wait = async (toolUseId) => (toolUseId.startsWith("check-in:") ? { decision: { behavior: "deny", message: "The user chose Stop." } } : { decision: null });
@@ -267,9 +269,16 @@ describe("Codex task runs: the working-time check", () => {
     assert.equal(codex.requests.filter((request) => request.method === "turn/start").length, 1);
   });
 
+  it("never finishes a task run Orbit sent nothing to work on", async () => {
+    const codex = fakeCodex();
+    const api = fakeApi({ messages: [], through: 3, fresh: false });
+    await assert.rejects(runCodexSession(job({ taskRun: true }), { start: async () => codex.server, api, folder, steerEveryMs: 20, retryMs: 5 }), /nothing to work on/);
+    assert.equal(codex.requests.filter((request) => request.method === "turn/start").length, 0);
+  });
+
   it("never interrupts a chat", async () => {
     let now = 0;
-    const clock = createWorkClock(() => now);
+    const clock = createWorkClock(() => now, WHOLE);
     const codex = fakeCodex({ turns: [async (fake, turn) => {
       await longStep(() => (now = 90 * 60_000))(fake, turn);
       fake.finish(turn.id);

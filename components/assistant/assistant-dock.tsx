@@ -433,7 +433,7 @@ export function AgentCard({ action, onAnswer, reasons = false }: { action: Assis
               <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={decline}>
                 Decline
               </Button>
-              {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat and emailed job.</span>}
+              {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat, emailed job and task run.</span>}
               {reasons && claudeGrants(agent.granted ?? []).length > 0 && <span className="caption-style text-subtle basis-full break-words">Always allow applies to all your task runs.</span>}
             </>
           )}

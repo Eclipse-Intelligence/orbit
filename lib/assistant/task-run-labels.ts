@@ -16,6 +16,8 @@ export const UPDATE_FOR_TASKS = "Update Orbit Agent on your Mac to hand it tasks
 
 export const MAC_NOT_RUNNING = "Orbit Agent on your Mac isn't running. It starts when your Mac is back.";
 
+export const MAC_NOT_RUNNING_RESUMES = "Orbit Agent on your Mac isn't running. It carries on when your Mac is back.";
+
 export const ORBIT_AGENT_FOR = "Orbit Agent";
 
 export const WRITING_STEP = "Writing";

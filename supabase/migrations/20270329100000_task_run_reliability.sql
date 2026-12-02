@@ -1,8 +1,9 @@
 set lock_timeout = '5s';
 
 alter table crm.ai_companion_jobs add column if not exists requeued_at timestamptz;
+alter table crm.ai_companion_jobs add column if not exists queued_at timestamptz;
 
-grant update (requeued_at) on crm.ai_companion_jobs to authenticated;
+grant update (requeued_at, queued_at) on crm.ai_companion_jobs to authenticated;
 
 create table if not exists crm.task_run_settings (
   user_id uuid primary key references crm.profiles (id) on delete cascade,
@@ -66,14 +67,26 @@ begin
     select j.conversation_id from crm.ai_companion_jobs j
     where j.task_run and j.finished_at is null and j.status in ('queued', 'running')
       and (
-        (j.status = 'queued' and coalesce(j.requeued_at, j.created_at) < now() - interval '24 hours')
+        (j.status = 'queued' and coalesce(j.queued_at, j.created_at) < now() - interval '24 hours')
         or (j.status = 'running' and j.updated_at < now() - interval '3 minutes')
       )
   )
   order by c.id
   for update;
   update crm.ai_companion_jobs j
-  set status = 'queued', requeued_at = now(), post_seq = 0, draft = null
+  set queued_at = now()
+  where j.id in (
+    select w.id from crm.ai_companion_jobs w
+    where w.task_run and w.status = 'queued'
+      and (
+        select count(*) from crm.ai_companion_jobs r
+        where r.user_id = w.user_id and r.task_run and r.status = 'running' and r.finished_at is null
+      ) >= 3
+    order by w.id
+    for update skip locked
+  );
+  update crm.ai_companion_jobs j
+  set status = 'queued', requeued_at = now(), queued_at = now(), post_seq = 0, draft = null
   where j.task_run
     and j.finished_at is null
     and j.status = 'running'
@@ -92,7 +105,7 @@ begin
     where j.task_run
       and j.finished_at is null
       and j.status = 'queued'
-      and coalesce(j.requeued_at, j.created_at) < now() - interval '24 hours'
+      and coalesce(j.queued_at, j.created_at) < now() - interval '24 hours'
     returning j.user_id, j.workspace_id, j.conversation_id
   )
   select e.user_id, e.workspace_id, e.conversation_id from ended e;

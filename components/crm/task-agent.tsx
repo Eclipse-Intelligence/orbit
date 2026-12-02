@@ -21,7 +21,7 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
+import { MAC_NOT_RUNNING, MAC_NOT_RUNNING_RESUMES, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunText } from "@/components/crm/task-run-chip";
 import type { Task, TaskWithAgent } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
@@ -283,7 +283,7 @@ export default function TaskAgent({ task, done, control }: { task: Task; done: b
   return (
     <section aria-label="Orbit Agent" className="flex flex-col gap-3">
       {outdated && <p className="caption-style text-subtle">{UPDATE_FOR_TASKS}</p>}
-      {asleep && <p className="caption-style text-subtle">{MAC_NOT_RUNNING}</p>}
+      {asleep && <p className="caption-style text-subtle">{run.resumes ? MAC_NOT_RUNNING_RESUMES : MAC_NOT_RUNNING}</p>}
       {run?.cards.map((card) => (
         <AgentCard key={card.id} action={card} onAnswer={answer} reasons />
       ))}

@@ -41,8 +41,10 @@ import { imageBlock } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
 import { cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
-import { CHECK_IN_HOOK_SECONDS, StoppedInOrbit, createCheckIn, createWorkClock } from "@/companion/src/check-in";
-import { CHECK_IN_TOOL } from "@/companion/src/protocol";
+import { CHECK_IN_HOOK_SECONDS, CHECK_IN_WAIT_MS, CLOCK_TICK_MAX_MS, TIMER_MAX_MS, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock } from "@/companion/src/check-in";
+
+const WHOLE = { ticking: false, maxTickMs: Number.MAX_SAFE_INTEGER };
+import { CHECK_IN_TOOL, NOTHING_TO_DO } from "@/companion/src/protocol";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 import { agentJob, answerWith, bearer, claimJob, pairMac, runningJob } from "./agent-helpers";
 
@@ -1030,7 +1032,7 @@ describe("Orbit Agent session runner", () => {
 
   it("asks whether to carry on before the next tool once a task run has worked for its time, not counting time waiting on cards", async () => {
     let now = 0;
-    const clock = createWorkClock(() => now);
+    const clock = createWorkClock(() => now, WHOLE);
     const outcomes: Record<string, unknown>[] = [];
     const { sdk, seen, sessionExists } = fakeSdk(async function* (options) {
       const matcher = preToolUse(options)!;
@@ -1056,7 +1058,7 @@ describe("Orbit Agent session runner", () => {
 
   it("stops the session when the owner chooses Stop at the check", async () => {
     let now = 0;
-    const clock = createWorkClock(() => now);
+    const clock = createWorkClock(() => now, WHOLE);
     const outcomes: Record<string, unknown>[] = [];
     const { sdk, sessionExists } = fakeSdk(async function* (options) {
       now = 31 * 60_000;
@@ -1069,6 +1071,55 @@ describe("Orbit Agent session runner", () => {
     assert.equal(outcomes[0].continue, false);
   });
 
+  it("keeps the hook's timeout inside what a timer can hold, and gives up on the check before Claude Code would refuse the tool", () => {
+    assert.ok(CHECK_IN_HOOK_SECONDS * 1_000 <= 2 ** 31 - 1);
+    assert.ok(CHECK_IN_HOOK_SECONDS * 1_000 <= TIMER_MAX_MS);
+    assert.ok(CHECK_IN_WAIT_MS < CHECK_IN_HOOK_SECONDS * 1_000);
+  });
+
+  it("returns straight away from the hook while the check isn't due, without asking Orbit", async () => {
+    const clock = createWorkClock(() => 0, WHOLE);
+    const { sdk, sessionExists } = fakeSdk(async function* (options) {
+      const started = Date.now();
+      for (let call = 0; call < 20; call += 1) assert.deepEqual(await preToolUse(options)!.hooks[0]({}, `t${call}`, { signal: new AbortController().signal }), {});
+      assert.ok(Date.now() - started < 1_000);
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "Done", usage: {} });
+    });
+    const api = fakeApi();
+    await runSession(job({ request: { ...job().request, checkInAfterMs: 30 * 60_000 } }), { sdk, sessionExists, api, folder, env: {}, clock });
+    assert.deepEqual(api.asked, []);
+  });
+
+  it("never counts a jump of the clock, such as the Mac sleeping, as working time", () => {
+    let now = 0;
+    const clock = createWorkClock(() => now, { ticking: false });
+    for (let tick = 0; tick < 12; tick += 1) {
+      now += 5_000;
+      clock.elapsed();
+    }
+    assert.equal(clock.elapsed(), 60_000);
+    now += 8 * 60 * 60_000;
+    assert.equal(clock.elapsed(), 60_000 + CLOCK_TICK_MAX_MS, "eight hours asleep count as one tick at most");
+    clock.stop();
+  });
+
+  it("settles a wait that outlasts its deadline", async () => {
+    const late = await beforeDeadline(new Promise<boolean>(() => undefined), 10, () => null);
+    assert.equal(late, null);
+    assert.equal(await beforeDeadline(Promise.resolve(true), 10_000, () => null), true);
+  });
+
+  it("never finishes a task run Orbit sent nothing to work on", async () => {
+    const { sdk, seen, sessionExists } = fakeSdk(async function* () {
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {} });
+    });
+    const api = fakeApi({ messages: [], through: 4, fresh: false });
+    await assert.rejects(runSession(job({ taskRun: true }), { sdk, sessionExists, api, folder, env: {} }), new RegExp(NOTHING_TO_DO));
+    assert.equal(seen.options, undefined, "no session starts");
+    const chatEnding = await runSession(job(), { sdk, sessionExists, api: fakeApi({ messages: [], through: 4, fresh: false }), folder, env: {} });
+    assert.equal(chatEnding.reply, null, "a chat with nothing new still ends quietly");
+  });
+
   it("adds no check to a chat", async () => {
     const { sdk, seen, sessionExists } = fakeSdk(async function* () {
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Hi", usage: {} });
@@ -1079,7 +1130,7 @@ describe("Orbit Agent session runner", () => {
 
   it("asks once at a time, and resets the clock only on Carry on", async () => {
     let now = 0;
-    const clock = createWorkClock(() => now);
+    const clock = createWorkClock(() => now, WHOLE);
     let asked = 0;
     let answer: (value: boolean) => void = () => undefined;
     const check = createCheckIn({

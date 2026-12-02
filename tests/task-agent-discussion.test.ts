@@ -532,7 +532,7 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     await sweepStaleTaskRuns();
     assert.equal((await taskRunView(mark, silent.created.id))?.state, "queued", "a silent Mac's run waits for it first");
     assert.ok(!(await activity(mark, silent.created.id)).some((line) => line.includes("Mac offline")));
-    await sql("update crm.ai_companion_jobs set requeued_at = now() - interval '25 hours' where id = $1", [silent.work.job.id]);
+    await sql("update crm.ai_companion_jobs set queued_at = now() - interval '25 hours' where id = $1", [silent.work.job.id]);
     await sweepStaleTaskRuns();
     await until(() => activity(mark, silent.created.id), (lines) => lines.includes("Orbit Agent stopped: Mac offline (asked by Mark Ridgeon)"), "the sweep should record the Mac going offline");
     assert.equal((await taskRunView(mark, silent.created.id))?.reason, MAC_OFFLINE_REASON);

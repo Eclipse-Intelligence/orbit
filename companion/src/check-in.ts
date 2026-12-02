@@ -7,31 +7,47 @@ export type WorkClock = {
   release: () => void;
   elapsed: () => number;
   reset: () => void;
+  stop: () => void;
 };
 
-export function createWorkClock(now: () => number = () => performance.now()): WorkClock {
+export const CLOCK_TICK_MS = 5_000;
+
+export const CLOCK_TICK_MAX_MS = 20_000;
+
+export type ClockOptions = { tickMs?: number; maxTickMs?: number; ticking?: boolean };
+
+export function createWorkClock(now: () => number = () => performance.now(), options: ClockOptions = {}): WorkClock {
+  const maxTick = options.maxTickMs ?? CLOCK_TICK_MAX_MS;
   let worked = 0;
-  let since: number | null = now();
+  let last = now();
   let holds = 0;
+  const advance = () => {
+    const at = now();
+    const gap = Math.max(0, at - last);
+    last = at;
+    if (holds === 0) worked += Math.min(gap, maxTick);
+  };
+  const timer = options.ticking === false ? null : setInterval(advance, options.tickMs ?? CLOCK_TICK_MS);
+  timer?.unref?.();
   return {
     hold() {
+      advance();
       holds += 1;
-      if (holds === 1 && since !== null) {
-        worked += now() - since;
-        since = null;
-      }
     },
     release() {
-      if (holds === 0) return;
-      holds -= 1;
-      if (holds === 0) since = now();
+      advance();
+      holds = Math.max(0, holds - 1);
     },
     elapsed() {
-      return worked + (since === null ? 0 : now() - since);
+      advance();
+      return worked;
     },
     reset() {
+      advance();
       worked = 0;
-      since = holds > 0 ? null : now();
+    },
+    stop() {
+      if (timer) clearInterval(timer);
     },
   };
 }
@@ -108,6 +124,22 @@ export class StoppedInOrbit extends Error {
   }
 }
 
-export const CHECK_IN_HOOK_SECONDS = 30 * 24 * 60 * 60;
+export const TIMER_MAX_MS = 2 ** 31 - 1;
+
+export const CHECK_IN_HOOK_SECONDS = 14 * 24 * 60 * 60;
+
+export const CHECK_IN_WAIT_MS = (CHECK_IN_HOOK_SECONDS - 60 * 60) * 1_000;
+
+export const CHECK_IN_UNANSWERED = "Nobody answered whether to carry on for two weeks, so Orbit Agent stopped.";
 
 export const CARRY_ON = "The user chose to carry on. Continue with the task from where you stopped.";
+
+export function beforeDeadline<T>(work: Promise<T>, ms: number, onLate: () => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(onLate()), Math.min(ms, TIMER_MAX_MS));
+  });
+  return Promise.race([work, late]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}

@@ -113,3 +113,5 @@ export const CHECK_IN_TOOL = "orbit_check_in";
 export const CHECK_IN_STOP = "The user chose Stop.";
 
 export const STOPPED_ON_MAC = "Orbit Agent was stopped on the Mac before it finished.";
+
+export const NOTHING_TO_DO = "Orbit sent this task run nothing to work on.";

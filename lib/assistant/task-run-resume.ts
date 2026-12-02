@@ -36,13 +36,15 @@ function answerOf(card: AssistantAction) {
 
 export function resumeNote(cards: AssistantAction[], jobId: string) {
   const told = new Set<string>();
+  const reusable = new Set<string>();
   const lines: string[] = [];
   for (const card of cards) {
     if (!card.agent || card.agent.jobId !== jobId || card.agent.delivered || card.agent.kind === "check") continue;
     const answer = answerOf(card);
     if (!answer) continue;
     told.add(card.id);
+    if (card.agent.kind === "tool" && card.status === "done" && card.agent.decision?.behavior === "allow") reusable.add(card.id);
     lines.push(`- ${oneLine(card.title)}: ${answer}`);
   }
-  return { text: lines.length > 0 ? `${RUN_RESUMED}\n\n${ANSWERED_WHILE_AWAY}\n${lines.join("\n")}` : RUN_RESUMED, told };
+  return { text: lines.length > 0 ? `${RUN_RESUMED}\n\n${ANSWERED_WHILE_AWAY}\n${lines.join("\n")}` : RUN_RESUMED, told, reusable };
 }

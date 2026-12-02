@@ -6,7 +6,7 @@ import { imageFile, type ConvertImage } from "./images";
 import { startOrbitMcp, type McpCallMeta, type OrbitMcp } from "./orbit-mcp";
 import { createOutbox, type Outbox } from "./outbox";
 import { promptHash } from "./prompt-hash";
-import { QUESTION_TOOLS } from "./protocol";
+import { NOTHING_TO_DO, QUESTION_TOOLS } from "./protocol";
 import type {
   CompanionDecision,
   CompanionJob,
@@ -365,6 +365,7 @@ async function converse(
   const cardId = (base: string) => `${base.slice(0, 100)}@${job.id}#${++cards}`;
 
   const input = await retrying(() => deps.api.open(Boolean(threadId) || keepWatermark), guard);
+  if (input.messages.length === 0 && job.taskRun) throw new Error(NOTHING_TO_DO);
   if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
 
   const outbox: Outbox = createOutbox({
@@ -807,6 +808,7 @@ async function converse(
   } finally {
     finished = true;
     if (timer) clearInterval(timer);
+    if (!deps.clock) clock.stop();
   }
   if (abort.signal.aborted && liveTurn && threadId) await server.request("turn/interrupt", { threadId, turnId: liveTurn }).catch(() => undefined);
   if (!abort.signal.aborted) await outbox.flush().catch((error: unknown) => (crashed ??= error));

@@ -35,6 +35,7 @@ export type TaskRunView = TaskRunBadge & {
   since: string | null;
   model: string | null;
   line: number | null;
+  resumes: boolean;
   macRunning: boolean;
   agentOutdated: boolean;
   cards: AssistantAction[];
@@ -401,7 +402,7 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
        order by seq desc limit 1`,
       [conversation.id, conversation.task_run_job_id, ORBIT_NOTICE_MODEL],
     );
-    const job = await db.query<JobRow>("select status, end_reason, error, events, draft from crm.ai_companion_jobs where id = $1", [conversation.task_run_job_id]);
+    const job = await db.query<JobRow>("select status, end_reason, error, events, draft, requeued_at is not null as resumes from crm.ai_companion_jobs where id = $1", [conversation.task_run_job_id]);
     const line = state.task_run_state === "queued" && conversation.task_run_job_id ? await taskRunLine(db, home.userId, conversation.task_run_job_id) : null;
     return { conversation, state, cards: cards.rows.flatMap((row) => row.actions), output: output.rows[0] ?? null, job: job.rows[0] ?? null, line };
   });
@@ -413,10 +414,11 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
   const output = !open && found.output && found.output.id !== found.conversation.task_output_seen_id ? { id: found.output.id, text: found.output.content } : null;
   return {
     state,
-    approvals: found.state.approvals,
+    approvals: found.cards.filter((card) => card.agent && card.status === "pending" && card.agent.kind !== "check").length,
     since: iso(found.state.task_run_at),
     model: assistantModel(found.conversation.model)?.label ?? null,
     line: state === "queued" ? found.line : null,
+    resumes: state === "queued" && found.job?.resumes === true,
     macRunning: state === "queued" ? companions.some((companion) => companion.online) : true,
     agentOutdated: state === "queued" && companions.length > 0 && !(companions.some((companion) => companion.online) ? companions.filter((companion) => companion.online) : companions).some((companion) => companion.taskRuns),
     cards: open ? found.cards.filter((card) => card.agent && (card.status === "pending" || card.status === "running" || card.status === "failed")) : [],
@@ -427,7 +429,7 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
   };
 }
 
-type JobRow = { status: string; end_reason: string | null; error: string | null; events: { id?: string; label?: string; status?: string }[] | null; draft: string | null };
+type JobRow = { status: string; end_reason: string | null; error: string | null; events: { id?: string; label?: string; status?: string }[] | null; draft: string | null; resumes: boolean };
 
 const STEP_MAX = 120;
 

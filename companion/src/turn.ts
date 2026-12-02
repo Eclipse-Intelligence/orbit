@@ -1,6 +1,6 @@
 import type { CanUseTool, Options, PermissionResult, PermissionUpdate, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
-import { CHECK_IN_HOOK_SECONDS, STOPPED_IN_ORBIT, StoppedInOrbit, createCheckIn, createWorkClock, holding, type WorkClock } from "./check-in";
+import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, STOPPED_IN_ORBIT, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock, holding, type WorkClock } from "./check-in";
 import { imageBlock, type ConvertImage, type ImageBlock, type TextBlock } from "./images";
 import { createOutbox, type Outbox } from "./outbox";
 import type {
@@ -19,7 +19,7 @@ import type {
   GrantedPermission,
   StepCall,
 } from "./protocol";
-import { claudeGrants } from "./protocol";
+import { NOTHING_TO_DO, claudeGrants } from "./protocol";
 import { inputProblem, shapeFor } from "./schema";
 
 export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool">;
@@ -245,6 +245,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const sessionFound = job.sessionId ? await deps.sessionExists(job.sessionId).catch(() => false) : false;
   if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Error("Stopped.");
   const input = await retrying(() => deps.api.open(sessionFound), guard);
+  if (input.messages.length === 0 && job.taskRun) throw new Error(NOTHING_TO_DO);
   if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
 
   const clock = deps.clock ?? createWorkClock();
@@ -324,7 +325,12 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
 
   const pause = async () => {
     try {
-      if (await checkIn.pass()) return {};
+      const going = await beforeDeadline<boolean | null>(checkIn.pass(), CHECK_IN_WAIT_MS, () => null);
+      if (going === null) {
+        abort.abort(new Error(CHECK_IN_UNANSWERED));
+        return { continue: false, stopReason: CHECK_IN_UNANSWERED };
+      }
+      if (going) return {};
     } catch (error) {
       if (!fatal(error) && !abort.signal.aborted) return {};
     }
@@ -477,6 +483,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     crashed = error;
   } finally {
     if (timer) clearInterval(timer);
+    if (!deps.clock) clock.stop();
     queue.close();
   }
   if (!abort.signal.aborted) await outbox.flush().catch((error: unknown) => (crashed ??= error));

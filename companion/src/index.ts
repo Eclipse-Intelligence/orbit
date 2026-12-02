@@ -203,7 +203,7 @@ async function pair(url: string, code: string, name: string) {
   return result.token;
 }
 
-const running = new Map<string, { api: Api; cancel: AbortController; conversationId: string; done: Promise<void> }>();
+const running = new Map<string, { api: Api; cancel: AbortController; conversationId: string; done: Promise<void>; beat: ReturnType<typeof setInterval> }>();
 let stopping = false;
 
 function isCancelled(error: unknown) {
@@ -216,8 +216,11 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
   const cancelled = (error: unknown) => {
     if (isCancelled(error)) cancel.abort();
   };
-  const beat = setInterval(() => void api.heartbeat(job.id).catch(cancelled), HEARTBEAT_MS);
-  void api.heartbeat(job.id).catch(cancelled);
+  const heartbeat = () => {
+    if (!stopping) void api.heartbeat(job.id).catch(cancelled);
+  };
+  const beat = setInterval(heartbeat, HEARTBEAT_MS);
+  heartbeat();
   const drafts = createDrafts({ send: (text) => api.draft(job.id, text).catch(cancelled), everyMs: DRAFT_EVERY_MS, stopped: () => cancel.signal.aborted });
   let steering = true;
   let finish = () => {};
@@ -225,7 +228,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     finish = resolve;
   });
   const earlier = [...running.values()].filter((work) => work.conversationId === job.conversationId);
-  running.set(job.id, { api, cancel, conversationId: job.conversationId, done });
+  running.set(job.id, { api, cancel, conversationId: job.conversationId, done, beat });
   log(job.taskRun ? `Working on a task on ${job.request.model}…` : `Answering on ${job.request.model}…`);
   try {
     for (const work of earlier) work.cancel.abort();
@@ -290,6 +293,7 @@ async function shutdown() {
   log("Stopped.");
   await Promise.all(
     [...running.entries()].map(async ([jobId, work]) => {
+      clearInterval(work.beat);
       work.cancel.abort();
       await work.api.fail(jobId, STOPPED_ON_MAC, 5_000).catch(() => undefined);
     }),

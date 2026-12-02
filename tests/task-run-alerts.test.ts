@@ -190,7 +190,7 @@ async function goSilent(jobId: string) {
 }
 
 async function waitedADay(jobId: string) {
-  await sql("update crm.ai_companion_jobs set requeued_at = now() - interval '25 hours' where id = $1 and status = 'queued'", [jobId]);
+  await sql("update crm.ai_companion_jobs set queued_at = now() - interval '25 hours' where id = $1 and status = 'queued'", [jobId]);
 }
 
 async function sweep() {

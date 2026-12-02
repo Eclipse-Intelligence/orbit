@@ -61,7 +61,7 @@ import {
 } from "@/lib/assistant/task-run-guard";
 import { agentDid, personDid, recordTaskRun, recordTaskRunInDb, type TaskRunChange } from "@/lib/assistant/task-run-events";
 import { CHECK_IN_TITLE, RUN_RESUME_MODEL, resumeNote } from "@/lib/assistant/task-run-resume";
-import { addTaskRunRulesInDb } from "@/lib/assistant/task-run-settings";
+import { RULES_FULL, addTaskRunRulesInDb } from "@/lib/assistant/task-run-settings";
 import { postTaskDiscussion } from "@/lib/chat/task-discussion";
 import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { ORBIT_NOTICE_MODEL, lockJobConversation, addEvents, companionJob as jobOf, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
@@ -97,6 +97,7 @@ export type AgentCard = {
   callId?: string;
   subagent?: boolean;
   decidedAt?: string;
+  reusable?: boolean;
 };
 
 export type AgentAnswer = { approve: boolean; always?: boolean; answers?: Record<string, string>; variant?: "send"; message?: string };
@@ -270,7 +271,6 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
       [conversation.id],
     );
     await db.query("update crm.ai_companion_jobs set updated_at = now() where id = $1 and status = 'running' and finished_at is null", [jobId]);
-    if (job.task_run && job.requeued_at) await addResumeNote(db, actor, conversation.id, jobId, job.requeued_at);
     if (!sessionFound) {
       await db.query(
         "update crm.assistant_conversations set agent_session_id = null, agent_watermark = 0, agent_notes = null, agent_session_pending = false, agent_prompt_hash = null where id = $1",
@@ -278,12 +278,20 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
       );
     }
     const watermark = sessionFound ? Number(state.rows[0]?.agent_watermark ?? 0) : 0;
-    const found = await db.query<MessageRow & { position: string }>(
-      `select ${MESSAGE_COLUMNS}, seq::text as position from crm.assistant_messages
-       where conversation_id = $1 and seq > $2 and steering is distinct from 'waiting' order by seq`,
-      [conversation.id, watermark],
-    );
-    const all = found.rows;
+    const after = async () =>
+      (
+        await db.query<MessageRow & { position: string }>(
+          `select ${MESSAGE_COLUMNS}, seq::text as position from crm.assistant_messages
+           where conversation_id = $1 and seq > $2 and steering is distinct from 'waiting' order by seq`,
+          [conversation.id, watermark],
+        )
+      ).rows;
+    let all = await after();
+    const resume = job.task_run ? await needsResumeNote(db, conversation.id, jobId, job.requeued_at, all) : null;
+    if (resume) {
+      await addResumeNote(db, actor, conversation.id, jobId, resume === "requeued" && job.requeued_at ? `resume:${jobId}:${job.requeued_at.toISOString()}` : `resume:${jobId}:${randomUUID()}`);
+      all = await after();
+    }
     const rows = all.filter((row) => row.model !== ORBIT_NOTICE_MODEL);
     const messages = await buildAgentInput(
       db,
@@ -310,9 +318,15 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
   });
 }
 
-async function addResumeNote(db: Db, actor: UserActor, conversationId: string, jobId: string, requeuedAt: Date) {
+async function needsResumeNote(db: Db, conversationId: string, jobId: string, requeuedAt: Date | null, rows: MessageRow[]) {
+  const asks = rows.filter((row) => row.role === "user" && (row.model === null || row.model === RUN_RESUME_MODEL));
+  if (asks.length === 0) return "empty" as const;
+  if (!requeuedAt || rows.some((row) => row.role === "user" && row.model === RUN_RESUME_MODEL)) return null;
   const worked = await db.query("select 1 from crm.assistant_messages where conversation_id = $1 and companion_job_id = $2 and role = 'assistant' limit 1", [conversationId, jobId]);
-  if ((worked.rowCount ?? 0) === 0) return;
+  return (worked.rowCount ?? 0) > 0 ? ("requeued" as const) : null;
+}
+
+async function addResumeNote(db: Db, actor: UserActor, conversationId: string, jobId: string, key: string) {
   await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [jobId]);
   const rows = await db.query<{ id: string; actions: AssistantAction[] }>(
     "select id, actions from crm.assistant_messages where conversation_id = $1 and companion_job_id = $2 and actions is not null order by seq for update",
@@ -324,11 +338,11 @@ async function addResumeNote(db: Db, actor: UserActor, conversationId: string, j
     `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, model, agent_key)
      select c.id, c.workspace_id, $2, 'user', $3, $4, $5 from crm.assistant_conversations c where c.id = $1
      on conflict (conversation_id, agent_key) where agent_key is not null do nothing`,
-    [conversationId, actor.userId, note.text, RUN_RESUME_MODEL, `resume:${jobId}:${requeuedAt.toISOString()}`],
+    [conversationId, actor.userId, note.text, RUN_RESUME_MODEL, key],
   );
   if ((inserted.rowCount ?? 0) === 0) return;
   for (const { rowId, card } of cards) {
-    if (note.told.has(card.id)) await patchCard(db, rowId, card.id, { agent: { delivered: true } });
+    if (note.told.has(card.id)) await patchCard(db, rowId, card.id, { agent: { delivered: true, ...(note.reusable.has(card.id) ? { reusable: true } : {}) } });
   }
 }
 
@@ -751,6 +765,10 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
       ...(plan !== undefined ? { plan } : {}),
     },
   };
+  if (job.task_run && kind === "tool") {
+    const reused = await reuseAllowedTool(auth, jobId, conversationId, permission);
+    if (reused) return { decision: reused };
+  }
   const shown = permission.subagent ? { ...card, lines: [...card.lines, SUBAGENT_LINE] } : card;
   const placed = await placeCard(auth, jobId, conversationId, permission.toolUseId, async () => shown, permission.callId ?? permission.toolUseId);
   if ("existing" in placed) return answerExisting(placed.existing, jobId);
@@ -768,6 +786,27 @@ async function checkInCard(auth: AuthenticatedCompanion, jobId: string, job: { c
   await recordAsked(auth.actor, job.conversation_id, placed.card);
   notifyNeedsYouLater(auth.actor, job.conversation_id, jobId, permission.toolUseId);
   return { decision: null };
+}
+
+async function reuseAllowedTool(auth: AuthenticatedCompanion, jobId: string, conversationId: string, permission: CompanionPermission): Promise<CompanionDecision | null> {
+  return withActor(auth.actor, async (db) => {
+    await db.query("select 1 from crm.assistant_conversations where id = $1 for update", [conversationId]);
+    await lockRunningJob(db, auth, jobId);
+    const found = await db.query<{ id: string; card_id: string }>(
+      `select m.id, card ->> 'id' as card_id from crm.assistant_messages m, jsonb_array_elements(m.actions) card
+       where m.conversation_id = $1 and m.companion_job_id = $2 and m.actions is not null
+         and card -> 'agent' ->> 'jobId' = $2::text and card -> 'agent' ->> 'kind' = 'tool'
+         and coalesce((card -> 'agent' ->> 'reusable')::boolean, false)
+         and card ->> 'name' = $3 and card -> 'agent' -> 'input' = $4::jsonb
+       order by m.seq limit 1
+       for update of m`,
+      [conversationId, jobId, permission.toolName, JSON.stringify(permission.input)],
+    );
+    const row = found.rows[0];
+    if (!row) return null;
+    await patchCard(db, row.id, row.card_id, { agent: { reusable: false } });
+    return { behavior: "allow" };
+  });
 }
 
 async function takeEmailRound(db: Db, mailId: string) {
@@ -1052,8 +1091,9 @@ export async function answerAgentCard(
     }
     if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [agent.jobId, options.agentMailId]);
     const kept = decision.behavior === "allow" ? claudeGrants(decision.granted ?? []) : [];
-    if (kept.length > 0 && conversation.task_id) await addTaskRunRulesInDb(db, actor.userId, kept);
-    else if (kept.length > 0) {
+    if (kept.length > 0 && conversation.task_id) {
+      if (!(await addTaskRunRulesInDb(db, actor.userId, kept))) throw new CrmError("invalid_input", RULES_FULL, 400);
+    } else if (kept.length > 0) {
       await db.query("update crm.assistant_conversations set agent_rules = agent_rules || $2::jsonb where id = $1", [input.conversationId, JSON.stringify(kept)]);
     }
     return { state: "settled", actions: await patchCard(db, row.id, card.id, patch) };
