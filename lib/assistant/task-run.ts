@@ -309,14 +309,50 @@ export async function handOccurrenceToAgent(taskId: string, options: { fetchImpl
   if (!owner) return "skipped";
   try {
     const task = await ownTask(owner, taskId, { open: true });
-    await startRun(owner, task, { provenance: REPEATS_PROVENANCE, via: "repeats", action: "repeats", fetchImpl: options.fetchImpl });
-    return "handed";
+    const started = await startRun(owner, task, { provenance: REPEATS_PROVENANCE, via: "repeats", action: "repeats", fetchImpl: options.fetchImpl });
+    return started ? "handed" : "skipped";
   } catch (error) {
     if (!(error instanceof CrmError)) throw error;
     if (!(await repeatHandoverOwner(taskId))) return "skipped";
     await recordTaskRun(owner, taskId, { action: "repeats_refused" }, REPEATS_PROVENANCE);
     return "refused";
   }
+}
+
+export const NOT_REPEATING = "This task doesn't repeat.";
+
+async function seriesChain(seriesId: string) {
+  const found = await query<{ series_id: string; above: boolean }>("select series_id, above from private.series_agent_chain($1)", [seriesId]);
+  return found.rows;
+}
+
+export async function seriesHandsToAgent(actor: UserActor, taskId: string): Promise<boolean | null> {
+  const home = await homeFor(actor, taskId);
+  const task = await withActor(home, (db) => readTaskInDb(db, home, taskId));
+  if (!task || !task.seriesId || task.workspaceId !== home.workspaceId || !seesTaskRun(task, home.userId)) return null;
+  const above = (await seriesChain(task.seriesId)).filter((row) => row.above).map((row) => row.series_id);
+  const found = await withActor(home, (db) =>
+    db.query("select 1 from crm.task_series_agent where user_id = $1 and series_id = any($2::uuid[]) limit 1", [home.userId, above]),
+  );
+  return (found.rowCount ?? 0) > 0;
+}
+
+export async function setSeriesHandsToAgent(actor: UserActor, taskId: string, on: boolean) {
+  const home = await homeFor(actor, taskId);
+  const task = await ownTask(home, taskId, { open: on });
+  if (!task.seriesId) throw new CrmError("invalid_input", NOT_REPEATING, 400);
+  const chain = await seriesChain(task.seriesId);
+  await withActor(home, async (db) => {
+    if (!on) {
+      await db.query("delete from crm.task_series_agent where user_id = $1 and series_id = any($2::uuid[])", [home.userId, chain.map((row) => row.series_id)]);
+      return;
+    }
+    await db.query("insert into crm.task_series_agent (series_id, user_id) values ($1, $2) on conflict do nothing", [task.seriesId, home.userId]).catch((error: { code?: string }) => {
+      if (error.code === "42501") throw new CrmError("forbidden", ONLY_OWNER_RUN, 403);
+      throw error;
+    });
+  });
+  return seriesHandsToAgent(home, taskId);
 }
 
 async function reachRun(home: UserActor, taskId: string, said: Said, provenance: Provenance): Promise<Reached | null> {

@@ -155,3 +155,32 @@ $$;
 
 revoke all on function private.series_agent_handover(uuid) from public;
 grant execute on function private.series_agent_handover(uuid) to crm_app;
+
+create or replace function private.series_agent_chain(p_series uuid)
+returns table (series_id uuid, above boolean)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with recursive up as (
+    select s.id, s.split_from_id, 1 as depth from crm.task_series s where s.id = p_series
+    union all
+    select s.id, s.split_from_id, up.depth + 1 from crm.task_series s join up on s.id = up.split_from_id
+    where up.depth < 100
+  ),
+  root as (
+    select up.id from up order by up.depth desc limit 1
+  ),
+  down as (
+    select s.id, 1 as depth from crm.task_series s join root on s.id = root.id
+    union all
+    select s.id, down.depth + 1 from crm.task_series s join down on s.split_from_id = down.id
+    where down.depth < 100
+  )
+  select distinct down.id, down.id in (select up.id from up)
+  from down;
+$$;
+
+revoke all on function private.series_agent_chain(uuid) from public;
+grant execute on function private.series_agent_chain(uuid) to crm_app;

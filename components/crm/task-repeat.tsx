@@ -11,6 +11,7 @@ import { NativeSelect } from "@/components/_ui/native-select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { Radio } from "@/components/_ui/radio";
 import { useComposer } from "@/components/mail/compose-dock";
+import { seriesAgentAction, setSeriesAgentAction } from "@/app/(crm)/tasks/agent";
 import { deleteSeriesAction, endSeriesAction, repeatHistoryAction, setRepeatAction, skipOccurrenceAction, undoRepeatAction, type RepeatActionResult } from "@/app/(crm)/repeats";
 import { clockLabel } from "@/lib/crm/task-time";
 import type { Task } from "@/lib/crm/types";
@@ -200,6 +201,7 @@ type View = "menu" | "custom" | "stop" | "end" | "delete" | "resets";
 
 function MenuOption({
   checked,
+  checkbox = false,
   onSelect,
   children,
   detail,
@@ -208,6 +210,7 @@ function MenuOption({
   active = false,
 }: {
   checked?: boolean;
+  checkbox?: boolean;
   onSelect: () => void;
   children: ReactNode;
   detail?: string | null;
@@ -219,7 +222,7 @@ function MenuOption({
     <Button
       variant="item"
       size="none"
-      role={checked === undefined ? "menuitem" : "menuitemradio"}
+      role={checked === undefined ? "menuitem" : checkbox ? "menuitemcheckbox" : "menuitemradio"}
       aria-checked={checked}
       tabIndex={active ? 0 : -1}
       onClick={onSelect}
@@ -611,6 +614,40 @@ export function RepeatPicker({
   );
 }
 
+function useSeriesAgent(task: Task, open: boolean) {
+  const composer = useComposer();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const taskId = task.id;
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void seriesAgentAction(taskId)
+      .catch(() => ({ on: null }))
+      .then((result) => {
+        if (!cancelled) setOn(result.on ?? null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, taskId]);
+  const toggle = async () => {
+    if (on === null || saving) return;
+    const next = !on;
+    setSaving(true);
+    setOn(next);
+    const result: { on?: boolean | null; error?: string } = await setSeriesAgentAction(taskId, next).catch(() => ({ error: "Couldn't save. Try again." }));
+    setSaving(false);
+    if (result.error) {
+      setOn(!next);
+      composer.showToast({ message: result.error, tone: "alert" });
+      return;
+    }
+    setOn(result.on ?? null);
+  };
+  return { on, toggle };
+}
+
 function repeatWords(task: Task) {
   const repeat = task.repeat;
   return repeat ? `${repeat.text}${repeat.end ? `, ${repeat.end}` : ""}` : "";
@@ -622,6 +659,7 @@ export function RepeatMenu({ task, trigger, align = "start", onDeleted }: { task
   const [picked, setPicked] = useState<{ rule: RepeatRule; label: string } | null>(null);
   const shownAt = useRef(0);
   const actions = useRepeatActions(task, onDeleted);
+  const agent = useSeriesAgent(task, open && isRepeating(task) && Boolean(task.repeat?.current && !task.completedAt));
   const anchor = anchorOf(task);
   const repeating = isRepeating(task);
   const series = Boolean(task.repeat?.current && !task.completedAt);
@@ -700,6 +738,11 @@ export function RepeatMenu({ task, trigger, align = "start", onDeleted }: { task
                 <MenuOption icon={<CalendarIcon aria-hidden className="text-subtle size-3.5" />} onSelect={() => show("end")}>
                   End on a date
                 </MenuOption>
+                {agent.on !== null && (
+                  <MenuOption checkbox checked={agent.on} onSelect={() => void agent.toggle()}>
+                    Hand each one to Orbit Agent
+                  </MenuOption>
+                )}
                 <MenuOption danger onSelect={() => show("delete")}>
                   Delete the series
                 </MenuOption>

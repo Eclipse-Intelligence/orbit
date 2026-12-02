@@ -13,9 +13,14 @@ import {
   dismissTaskRunOutput,
   handTaskToAgent,
   postTaskRunOutput,
+  postTaskRunSummary,
+  seriesHandsToAgent,
+  setSeriesHandsToAgent,
   stopTaskRun,
+  taskRunHistory,
   taskAgentStates,
   taskRunView,
+  type TaskRunRecord,
   type TaskRunView,
 } from "@/lib/assistant/task-run";
 import { clickupToken } from "@/lib/clickup";
@@ -178,6 +183,47 @@ export async function dismissAgentOfferAction(taskId: string): Promise<RunResult
     await dismissAgentOffer(user, taskId);
     refresh();
     return { run: await taskRunView(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't save. Try again.") };
+  }
+}
+
+export async function taskRunHistoryAction(taskId: string): Promise<{ runs?: TaskRunRecord[]; error?: string }> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    return { runs: await taskRunHistory(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't load Orbit Agent's runs. Try again.") };
+  }
+}
+
+export async function postTaskRunSummaryAction(taskId: string, jobId: string): Promise<{ runs?: TaskRunRecord[]; error?: string }> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    await postTaskRunSummary(user, taskId, String(jobId));
+    return { runs: await taskRunHistory(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't post it. Try again.") };
+  }
+}
+
+export async function seriesAgentAction(taskId: string): Promise<{ on?: boolean | null; error?: string }> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    return { on: await seriesHandsToAgent(user, taskId) };
+  } catch (error) {
+    return { error: failed(error, "Couldn't load it. Try again.") };
+  }
+}
+
+export async function setSeriesAgentAction(taskId: string, on: boolean): Promise<{ on?: boolean | null; error?: string }> {
+  const user = await signedIn(taskId);
+  if (typeof user === "string") return { error: user };
+  try {
+    return { on: await setSeriesHandsToAgent(user, taskId, on === true) };
   } catch (error) {
     return { error: failed(error, "Couldn't save. Try again.") };
   }
