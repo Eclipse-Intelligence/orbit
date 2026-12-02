@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { plainMentions } from "@/lib/mentions";
 import { after } from "next/server";
 import { answerAgentCard, declinePendingCardsInDb, type AgentAnswer } from "@/lib/assistant/agent";
 import { CONVERSATION_COLUMNS, chatDefaults, moveWaiting, taskRunJob, type AssistantAction, type ConversationRow } from "@/lib/assistant/chat";
@@ -68,6 +69,10 @@ export const MAC_NEVER_CLAIMED = "Your Mac didn't pick it up.";
 
 export function saidRequest(said: Said) {
   return `${DISCUSSION_ASK}${said.threadId ? ` (in the same thread, threadId ${said.threadId})` : ""}:\n\n${said.text}`;
+}
+
+export function declinedInDiscussion(said: Said) {
+  return `${DECLINED_IN_DISCUSSION}${said.threadId ? `(in the thread, threadId ${said.threadId}) ` : ""}${said.text}`;
 }
 
 function requestText(said: Said | null | undefined) {
@@ -251,9 +256,9 @@ async function reachRun(home: UserActor, taskId: string, said: Said, provenance:
     );
     const job = active.rows[0];
     if (!job) return null;
-    const declined = job.status === "running" ? await declinePendingCardsInDb(db, conversation.id, job.id, `${DECLINED_IN_DISCUSSION}${said.text}`) : [];
+    const declined = job.status === "running" ? await declinePendingCardsInDb(db, conversation.id, job.id, declinedInDiscussion(said)) : [];
     if (declined.length > 0) {
-      for (const card of declined) await recordTaskRunInDb(db, home, taskId, { action: "cancelled", kind: card.agent?.kind ?? null, said: said.text }, provenance);
+      for (const card of declined) await recordTaskRunInDb(db, home, taskId, { action: "cancelled", kind: card.agent?.kind ?? null, said: plainMentions(said.text) }, provenance);
       return "answered";
     }
     await db.query(

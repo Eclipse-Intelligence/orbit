@@ -29,6 +29,9 @@ import { listRecentChanges, undoAuditEvent } from "@/lib/crm/undo";
 import { taskDiscussionPosted } from "@/lib/assistant/task-talk";
 import { recordTaskRun } from "@/lib/assistant/task-run-events";
 import { createRepeatingTask } from "@/lib/crm/task-series";
+import { createActivity } from "@/lib/crm/activities";
+import { createCompany } from "@/lib/crm/companies";
+import { addTaskColumn, removeTaskColumn } from "@/lib/crm/task-columns";
 import { CrmError } from "@/lib/crm/errors";
 import { SCOPES, scopesForRole } from "@/lib/crm/scopes";
 import { taskActivity } from "@/lib/crm/task-activity";
@@ -406,6 +409,42 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     await stopTaskRun(mark, created.id);
   });
 
+  it("records a new Looks done offer only, never a standing one", async () => {
+    const { created, work } = await working("Already looks done");
+    const company = (await createCompany(mark, { name: "Standing Offer Ltd" }, { provenance: PROVENANCE })).body.company;
+    const email = (await createActivity(mark, { type: "email", title: "Sent the quote", body: "Done.", occurredAt: new Date().toISOString(), companyId: company.id })).body.activity;
+    await sql("insert into crm.task_done_offers (task_id, activity_id, kind) values ($1, $2, 'email')", [created.id, email.id]);
+    await work.ask({ toolUseId: "standing-close", toolName: "mcp__orbit__update_task", input: { taskId: created.id, completed: true } });
+    assert.equal((await activity(mark, created.id)).filter((line) => line.startsWith("Orbit Agent offered")).length, 0);
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("cancels a card from a thread reply with the thread in the reason and names, not tokens, in the activity", async () => {
+    const { created, work } = await working("Thread cancel");
+    const root = await say(mark, created.id, "Starting a thread");
+    await work.ask({ toolUseId: "thread-card", toolName: "mcp__orbit__create_task", input: { title: "Thread card" } });
+    await say(mark, created.id, `${mention("ask")} @[Sam Taylor](member:${sam.userId}) first`, { parentId: root.message.id });
+    const { decision } = await work.wait("thread-card");
+    assert.ok(decision?.behavior === "deny" && decision.message.includes(`threadId ${root.message.id}`), JSON.stringify(decision));
+    const lines = await activity(mark, created.id);
+    assert.ok(lines.includes("Mark Ridgeon cancelled it in the discussion: @Orbit Agent ask @Sam Taylor first"), lines.join("\n"));
+    const stored = await sql<{ changes: string }>("select changes::text as changes from crm.audit_events where entity_id = $1 and event_type = 'task.orbit_agent'", [created.id]);
+    assert.ok(stored.every((row) => !row.changes.includes("member:")));
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("tells a running agent when removing a column moves its task, without telling the remover anything", async () => {
+    const column = (await addTaskColumn(mark, { name: "Blocked" })).find((item) => item.name === "Blocked")!;
+    const { created } = await working("Moved by removal");
+    await updateTask(mark, created.id, { column: column.id } as never, { provenance: PROVENANCE });
+    await until(() => userRows(created.id).then((rows) => rows.filter((row) => row.content === CHANGE_NOTE)), (rows) => rows.length === 1, "the move into the column reaches it");
+    const listed = await removeTaskColumn(priya, column.id);
+    assert.ok(Array.isArray(listed) && listed.every((item) => item.name !== "Blocked"));
+    const notes = await until(() => userRows(created.id).then((rows) => rows.filter((row) => row.content === CHANGE_NOTE)), (rows) => rows.length === 2, "the removal reaches it too");
+    assert.match(notes[1].page_context ?? "", /New board column: To do/);
+    await stopTaskRun(mark, created.id);
+  });
+
   it("gives the run linked docs, tagged people, the board column and the latest discussion", async () => {
     const doc = await createDoc(mark, { title: "Acme brief, Nov", content: "Pricing history" });
     const created = await task(mark, "Prep the Acme call", { docIds: [doc.id] });
@@ -570,9 +609,15 @@ describe("talking to Orbit Agent in a task's discussion", () => {
     const weekly = (await createRepeatingTask(mark, { title: "Weekly with a run", dueAt: "2027-03-04T14:00:00.000Z" }, { every: "week" })).body.task;
     await completeTask(mark, weekly.id);
     const next = (await sql<{ id: string }>("select id from crm.tasks where series_id = $1 and id <> $2", [weekly.seriesId, weekly.id]))[0];
-    for (const action of ["handed", "asked", "approved", "stopped"] as const) await recordTaskRun(mark, next.id, { action }, PROVENANCE);
+    for (const action of ["asked", "approved", "stopped"] as const) await recordTaskRun(mark, next.id, { action }, PROVENANCE);
     await reopenTask(mark, weekly.id);
-    assert.ok((await sql<{ archived_at: string | null }>("select archived_at from crm.tasks where id = $1", [next.id]))[0].archived_at, "a run alone doesn't count as touching the next one");
+    assert.ok((await sql<{ archived_at: string | null }>("select archived_at from crm.tasks where id = $1", [next.id]))[0].archived_at, "run events alone don't count as touching the next one");
+    await completeTask(mark, weekly.id);
+    const handed = (await sql<{ id: string }>("select id from crm.tasks where series_id = $1 and completed_at is null and archived_at is null", [weekly.seriesId]))[0];
+    await handTaskToAgent(mark, handed.id);
+    await stopTaskRun(mark, handed.id);
+    await reopenTask(mark, weekly.id);
+    assert.equal((await sql<{ archived_at: string | null }>("select archived_at from crm.tasks where id = $1", [handed.id]))[0].archived_at, null, "a next one Orbit Agent was handed is kept, since the run moved it on the board");
   });
 
   it("sends run events only to webhooks whose creator can see the task", async () => {

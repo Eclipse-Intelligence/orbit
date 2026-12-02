@@ -861,7 +861,7 @@ async function mayReplyUnasked(actor: UserActor, conversationId: string, jobId: 
 
 async function agentOffered(actor: UserActor, taskId: string) {
   return withActor(actor, async (db) => {
-    const found = await db.query("select 1 from crm.task_done_offers where task_id = $1 and kind = 'agent' and state = 'offered'", [taskId]);
+    const found = await db.query("select 1 from crm.task_done_offers where task_id = $1 and state = 'offered'", [taskId]);
     return (found.rowCount ?? 0) > 0;
   });
 }

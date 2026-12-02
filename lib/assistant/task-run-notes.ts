@@ -68,6 +68,15 @@ export async function noteToRun(taskId: string, content: string, untrusted: stri
   return result.rows[0]?.noted === true;
 }
 
+export async function noteRunsMovedByColumnRemoval(workspaceId: string, columnId: string) {
+  const moved = await query<{ task_id: string; changes: Record<string, unknown> }>("select * from private.task_runs_moved_by_column($1, $2)", [workspaceId, columnId]);
+  for (const row of moved.rows) {
+    const described = describeTaskChange("task.updated", row.changes ?? {});
+    if (described) await noteToRun(row.task_id, CHANGE_NOTE, described);
+  }
+  return moved.rows.length;
+}
+
 export function noteTaskChangeAfterCommit(db: Db, eventType: string, taskId: string, provenance: Provenance | undefined, changes: Record<string, unknown>) {
   if (provenance?.source === "assistant") return;
   const described = describeTaskChange(eventType, changes);

@@ -77,4 +77,33 @@ $$;
 revoke all on function private.task_run_note(uuid, uuid, text, text) from public;
 grant execute on function private.task_run_note(uuid, uuid, text, text) to crm_app;
 
+create or replace function private.task_runs_moved_by_column(p_workspace uuid, p_column uuid)
+returns table (task_id uuid, changes jsonb)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if current_user not in ('crm_app', 'postgres') then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  return query
+  select e.entity_id, e.changes
+  from crm.audit_events e
+  where e.workspace_id = p_workspace
+    and e.entity_type = 'task'
+    and e.operation = 'remove_task_column'
+    and e.changes -> 'before' ->> 'columnId' = p_column::text
+    and e.created_at > now() - interval '5 minutes'
+    and exists (
+      select 1 from crm.assistant_conversations c
+      join crm.ai_companion_jobs j on j.conversation_id = c.id and j.task_run and j.status in ('queued', 'running') and j.finished_at is null
+      where c.task_id = e.entity_id
+    );
+end;
+$$;
+
+revoke all on function private.task_runs_moved_by_column(uuid, uuid) from public;
+grant execute on function private.task_runs_moved_by_column(uuid, uuid) to crm_app;
+
 reset lock_timeout;
