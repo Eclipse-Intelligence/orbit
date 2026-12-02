@@ -19,7 +19,7 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, runOwnerId, taskRunActive, workingFor } from "@/lib/assistant/task-run-labels";
+import { MAC_NOT_RUNNING, UPDATE_FOR_TASKS, runOwnerId, taskRunActive, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunChip } from "@/components/crm/task-run-chip";
 import type { Task } from "@/lib/crm/types";
 
@@ -134,7 +134,8 @@ export default function TaskAgent({ task, viewerId, done }: { task: Task; viewer
           )}
         </div>
       )}
-      {run?.state === "queued" && !run.macRunning && <p className="caption-style text-subtle">{MAC_NOT_RUNNING}</p>}
+      {run?.state === "queued" && run.agentOutdated && <p className="caption-style text-subtle">{UPDATE_FOR_TASKS}</p>}
+      {run?.state === "queued" && !run.agentOutdated && !run.macRunning && <p className="caption-style text-subtle">{MAC_NOT_RUNNING}</p>}
       {run?.cards.map((card) => (
         <AgentCard key={card.id} action={card} onAnswer={answer} />
       ))}

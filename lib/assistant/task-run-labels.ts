@@ -11,6 +11,8 @@ export const TASK_RUN_LABELS: Record<TaskRunState, string> = {
   looks_done: "Looks done",
 };
 
+export const UPDATE_FOR_TASKS = "Update Orbit Agent on your Mac to hand it tasks.";
+
 export const MAC_NOT_RUNNING = "Orbit Agent on your Mac isn't running. It starts when your Mac is back.";
 
 export function runOwnerId(task: { ownerId: string | null; createdByUserId: string | null }) {

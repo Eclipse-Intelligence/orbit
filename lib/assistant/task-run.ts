@@ -6,7 +6,8 @@ import { taskDetailLines } from "@/lib/assistant/page-context";
 import { fenceText, messageFence } from "@/lib/assistant/untrusted";
 import { readTaskDiscussion, postTaskDiscussion } from "@/lib/chat/task-discussion";
 import { ORBIT_NOTICE_MODEL, answerExpiredLater, cancelConversationJobs, expireStaleJobs, insertCompanionJob } from "@/lib/companion/jobs";
-import { AGENT_UPDATE_MESSAGE, companionOnline, listCompanions } from "@/lib/companion/pairing";
+import { AGENT_START_COMMAND, listCompanions } from "@/lib/companion/pairing";
+import { UPDATE_FOR_TASKS } from "@/lib/assistant/task-run-labels";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound } from "@/lib/crm/errors";
 import { iso, isUuid } from "@/lib/crm/mutate";
@@ -24,6 +25,7 @@ export type TaskRunBadge = { state: TaskRunState; approvals: number };
 export type TaskRunView = TaskRunBadge & {
   since: string | null;
   macRunning: boolean;
+  agentOutdated: boolean;
   cards: AssistantAction[];
   output: { id: string; text: string } | null;
   offerId: string | null;
@@ -33,6 +35,7 @@ export const ONLY_OWNER_RUN = "Only the task's assignee can hand it to Orbit Age
 export const TASK_RUN_CLOSED = "Reopen the task before handing it to Orbit Agent.";
 export const NO_TASK_RUN = "Orbit Agent isn't working on this task.";
 export const DISCUSSION_LOOKBACK = 30;
+export const TASK_RUN_UPDATE = `${UPDATE_FOR_TASKS} Run this in Terminal: ${AGENT_START_COMMAND}`;
 
 export const TASK_RUN_REQUEST = [
   "Work on the task below for me. It is one of my own Orbit tasks, and I've handed it to you to get on with.",
@@ -118,7 +121,7 @@ export async function handTaskToAgent(actor: UserActor, taskId: string, options:
   const task = await ownTask(home, taskId, { open: true });
   const companions = await listCompanions(home);
   if (companions.length === 0) throw new CrmError("invalid_input", PAIR_FIRST, 400);
-  if (!companions.some((companion) => companion.taskRuns)) throw new CrmError("invalid_input", AGENT_UPDATE_MESSAGE, 400);
+  if (!companions.some((companion) => companion.taskRuns)) throw new CrmError("invalid_input", TASK_RUN_UPDATE, 400);
   const conversation = await openRunConversation(home, task);
   const job = await taskRunJob(home, conversation, options.fetchImpl);
   const messageId = randomUUID();
@@ -226,12 +229,14 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
   const state = stateOf(found.state);
   if (!state) return null;
   const open = OPEN_STATES.has(found.state.task_run_state ?? "");
+  const companions = state === "queued" ? await listCompanions(home).catch(() => []) : [];
   const output = !open && found.output && found.output.id !== found.conversation.task_output_seen_id ? { id: found.output.id, text: found.output.content } : null;
   return {
     state,
     approvals: found.state.approvals,
     since: iso(found.state.task_run_at),
-    macRunning: state === "queued" ? await companionOnline(home).catch(() => false) : true,
+    macRunning: state === "queued" ? companions.some((companion) => companion.online) : true,
+    agentOutdated: state === "queued" && companions.length > 0 && !(companions.some((companion) => companion.online) ? companions.filter((companion) => companion.online) : companions).some((companion) => companion.taskRuns),
     cards: open ? found.cards.filter((card) => card.agent && (card.status === "pending" || card.status === "running")) : [],
     output,
     offerId: found.state.offer_id,

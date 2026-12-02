@@ -376,12 +376,12 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
     assert.deepEqual(strayAgents(orphaned, 900, 400), [300]);
   });
 
-  it("is the minimum Orbit accepts, so 2.2.1 and older are refused and update themselves", async () => {
-    assert.equal(MINIMUM_AGENT_VERSION, "2.3.0");
+  it("keeps 2.2.1 as the minimum Orbit accepts, so 2.2.0 and older are refused and update themselves, while this agent is 2.3.0", async () => {
+    assert.equal(MINIMUM_AGENT_VERSION, "2.2.1");
     assert.equal(AGENT_VERSION, "2.3.0");
     assert.equal(versionBefore(AGENT_VERSION, MINIMUM_AGENT_VERSION), false);
-    assert.equal(versionBefore("2.2.1", MINIMUM_AGENT_VERSION), true);
-    const old = fakes({ version: "2.2.1" });
+    assert.equal(versionBefore("2.2.0", MINIMUM_AGENT_VERSION), true);
+    const old = fakes({ version: "2.2.0" });
     assert.equal(await updateWhenOutdated(outdated(), ORBIT, old.deps), true);
     assert.equal(old.spawned.length, 1);
   });

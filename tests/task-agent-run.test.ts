@@ -322,6 +322,12 @@ describe("old Orbit Agents and the queue", () => {
     await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-5", effort: "medium", webSearch: false, system: "", tools: [] });
     const claimed = await nextCompanionJob(old, 0);
     assert.equal(claimed?.conversationId, chat[0].id);
+    await sql("update crm.ai_companions set version = '2.2.1' where id = $1", [auth.companionId]);
+    const waiting = await taskRunView(mark, created.id);
+    assert.equal(waiting?.state, "queued");
+    assert.equal(waiting?.agentOutdated, true, "the owner is told to update rather than left waiting silently");
+    await sql("update crm.ai_companions set version = '2.3.0' where id = $1", [auth.companionId]);
+    assert.equal((await taskRunView(mark, created.id))?.agentOutdated, false);
     const current = await nextCompanionJob(auth, 0);
     assert.equal(current?.taskRun, true);
   });
@@ -331,7 +337,7 @@ describe("old Orbit Agents and the queue", () => {
     await pairMac(person, "Old");
     await sql("update crm.ai_companions set version = '2.2.1' where user_id = $1", [person.userId]);
     const created = await task(person, "Needs an update");
-    await assert.rejects(handTaskToAgent(person, created.id), /needs updating/);
+    await assert.rejects(handTaskToAgent(person, created.id), /Update Orbit Agent on your Mac to hand it tasks/);
   });
 
   it("keeps a task job queued for 24 hours, unlike a chat job", async () => {
