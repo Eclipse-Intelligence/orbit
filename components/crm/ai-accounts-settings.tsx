@@ -4,8 +4,18 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import HoldButton from "@/components/_ui/hold-button";
+import { NativeSelect } from "@/components/_ui/native-select";
 import { SettingsCard } from "@/components/crm/settings-ui";
-import { createPairingCodeAction, listCompanionsAction, removeAgentRuleAction, revokeCompanionAction } from "@/app/(crm)/settings/ai-accounts";
+import {
+  createPairingCodeAction,
+  listCompanionsAction,
+  removeAgentRuleAction,
+  removeTaskRunRuleAction,
+  revokeCompanionAction,
+  saveTaskRunModelAction,
+} from "@/app/(crm)/settings/ai-accounts";
+import { REASONING_LABELS, assistantModel, availableModels, type ModelSource } from "@/lib/assistant/models";
+import type { TaskRunRule, TaskRunSettings } from "@/lib/assistant/task-run-settings";
 import type { CompanionSummary } from "@/lib/companion/pairing";
 import { formatWhen } from "@/lib/companies";
 import { cn, GENERIC_ERROR } from "@/lib/utils";
@@ -356,7 +366,115 @@ function AgentRow({ companions }: { companions: CompanionSummary[] }) {
   );
 }
 
-export default function AiAccountsSettings({ companions }: { companions: CompanionSummary[] }) {
+const SOURCE_NAMES: Record<ModelSource, string> = { claude: "Claude", chatgpt: "ChatGPT" };
+
+function TaskRunRules({ rules, busy, onRemove }: { rules: TaskRunRule[]; busy: boolean; onRemove: (rule: TaskRunRule) => void }) {
+  if (rules.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="caption-style text-subtle leading-[1.4]">Always allowed in your task runs:</span>
+      <ul className="flex flex-col gap-2">
+        {rules.map((rule) => (
+          <li key={JSON.stringify(rule.rule)} className="flex items-center justify-between gap-3 rounded-lg bg-white/[0.03] px-3 py-2">
+            <code className="text-soft min-w-0 font-mono text-[12.5px] leading-5 break-all">{rule.label}</code>
+            <Button variant="ghost" size="sm" className="hit" disabled={busy} onClick={() => onRemove(rule)} aria-label={`Remove ${rule.label}`}>
+              Remove
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function TaskRunsRow({ initial, connected, paired }: { initial: TaskRunSettings; connected: ModelSource[]; paired: boolean }) {
+  const [settings, setSettings] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const chosen = assistantModel(settings.model);
+  const models = availableModels(connected);
+  const usable = models.some((model) => model.id === settings.model);
+  const options = usable || !chosen ? models : [chosen, ...models];
+
+  async function run(work: () => Promise<{ settings?: TaskRunSettings; error?: string }>, saves: boolean) {
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    const result = await work().catch(() => ({ error: GENERIC_ERROR }) as { settings?: TaskRunSettings; error?: string });
+    setBusy(false);
+    if (result.error) setError(result.error);
+    if (result.settings) {
+      setSettings(result.settings);
+      if (saves) setSaved(true);
+    }
+  }
+
+  return (
+    <div id="task-runs" className="flex scroll-mt-4 flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-foreground text-[14px] leading-5 font-medium">Task runs</span>
+        <span className="caption-style text-subtle">Tasks you hand to Orbit Agent</span>
+      </div>
+      {!paired ? (
+        <span className="caption-style text-subtle leading-[1.4]">Pair a Mac above first.</span>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="task-run-model" className="sr-only">
+            Model for task runs
+          </label>
+          <NativeSelect
+            id="task-run-model"
+            value={settings.model}
+            disabled={busy || models.length === 0}
+            onChange={(event) => void run(() => saveTaskRunModelAction(event.target.value, settings.reasoning), true)}
+            className="w-auto"
+          >
+            {options.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.label}
+              </option>
+            ))}
+          </NativeSelect>
+          <label htmlFor="task-run-reasoning" className="sr-only">
+            Reasoning for task runs
+          </label>
+          <NativeSelect
+            id="task-run-reasoning"
+            value={settings.reasoning}
+            disabled={busy || !usable}
+            onChange={(event) => void run(() => saveTaskRunModelAction(settings.model, event.target.value), true)}
+            className="w-auto"
+          >
+            {(chosen?.reasoning ?? []).map((level) => (
+              <option key={level} value={level}>
+                {REASONING_LABELS[level]}
+              </option>
+            ))}
+          </NativeSelect>
+          {saved && (
+            <span role="status" className="caption-style text-subtle">
+              Saved
+            </span>
+          )}
+        </div>
+      )}
+      {paired && chosen && !usable && (
+        <span className="caption-style text-warning leading-[1.4]">
+          {chosen.label} needs {SOURCE_NAMES[chosen.source]} signed in on Orbit Agent. Until then, hand-overs are refused.
+        </span>
+      )}
+      <TaskRunRules rules={settings.rules} busy={busy} onRemove={(rule) => void run(() => removeTaskRunRuleAction(rule.rule), false)} />
+      {error && (
+        <p role="alert" className="caption-style text-danger leading-[1.4]">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export default function AiAccountsSettings({ companions, taskRuns, connected }: { companions: CompanionSummary[]; taskRuns: TaskRunSettings; connected: ModelSource[] }) {
   return (
     <SettingsCard
       id="ai-accounts"
@@ -366,6 +484,7 @@ export default function AiAccountsSettings({ companions }: { companions: Compani
       <div className="flex flex-col gap-5">
         <AgentRow companions={companions} />
         <ChatGptRow companions={companions} />
+        <TaskRunsRow initial={taskRuns} connected={connected} paired={companions.length > 0} />
       </div>
     </SettingsCard>
   );

@@ -1,4 +1,5 @@
 import {
+  CHECK_IN_TOOL,
   DECLINED,
   EXPIRED,
   MAX_POSTS,
@@ -59,6 +60,8 @@ import {
   undoesChange,
 } from "@/lib/assistant/task-run-guard";
 import { agentDid, personDid, recordTaskRun, recordTaskRunInDb, type TaskRunChange } from "@/lib/assistant/task-run-events";
+import { CHECK_IN_TITLE, RUN_RESUME_MODEL, resumeNote } from "@/lib/assistant/task-run-resume";
+import { addTaskRunRulesInDb } from "@/lib/assistant/task-run-settings";
 import { postTaskDiscussion } from "@/lib/chat/task-discussion";
 import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { ORBIT_NOTICE_MODEL, lockJobConversation, addEvents, companionJob as jobOf, lockRunningJob, runningJob, type JobSwitches } from "@/lib/companion/jobs";
@@ -76,7 +79,7 @@ import { randomUUID } from "node:crypto";
 import { promptHash } from "@/companion/src/prompt-hash";
 import { chatFileKey, signedDownloadUrl, storageConfigured } from "@/lib/storage";
 
-export type AgentCardKind = "orbit" | "tool" | "question" | "plan";
+export type AgentCardKind = "orbit" | "tool" | "question" | "plan" | "check";
 
 export type AgentQuestion = { question: string; header: string; multiSelect: boolean; options: { label: string; description: string }[] };
 
@@ -267,6 +270,7 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
       [conversation.id],
     );
     await db.query("update crm.ai_companion_jobs set updated_at = now() where id = $1 and status = 'running' and finished_at is null", [jobId]);
+    if (job.task_run && job.requeued_at) await addResumeNote(db, actor, conversation.id, jobId, job.requeued_at);
     if (!sessionFound) {
       await db.query(
         "update crm.assistant_conversations set agent_session_id = null, agent_watermark = 0, agent_notes = null, agent_session_pending = false, agent_prompt_hash = null where id = $1",
@@ -304,6 +308,28 @@ export async function companionInput(auth: AuthenticatedCompanion, jobId: string
     const instructions: CompanionMessage[] = changed ? [{ id: randomUUID(), text: instructionsChanged(system), images: [], composed: true, query: false }] : [];
     return { messages: [...instructions, ...messages], through, fresh: !sessionFound };
   });
+}
+
+async function addResumeNote(db: Db, actor: UserActor, conversationId: string, jobId: string, requeuedAt: Date) {
+  const worked = await db.query("select 1 from crm.assistant_messages where conversation_id = $1 and companion_job_id = $2 and role = 'assistant' limit 1", [conversationId, jobId]);
+  if ((worked.rowCount ?? 0) === 0) return;
+  await db.query("select 1 from crm.ai_companion_jobs where id = $1 for update", [jobId]);
+  const rows = await db.query<{ id: string; actions: AssistantAction[] }>(
+    "select id, actions from crm.assistant_messages where conversation_id = $1 and companion_job_id = $2 and actions is not null order by seq for update",
+    [conversationId, jobId],
+  );
+  const cards = rows.rows.flatMap((row) => row.actions.map((card) => ({ rowId: row.id, card })));
+  const note = resumeNote(cards.map((entry) => entry.card), jobId);
+  const inserted = await db.query(
+    `insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content, model, agent_key)
+     select c.id, c.workspace_id, $2, 'user', $3, $4, $5 from crm.assistant_conversations c where c.id = $1
+     on conflict (conversation_id, agent_key) where agent_key is not null do nothing`,
+    [conversationId, actor.userId, note.text, RUN_RESUME_MODEL, `resume:${jobId}:${requeuedAt.toISOString()}`],
+  );
+  if ((inserted.rowCount ?? 0) === 0) return;
+  for (const { rowId, card } of cards) {
+    if (note.told.has(card.id)) await patchCard(db, rowId, card.id, { agent: { delivered: true } });
+  }
 }
 
 export const INSTRUCTIONS_CHANGED = "Orbit's instructions have changed. From now on, follow these in place of the ones you were given before:";
@@ -688,6 +714,7 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
   const existing = await existingCard(actor, conversationId, permission.toolUseId);
   if (existing) return answerExisting(existing, jobId);
 
+  if (permission.toolName === CHECK_IN_TOOL) return checkInCard(auth, jobId, job, permission);
   if (permission.toolName.startsWith(ORBIT_PREFIX)) return orbitPermission(auth, jobId, job, permission, permission.toolName.slice(ORBIT_PREFIX.length));
 
   const asks = QUESTION_TOOLS.includes(permission.toolName);
@@ -730,6 +757,16 @@ export async function requestCompanionPermission(auth: AuthenticatedCompanion, j
   if (job.task_run) await recordAsked(actor, conversationId, placed.card);
   if (email) emailContinuesLater(actor, jobId);
   if (job.task_run) notifyNeedsYouLater(actor, conversationId, jobId, permission.toolUseId);
+  return { decision: null };
+}
+
+async function checkInCard(auth: AuthenticatedCompanion, jobId: string, job: { conversation_id: string; task_run: boolean }, permission: CompanionPermission): Promise<{ decision: CompanionDecision | null }> {
+  if (!job.task_run) return { decision: { behavior: "allow" } };
+  const card: AssistantAction = { id: permission.toolUseId, name: CHECK_IN_TOOL, title: CHECK_IN_TITLE, lines: [], status: "pending", agent: { jobId, kind: "check" } };
+  const placed = await placeCard(auth, jobId, job.conversation_id, permission.toolUseId, async () => card);
+  if ("existing" in placed) return answerExisting(placed.existing, jobId);
+  await recordAsked(auth.actor, job.conversation_id, placed.card);
+  notifyNeedsYouLater(auth.actor, job.conversation_id, jobId, permission.toolUseId);
   return { decision: null };
 }
 
@@ -1015,7 +1052,8 @@ export async function answerAgentCard(
     }
     if (options.agentMailId) await db.query("update crm.ai_companion_jobs set agent_mail_id = $2 where id = $1", [agent.jobId, options.agentMailId]);
     const kept = decision.behavior === "allow" ? claudeGrants(decision.granted ?? []) : [];
-    if (kept.length > 0) {
+    if (kept.length > 0 && conversation.task_id) await addTaskRunRulesInDb(db, actor.userId, kept);
+    else if (kept.length > 0) {
       await db.query("update crm.assistant_conversations set agent_rules = agent_rules || $2::jsonb where id = $1", [input.conversationId, JSON.stringify(kept)]);
     }
     return { state: "settled", actions: await patchCard(db, row.id, card.id, patch) };
@@ -1056,6 +1094,25 @@ export async function declinePendingCardsInDb(db: Db, conversationId: string, jo
     }
   }
   return declined;
+}
+
+export async function carryOnCheckInsInDb(db: Db, conversationId: string, jobId: string) {
+  const found = await db.query<{ id: string; actions: AssistantAction[] }>(
+    `select id, actions from crm.assistant_messages
+     where conversation_id = $1 and actions @> '[{"status":"pending"}]'::jsonb
+     order by seq for update`,
+    [conversationId],
+  );
+  const carried: AssistantAction[] = [];
+  const decision: CompanionDecision = { behavior: "allow" };
+  for (const row of found.rows) {
+    for (const card of row.actions) {
+      if (card.agent?.kind !== "check" || card.status !== "pending" || card.agent.jobId !== jobId) continue;
+      await patchCard(db, row.id, card.id, { status: "done", agent: { decision, decidedAt: new Date().toISOString() } });
+      carried.push(card);
+    }
+  }
+  return carried;
 }
 
 export async function declineAgentCards(actor: UserActor, conversationId: string, message: string) {

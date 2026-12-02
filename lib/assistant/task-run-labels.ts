@@ -22,6 +22,8 @@ export const WRITING_STEP = "Writing";
 
 export const AGENT_CANCEL_HINT = "Mention Orbit Agent to cancel the waiting step, with your comment as the reason.";
 
+export const AGENT_CARRY_ON_HINT = "Mention Orbit Agent to carry on with your comment.";
+
 export const SUMMARY_PART_MAX = 10_000;
 
 export const SUMMARY_TEXT_MAX = 100_000;
@@ -69,8 +71,16 @@ export function seesTaskRun(task: RunTask, viewerId: string) {
   return runOwnerId(task) === viewerId;
 }
 
-export function taskRunLabel(badge: TaskRunBadge) {
+export function inLine(line: number) {
+  if (line <= 1) return "next in line";
+  const tens = line % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : line % 10 === 1 ? "st" : line % 10 === 2 ? "nd" : line % 10 === 3 ? "rd" : "th";
+  return `${line}${suffix} in line`;
+}
+
+export function taskRunLabel(badge: TaskRunBadge & { line?: number | null }) {
   const label = TASK_RUN_LABELS[badge.state];
+  if (badge.state === "queued" && badge.line) return `${label} · ${inLine(badge.line)}`;
   return badge.state === "needs_you" && badge.approvals > 0 ? `${label} · ${badge.approvals} ${badge.approvals === 1 ? "approval" : "approvals"}` : label;
 }
 

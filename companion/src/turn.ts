@@ -1,5 +1,6 @@
 import type { CanUseTool, Options, PermissionResult, PermissionUpdate, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
+import { CHECK_IN_HOOK_SECONDS, STOPPED_IN_ORBIT, StoppedInOrbit, createCheckIn, createWorkClock, holding, type WorkClock } from "./check-in";
 import { imageBlock, type ConvertImage, type ImageBlock, type TextBlock } from "./images";
 import { createOutbox, type Outbox } from "./outbox";
 import type {
@@ -48,6 +49,7 @@ export type SessionDeps = {
   fetchImpl?: typeof fetch;
   convert?: ConvertImage | null;
   outbox?: { partChars?: number; batchBytes?: number };
+  clock?: WorkClock;
 };
 
 export type SessionEnding = CompanionEnding & { reply: string | null };
@@ -245,6 +247,22 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const input = await retrying(() => deps.api.open(sessionFound), guard);
   if (input.messages.length === 0) return { model: null, usage: null, sources: [], cutOff: false, reply: null };
 
+  const clock = deps.clock ?? createWorkClock();
+  const decide = async (permission: CompanionPermission) => {
+    let { decision } = await retrying(() => deps.api.permission(permission), guard);
+    while (!decision) ({ decision } = await retrying(() => deps.api.wait(permission.toolUseId), guard));
+    return decision;
+  };
+  const checkIn = createCheckIn({
+    jobId: job.id,
+    afterMs: request.checkInAfterMs,
+    clock,
+    ask: async (permission) => {
+      await outbox.flush();
+      return decide(permission);
+    },
+  });
+
   const outbox: Outbox = createOutbox({
     send: (posts) => deps.api.steps(posts),
     fatal,
@@ -292,8 +310,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         orbit: toolName.startsWith(PREFIX) && ours,
         subagent: Boolean(options.agentID),
       };
-      let { decision } = await retrying(() => deps.api.permission(permission), guard);
-      while (!decision) ({ decision } = await retrying(() => deps.api.wait(options.toolUseID), guard));
+      const decision = await holding(clock, () => decide(permission));
       return toPermissionResult(decision, toolInput, options.toolUseID);
     } catch (error) {
       if (fatal(error) || abort.signal.aborted) {
@@ -303,6 +320,16 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
       deps.onRejected?.("Orbit couldn't show a permission request, so it was declined.");
       return { behavior: "deny", message: "Orbit couldn't show this request to the user, so nothing ran. Try again or ask the user.", toolUseID: options.toolUseID };
     }
+  };
+
+  const pause = async () => {
+    try {
+      if (await checkIn.pass()) return {};
+    } catch (error) {
+      if (!fatal(error) && !abort.signal.aborted) return {};
+    }
+    abort.abort(new StoppedInOrbit());
+    return { continue: false, stopReason: STOPPED_IN_ORBIT };
   };
 
   const granted = claudeGrants(request.granted ?? []);
@@ -319,6 +346,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     permissionMode: granted.some((entry) => entry.type === "setMode") ? "acceptEdits" : "default",
     additionalDirectories: granted.flatMap((entry) => (entry.type === "addDirectories" ? entry.directories : [])),
     canUseTool,
+    ...(request.checkInAfterMs ? { hooks: { PreToolUse: [{ hooks: [pause], timeout: CHECK_IN_HOOK_SECONDS }] } } : {}),
     includePartialMessages: true,
     extraArgs: { "replay-user-messages": null },
     env: cleanEnv(deps.env),

@@ -189,6 +189,23 @@ async function goSilent(jobId: string) {
   await sql("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
 }
 
+async function waitedADay(jobId: string) {
+  await sql("update crm.ai_companion_jobs set requeued_at = now() - interval '25 hours' where id = $1 and status = 'queued'", [jobId]);
+}
+
+async function sweep() {
+  process.env.CRON_SECRET = "cron-secret-value";
+  try {
+    const response = await handleCronRequest(
+      new Request("https://orbit.test/api/cron/sync", { headers: { authorization: "Bearer cron-secret-value" } }),
+      async () => ({ startedAt: "", durationMs: 0, errors: 0, workspaces: [] }),
+    );
+    assert.equal(response.status, 200);
+  } finally {
+    delete process.env.CRON_SECRET;
+  }
+}
+
 describe("Orbit Agent alerts from the real routes", () => {
   let grace: UserActor;
   let tess: UserActor;
@@ -234,22 +251,18 @@ describe("Orbit Agent alerts from the real routes", () => {
     await stopTaskRun(grace, created.id);
   });
 
-  it("says a run couldn't finish when its Mac goes silent, from the cron and from a check", async () => {
+  it("stays quiet while a silent Mac's run waits in the queue, and says it couldn't finish once, after a day, from the cron and from a check", async () => {
     const swept = await task(grace, "Swept by the cron");
     await handTaskToAgent(grace, swept.id);
     const sweptWork = await claimJob(auth);
     await sweptWork.open();
     await goSilent(sweptWork.job.id);
-    process.env.CRON_SECRET = "cron-secret-value";
-    try {
-      const response = await handleCronRequest(
-        new Request("https://orbit.test/api/cron/sync", { headers: { authorization: "Bearer cron-secret-value" } }),
-        async () => ({ startedAt: "", durationMs: 0, errors: 0, workspaces: [] }),
-      );
-      assert.equal(response.status, 200);
-    } finally {
-      delete process.env.CRON_SECRET;
-    }
+    await sweep();
+    assert.equal((await sql<{ status: string }>("select status from crm.ai_companion_jobs where id = $1", [sweptWork.job.id]))[0].status, "queued");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(await bells(grace.userId), [], "a run waiting for the Mac to wake doesn't alert");
+    await waitedADay(sweptWork.job.id);
+    await sweep();
     assert.deepEqual((await bellsSoon(grace.userId, 1)).map((bell) => [bell.title, bell.body]), [["Orbit Agent couldn't finish", "Swept by the cron"]]);
 
     const checked = await task(grace, "Found by a check");
@@ -258,7 +271,13 @@ describe("Orbit Agent alerts from the real routes", () => {
     await checkedWork.open();
     await goSilent(checkedWork.job.id);
     await expireStaleJobs(grace);
+    await waitedADay(checkedWork.job.id);
+    await expireStaleJobs(grace);
+    await sweep();
+    await expireStaleJobs(grace);
     assert.deepEqual((await bellsSoon(grace.userId, 2)).map((bell) => bell.body), ["Swept by the cron", "Found by a check"]);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal((await bells(grace.userId)).length, 2, "each run alerts once");
   });
 
   it("says a run finished or couldn't finish when the Mac reports it", async () => {

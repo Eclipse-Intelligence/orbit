@@ -41,6 +41,8 @@ import { imageBlock } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
 import { cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
+import { CHECK_IN_HOOK_SECONDS, StoppedInOrbit, createCheckIn, createWorkClock } from "@/companion/src/check-in";
+import { CHECK_IN_TOOL } from "@/companion/src/protocol";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 import { agentJob, answerWith, bearer, claimJob, pairMac, runningJob } from "./agent-helpers";
 
@@ -1017,6 +1019,93 @@ describe("Orbit Agent session runner", () => {
 
   before(async () => {
     folder = await mkdtemp(join(tmpdir(), "orbit-agent-chat-"));
+  });
+
+  type Hook = (input: unknown, toolUseId: string, options: { signal: AbortSignal }) => Promise<Record<string, unknown>>;
+
+  function preToolUse(options: Record<string, unknown>) {
+    const matchers = (options.hooks as { PreToolUse?: { hooks: Hook[]; timeout?: number }[] } | undefined)?.PreToolUse;
+    return matchers?.[0];
+  }
+
+  it("asks whether to carry on before the next tool once a task run has worked for its time, not counting time waiting on cards", async () => {
+    let now = 0;
+    const clock = createWorkClock(() => now);
+    const outcomes: Record<string, unknown>[] = [];
+    const { sdk, seen, sessionExists } = fakeSdk(async function* (options) {
+      const matcher = preToolUse(options)!;
+      const signal = new AbortController().signal;
+      outcomes.push(await matcher.hooks[0]({}, "t1", { signal }));
+      clock.hold();
+      now = 40 * 60_000;
+      clock.release();
+      outcomes.push(await matcher.hooks[0]({}, "t2", { signal }));
+      now = 71 * 60_000;
+      outcomes.push(await matcher.hooks[0]({}, "t3", { signal }));
+      now = 80 * 60_000;
+      outcomes.push(await matcher.hooks[0]({}, "t4", { signal }));
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "Done", usage: {} });
+    });
+    const api = fakeApi();
+    api.wait = async () => ({ decision: { behavior: "allow" } });
+    await runSession(job({ id: "job-check", request: { ...job().request, checkInAfterMs: 30 * 60_000 } }), { sdk, sessionExists, api, folder, env: {}, clock });
+    assert.equal(preToolUse(seen.options!)!.timeout, CHECK_IN_HOOK_SECONDS);
+    assert.deepEqual(outcomes, [{}, {}, {}, {}]);
+    assert.deepEqual(api.asked, [`${CHECK_IN_TOOL}:false`], "only real working time counts, and Carry on gives another stretch");
+  });
+
+  it("stops the session when the owner chooses Stop at the check", async () => {
+    let now = 0;
+    const clock = createWorkClock(() => now);
+    const outcomes: Record<string, unknown>[] = [];
+    const { sdk, sessionExists } = fakeSdk(async function* (options) {
+      now = 31 * 60_000;
+      outcomes.push(await preToolUse(options)!.hooks[0]({}, "t1", { signal: new AbortController().signal }));
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "Done", usage: {} });
+    });
+    const api = fakeApi();
+    api.wait = async () => ({ decision: { behavior: "deny", message: "The user chose Stop." } });
+    await assert.rejects(runSession(job({ request: { ...job().request, checkInAfterMs: 30 * 60_000 } }), { sdk, sessionExists, api, folder, env: {}, clock }), (error) => error instanceof StoppedInOrbit);
+    assert.equal(outcomes[0].continue, false);
+  });
+
+  it("adds no check to a chat", async () => {
+    const { sdk, seen, sessionExists } = fakeSdk(async function* () {
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "Hi", usage: {} });
+    });
+    await runSession(job(), { sdk, sessionExists, api: fakeApi(), folder, env: {} });
+    assert.equal(seen.options!.hooks, undefined);
+  });
+
+  it("asks once at a time, and resets the clock only on Carry on", async () => {
+    let now = 0;
+    const clock = createWorkClock(() => now);
+    let asked = 0;
+    let answer: (value: boolean) => void = () => undefined;
+    const check = createCheckIn({
+      jobId: "job-9",
+      afterMs: 1_000,
+      clock,
+      ask: async (permission) => {
+        asked += 1;
+        assert.match(permission.toolUseId, new RegExp(`^check-in:[0-9a-f]{8}:${asked}@job-9$`));
+        return (await new Promise<boolean>((resolve) => (answer = resolve))) ? { behavior: "allow" } : { behavior: "deny", message: "Stop" };
+      },
+    });
+    assert.equal(await check.pass(), true);
+    now = 1_500;
+    const first = check.pass();
+    const second = check.pass();
+    now = 9_000;
+    answer(true);
+    assert.deepEqual(await Promise.all([first, second]), [true, true]);
+    assert.equal(asked, 1);
+    assert.equal(check.due(), false, "the time spent waiting on the answer isn't working time");
+    now = 10_500;
+    const third = check.pass();
+    answer(false);
+    assert.equal(await third, false);
+    assert.equal(check.due(), true);
   });
 
   it("runs Claude Code as it is: its own prompt and settings, built-in tools, and Orbit's writes always asking", async () => {

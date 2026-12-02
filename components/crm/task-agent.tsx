@@ -127,10 +127,11 @@ function useNow(ticking: boolean) {
 }
 
 function stateLabel(agent: TaskWithAgent, control: TaskRunControl, viewerId: string, now: number) {
-  const run = control.enabled ? control.run : null;
-  const base = run && run.state === agent.state ? taskRunLabel(run) : agentStateLabel(agent, viewerId);
+  const run = control.enabled && control.run?.state === agent.state ? control.run : null;
+  const base = run ? taskRunLabel(run) : agentStateLabel(agent, viewerId);
+  const model = agent.state === "working" ? run?.model : null;
   const time = agent.state === "working" ? workingFor(run?.since ?? agent.since, now) : null;
-  return time ? `${base} · ${time}` : base;
+  return [base, model, time].filter(Boolean).join(" · ");
 }
 
 function HandButton({ control }: { control: TaskRunControl }) {

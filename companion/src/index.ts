@@ -4,13 +4,14 @@ import { spawn } from "node:child_process";
 import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { ApiError, createApi, type Api } from "./api";
+import { StoppedInOrbit } from "./check-in";
 import { CODEX_MISSING, spawnTransport, startAppServer, type AppServer } from "./app-server";
 import { withDeadline } from "./deadline";
 import { createDrafts } from "./drafts";
 import { codexEnv, readCodexAccount, runCodexSession, type CodexAccount } from "./codex";
 import { CLAUDE_DIR, CODEX_DIR, chatFolder, clearConfig, loadConfig, prepareChats, prepareClaude, prepareCodex, saveConfig, sessionFileExists } from "./config";
 import { installLaunchAgent, LOG_FILE, uninstallLaunchAgent } from "./launch";
-import type { AccountsReport, CompanionJob } from "./protocol";
+import { STOPPED_ON_MAC, type AccountsReport, type CompanionJob } from "./protocol";
 import { readRules, removeRules } from "./rules";
 import { AGENT_VERSION } from "./release";
 import { OUTDATED_RETRY_MS, afterOutdatedStart, defaultUpdateDeps, updateWhenOutdated } from "./update";
@@ -268,7 +269,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     log(`Done in ${Math.round((Date.now() - started) / 1000)}s.`);
   } catch (error) {
     if (stopping) return;
-    if (cancel.signal.aborted || isCancelled(error)) {
+    if (cancel.signal.aborted || isCancelled(error) || error instanceof StoppedInOrbit) {
       log("That question was cancelled in Orbit.");
       return;
     }
@@ -282,8 +283,6 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
     finish();
   }
 }
-
-const STOPPED_ON_MAC = "Orbit Agent was stopped on the Mac before it finished.";
 
 async function shutdown() {
   if (stopping) return;

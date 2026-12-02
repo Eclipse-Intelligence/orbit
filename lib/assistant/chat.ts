@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { AssistantError, type Source, type ToolCall } from "@/lib/assistant/types";
 import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, signInLine, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
+import { CHECK_IN_AFTER_MS } from "@/lib/assistant/task-run-resume";
 import { KeptForSweep, chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
@@ -984,9 +985,10 @@ export async function taskRunJob(actor: UserActor, conversation: ConversationRow
       ...(prompt.steady ? {} : { steady: false }),
       model: chosen.apiModel,
       effort: conversation.reasoning as Effort,
-      webSearch: conversation.web_search,
+      webSearch: true,
       system: prompt.system,
       tools: companionTools(prompt.tools),
+      checkInAfterMs: CHECK_IN_AFTER_MS,
     },
     options: {
       taskRun: true,
@@ -1013,7 +1015,7 @@ async function turnMarker(actor: UserActor, conversationId: string) {
   });
 }
 
-function sourcesOf(companions: Awaited<ReturnType<typeof listCompanions>>): ModelSource[] {
+export function sourcesOf(companions: Awaited<ReturnType<typeof listCompanions>>): ModelSource[] {
   return [
     ...(companions.some((companion) => companion.accounts.claude !== false) ? (["claude"] as const) : []),
     ...(companions.some((companion) => companion.accounts.codex) ? (["chatgpt"] as const) : []),

@@ -4,7 +4,7 @@ export const AGENT_VERSION_HEADER = "x-orbit-agent-version";
 
 export const MINIMUM_AGENT_VERSION = "2.2.1";
 
-export const TASK_RUN_AGENT_VERSION = "2.3.0";
+export const TASK_RUN_AGENT_VERSION = "2.4.0";
 
 export type AgentProvider = "claude" | "codex";
 
@@ -43,6 +43,7 @@ export type CompanionRequest = {
   system: string;
   tools: CompanionTool[];
   granted: GrantedPermission[];
+  checkInAfterMs?: number;
 };
 
 export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; sessionPending?: boolean; clearsThread?: boolean; taskRun?: true; request: CompanionRequest };
@@ -106,3 +107,9 @@ export const EXPIRED = "Expired. Ask again.";
 export const MAX_POSTS = 500;
 
 export const QUESTION_TOOLS = ["AskUserQuestion", "request_user_input"];
+
+export const CHECK_IN_TOOL = "orbit_check_in";
+
+export const CHECK_IN_STOP = "The user chose Stop.";
+
+export const STOPPED_ON_MAC = "Orbit Agent was stopped on the Mac before it finished.";

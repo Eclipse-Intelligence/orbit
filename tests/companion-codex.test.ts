@@ -10,6 +10,8 @@ import { connect, RpcError, startAppServer, withTail, type AppServer, type Notif
 import { ALLOW, ALLOW_SESSION, CANCEL, WRONG_THREAD, codexEnv, readCodexAccount, resultOf, runCodexSession, threadConfig } from "@/companion/src/codex";
 import { startOrbitMcp } from "@/companion/src/orbit-mcp";
 import { promptHash } from "@/companion/src/prompt-hash";
+import { CARRY_ON, StoppedInOrbit, createWorkClock } from "@/companion/src/check-in";
+import { CHECK_IN_TOOL } from "@/companion/src/protocol";
 import { readRules, removeRules } from "@/companion/src/rules";
 import type { CompanionCall, CompanionInput, CompanionJob, CompanionPermission, CompanionPost, CompanionSteer } from "@/companion/src/protocol";
 import type { SessionApi } from "@/companion/src/turn";
@@ -226,6 +228,58 @@ before(async () => {
 function run(codex: FakeCodex, api: FakeApi, overrides: Partial<CompanionJob> = {}, extra: { signal?: AbortSignal; onDraft?: (text: string) => void } = {}) {
   return runCodexSession(job(overrides), { start: async () => codex.server, api, folder, steerEveryMs: 20, retryMs: 5, ...extra });
 }
+
+describe("Codex task runs: the working-time check", () => {
+  function longStep(advance: () => void): Scenario {
+    return async (fake) => {
+      advance();
+      fake.item("started", { id: "cmd-1", type: "commandExecution", command: "ls", cwd: folder, status: "inProgress" });
+      fake.item("completed", { id: "cmd-1", type: "commandExecution", command: "ls", cwd: folder, status: "completed", aggregatedOutput: "", exitCode: 0 });
+    };
+  }
+
+  it("interrupts after the step that ran out the time, asks whether to carry on, and carries on in a new turn on the same thread", async () => {
+    let now = 0;
+    const clock = createWorkClock(() => now);
+    const codex = fakeCodex({ turns: [longStep(() => (now = 31 * 60_000)), async (fake, turn) => fake.finish(turn.id)] });
+    const api = fakeApi();
+    api.wait = async (toolUseId) => (toolUseId.startsWith("check-in:") ? { decision: { behavior: "allow" } } : { decision: null });
+    await runCodexSession(job({ request: { ...job().request, checkInAfterMs: 30 * 60_000 } }), { start: async () => codex.server, api, folder, steerEveryMs: 20, retryMs: 5, clock });
+    assert.equal(codex.requests.filter((request) => request.method === "turn/interrupt").length, 1);
+    const turns = codex.requests.filter((request) => request.method === "turn/start");
+    assert.equal(turns.length, 2);
+    assert.equal(turns[1].params.threadId, turns[0].params.threadId);
+    assert.deepEqual(turns[1].params.input, [{ type: "text", text: CARRY_ON, text_elements: [] }]);
+    assert.deepEqual(api.permissions.map((permission) => permission.toolName), [CHECK_IN_TOOL]);
+    assert.ok(api.posts.some((post) => post.kind === "result" && post.key === "cmd-1"), "the step that ran is kept");
+  });
+
+  it("stops when the owner chooses Stop", async () => {
+    let now = 0;
+    const clock = createWorkClock(() => now);
+    const codex = fakeCodex({ turns: [longStep(() => (now = 31 * 60_000))] });
+    const api = fakeApi();
+    api.wait = async (toolUseId) => (toolUseId.startsWith("check-in:") ? { decision: { behavior: "deny", message: "The user chose Stop." } } : { decision: null });
+    await assert.rejects(
+      runCodexSession(job({ request: { ...job().request, checkInAfterMs: 30 * 60_000 } }), { start: async () => codex.server, api, folder, steerEveryMs: 20, retryMs: 5, clock }),
+      (error) => error instanceof StoppedInOrbit,
+    );
+    assert.equal(codex.requests.filter((request) => request.method === "turn/start").length, 1);
+  });
+
+  it("never interrupts a chat", async () => {
+    let now = 0;
+    const clock = createWorkClock(() => now);
+    const codex = fakeCodex({ turns: [async (fake, turn) => {
+      await longStep(() => (now = 90 * 60_000))(fake, turn);
+      fake.finish(turn.id);
+    }] });
+    const api = fakeApi();
+    await runCodexSession(job(), { start: async () => codex.server, api, folder, steerEveryMs: 20, retryMs: 5, clock });
+    assert.equal(codex.requests.filter((request) => request.method === "turn/interrupt").length, 0);
+    assert.deepEqual(api.permissions, []);
+  });
+});
 
 describe("Codex through the app server: threads and input", () => {
   it("starts a thread with Codex's own prompt and Orbit's instructions added, Orbit's tools over a local MCP server, and the chat folder trusted", async () => {
