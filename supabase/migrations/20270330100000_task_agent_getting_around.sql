@@ -7,12 +7,12 @@ create table if not exists crm.task_run_history (
   workspace_id uuid not null,
   user_id uuid not null references crm.profiles (id) on delete cascade,
   model text,
-  started_via text not null default 'panel',
+  started_via text,
   started_at timestamptz not null default now(),
   ended_at timestamptz,
   outcome text,
   error text,
-  constraint task_run_history_via check (started_via in ('panel', 'discussion', 'assistant', 'mcp', 'repeats', 'carried_on')),
+  constraint task_run_history_via check (started_via is null or started_via in ('panel', 'discussion', 'assistant', 'repeats', 'carried_on')),
   constraint task_run_history_outcome check (outcome is null or outcome in ('done', 'failed', 'stopped', 'expired', 'lost')),
   constraint task_run_history_error check (error is null or char_length(error) <= 1000)
 );
@@ -48,7 +48,7 @@ begin
   end if;
   if tg_op = 'INSERT' then
     v_via := coalesce(nullif(current_setting('orbit.task_run_via', true), ''), 'panel');
-    if v_via not in ('panel', 'discussion', 'assistant', 'mcp', 'repeats', 'carried_on') then
+    if v_via not in ('panel', 'discussion', 'assistant', 'repeats', 'carried_on') then
       v_via := 'panel';
     end if;
     insert into crm.task_run_history (job_id, conversation_id, task_id, workspace_id, user_id, model, started_via, started_at)

@@ -65,18 +65,18 @@ function clipped(value: unknown, max = 200) {
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
-function describeRun(changes: Record<string, unknown>): string | null {
+function describeRun(changes: Record<string, unknown>, byAgent: boolean): string | null {
   const agent = record(changes.agent) ?? {};
   const said = clipped(agent.said);
   switch (agent.action) {
     case "handed":
-      return `Handed this to ${ORBIT_AGENT_NAME}`;
+      return byAgent ? "Took this on" : `Handed this to ${ORBIT_AGENT_NAME}`;
     case "carried_on":
       return "Carried on with what it was asked";
     case "repeats":
-      return "Took this on (repeats)";
+      return byAgent ? "Took this on" : `Handed this to ${ORBIT_AGENT_NAME}`;
     case "repeats_refused":
-      return "Couldn't take this on (repeats)";
+      return byAgent ? "Couldn't take this on" : `${ORBIT_AGENT_NAME} couldn't take this on`;
     case "asked":
       if (agent.kind === "question") return "Asked a question";
       if (agent.kind === "plan") return "Asked to approve a plan";
@@ -101,9 +101,9 @@ function describeRun(changes: Record<string, unknown>): string | null {
     case "offline":
       return "Stopped: Mac offline";
     case "stopped":
-      return `Stopped ${ORBIT_AGENT_NAME}`;
+      return byAgent ? "Stopped" : `Stopped ${ORBIT_AGENT_NAME}`;
     case "posted_summary":
-      return `Posted ${ORBIT_AGENT_NAME}'s summary to the discussion`;
+      return byAgent ? "Posted its summary to the discussion" : `Posted ${ORBIT_AGENT_NAME}'s summary to the discussion`;
     default:
       return null;
   }
@@ -131,7 +131,7 @@ function describe(row: AuditRow, names: Map<string, string>): string | null {
     case "task.undone":
       return "Undid a change";
     case TASK_RUN_EVENT:
-      return describeRun(changes);
+      return describeRun(changes, auditWho(row).kind === "assistant");
     case "task.participant_added":
       return `Tagged ${name(record(changes.participant)?.userId)}`;
     case "task.participant_removed":

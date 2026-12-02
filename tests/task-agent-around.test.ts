@@ -16,6 +16,7 @@ import {
   seriesHandsToAgent,
   setSeriesHandsToAgent,
   stopTaskRun,
+  taskRunContext,
   taskRunHistory,
   taskRunView,
 } from "@/lib/assistant/task-run";
@@ -26,6 +27,7 @@ import { CrmError } from "@/lib/crm/errors";
 import { countTaskViews, getDueActions } from "@/lib/crm/relationships";
 import { scopesForRole } from "@/lib/crm/scopes";
 import { createRepeatingTask, deleteSeries, skipOccurrence } from "@/lib/crm/task-series";
+import { taskActivity } from "@/lib/crm/task-activity";
 import { addTaskParticipants, archiveTask, createTask, getTask, updateTask } from "@/lib/crm/tasks";
 import type { Task, UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { applyMigrationSql } from "@/lib/db/migration-sql";
@@ -79,6 +81,15 @@ function refusal(code: string, message?: string) {
 
 function listed(tasks: Task[], id: string) {
   return tasks.some((item) => item.id === id);
+}
+
+async function runActivity(viewer: UserActor, taskId: string) {
+  const items = await taskActivity(viewer, taskId);
+  const runEvents = new Set((await sql<{ id: string }>("select id::text from crm.audit_events where entity_id = $1 and event_type = 'task.orbit_agent'", [taskId])).map((row) => row.id));
+  return items
+    .filter((item) => runEvents.has(item.id))
+    .reverse()
+    .map((item) => ({ who: item.who, askedBy: item.askedBy, text: item.text }));
 }
 
 before(async () => {
@@ -206,11 +217,22 @@ describe("Orbit Agent getting around", () => {
     const strangers = (await runTool(outsider, "hand_task_to_orbit_agent", { taskId: created.id })) as { error?: string };
     assert.ok(strangers.error, "another workspace gets nothing");
     assert.equal((await runJobs(created.id)).length, 0);
-    const handed = (await runTool(mark, "hand_task_to_orbit_agent", { taskId: created.id })) as { handed?: boolean; state?: string };
-    assert.deepEqual([handed.handed, handed.state], [true, "queued"]);
+    const handed = (await runTool(mark, "hand_task_to_orbit_agent", { taskId: created.id })) as { handed?: boolean; alreadyWithAgent?: boolean; state?: string };
+    assert.deepEqual([handed.handed, handed.alreadyWithAgent, handed.state], [true, undefined, "queued"]);
     assert.equal((await runJobs(created.id))[0].started_via, "assistant");
     const event = await sql<{ source: string | null }>("select source from crm.audit_events where entity_id = $1 and event_type = 'task.orbit_agent' order by created_at desc limit 1", [created.id]);
     assert.equal(event[0]?.source, "assistant", "the activity shows the assistant did it");
+    assert.deepEqual(await runActivity(sam, created.id).catch(() => null), null, "Sam can't see the task, so gets no activity");
+    assert.deepEqual(await runActivity(priya, created.id), [{ who: "Orbit Agent", askedBy: "Mark Ridgeon", text: "Took this on" }], "never 'Orbit Agent handed this to Orbit Agent'");
+
+    const again = (await runTool(mark, "hand_task_to_orbit_agent", { taskId: created.id })) as { handed?: boolean; alreadyWithAgent?: boolean; state?: string };
+    assert.deepEqual([again.handed, again.alreadyWithAgent, again.state], [false, true, "queued"], "a live run is not handed over again");
+    assert.equal((await runJobs(created.id)).length, 1);
+    assert.equal((await runActivity(mark, created.id)).length, 1);
+    await stopTaskRun(mark, created.id);
+    assert.deepEqual((await runActivity(mark, created.id)).at(-1), { who: "Mark Ridgeon", askedBy: null, text: "Stopped Orbit Agent" });
+    await handTaskToAgent(mark, created.id);
+    assert.deepEqual((await runActivity(mark, created.id)).at(-1), { who: "Mark Ridgeon", askedBy: null, text: "Handed this to Orbit Agent" }, "from the panel it is the person who hands it over");
 
     const closed = await task(mark, "Closed already");
     await updateTask(mark, closed.id, { completed: true }, { provenance: PROVENANCE });
@@ -229,12 +251,17 @@ describe("Orbit Agent getting around", () => {
   });
 
   it("keeps each run's history for its owner only, after the job is pruned, and posts a summary once", async () => {
-    const created = await task(mark, "Summarise the Northwind pilot");
+    const created = await task(priya, "Summarise the Northwind pilot", { ownerId: mark.userId });
     await addTaskParticipants(mark, created.id, [sam.userId]);
     await handTaskToAgent(mark, created.id);
     const work = await claimJob(auth);
     await work.open();
     await work.post({ kind: "step", key: "around-summary", text: "Pilot went well. Pricing is open." });
+    assert.equal((await work.ask({ toolUseId: "history-card", toolName: "mcp__orbit__create_task", input: { title: "Send pricing" } })).decision, null);
+    assert.equal(await taskRunView(priya, created.id), null, "the creator who isn't the run's owner gets no cards");
+    await assert.rejects(answerTaskRunCard(priya, created.id, "history-card", { approve: true }), refusal("forbidden"));
+    await answerTaskRunCard(mark, created.id, "history-card", { approve: false });
+    await work.post({ kind: "step", key: "around-summary-2", text: "Pilot went well. Pricing is open." });
     await work.complete();
     await sql("delete from crm.ai_companion_jobs where id = $1", [work.job.id]);
 
@@ -244,11 +271,12 @@ describe("Orbit Agent getting around", () => {
     assert.equal(runs[0].via, "panel");
     assert.equal(runs[0].summary?.text, "Pilot went well. Pricing is open.");
     assert.equal(runs[0].posted, false);
-    for (const person of [sam, ada, outsider]) {
+    for (const person of [priya, sam, ada, outsider]) {
       assert.deepEqual(await taskRunHistory(person, created.id).catch(() => []), []);
       assert.equal((await queryAsUser(person.userId, "select job_id from crm.task_run_history where task_id = $1", [created.id])).length, 0);
+      assert.equal(await taskRunView(person, created.id).catch(() => null), null);
     }
-    await assert.rejects(postTaskRunSummary(sam, created.id, work.job.id), refusal("forbidden"));
+    for (const person of [priya, sam]) await assert.rejects(postTaskRunSummary(person, created.id, work.job.id), refusal("forbidden"));
     await postTaskRunSummary(mark, created.id, work.job.id);
     assert.equal((await taskRunHistory(mark, created.id))[0].posted, true);
     await assert.rejects(postTaskRunSummary(mark, created.id, work.job.id), refusal("conflict", SUMMARY_IN_DISCUSSION));
@@ -281,15 +309,18 @@ describe("Orbit Agent getting around", () => {
     assert.equal(jobs[0].started_via, "repeats");
     assert.equal((await taskRunView(mark, next))?.state, "queued");
     assert.equal(await taskRunView(sam, next), null);
+    assert.deepEqual(await runActivity(sam, next), [{ who: "Orbit Agent", askedBy: "Mark Ridgeon", text: "Took this on" }], "the activity says what happened, not the series setting");
     await stopTaskRun(mark, next);
 
+    const seriesTasks = async () => (await sql("select id from crm.tasks where series_id = $1", [first.seriesId])).length;
+    const madeBefore = await seriesTasks();
     const skipped = (await skipOccurrence(mark, { taskId: next })).body.task;
     assert.equal(skipped?.id ?? next, next);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(await seriesTasks(), madeBefore, "skipping makes no new one, and only a new one is handed over");
     assert.equal((await runJobs(next)).length, 1, "skipping moves the same one and starts nothing");
 
     await archiveTask(mark, next);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(await seriesTasks(), madeBefore, "removing this one moves the same one on and makes no new one");
     assert.equal((await runJobs(next)).length, 1, "removing this one moves it on and starts nothing");
     await deleteSeries(mark, next);
     assert.ok((await sql<{ archived_at: Date | null }>("select archived_at from crm.tasks where id = $1", [next]))[0].archived_at);
@@ -300,8 +331,8 @@ describe("Orbit Agent getting around", () => {
     await assert.rejects(setSeriesHandsToAgent(mark, sams.id, true), refusal("forbidden"));
     await updateTask(sam, sams.id, { completed: true }, { provenance: PROVENANCE });
     const samNext = (await sql<{ id: string }>("select id from crm.tasks where series_id = $1 and completed_at is null", [sams.seriesId]))[0].id;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal((await runJobs(samNext)).length, 0, "without the owner's option nothing is handed over");
+    assert.equal(await handOccurrenceToAgent(samNext), "skipped", "without the owner's option nothing is handed over");
+    assert.equal((await runJobs(samNext)).length, 0);
 
     const reassign = (await createRepeatingTask(mark, { title: "Monthly numbers", dueAt: day }, { every: "day" })).body.task;
     await setSeriesHandsToAgent(mark, reassign.id, true);
@@ -335,6 +366,103 @@ describe("Orbit Agent getting around", () => {
     assert.equal(await seriesHandsToAgent(mark, first.id), true);
     assert.equal(await setSeriesHandsToAgent(mark, first.id, false), false);
     assert.equal((await sql("select 1 from crm.task_series_agent where user_id = $1 and series_id in (select series_id from private.series_agent_chain($2))", [mark.userId, first.seriesId])).length, 0);
+  });
+
+  it("records a refused repeat for any failure, in plain words that don't reveal the series setting", async () => {
+    const day = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString();
+    const lena = await join(await createUser("around-lena@orbit.test", "Lena Park"), mark, "member");
+    const hers = (await createRepeatingTask(lena, { title: "Lena's weekly report", dueAt: day }, { every: "day" })).body.task;
+    await addTaskParticipants(lena, hers.id, [sam.userId]);
+    assert.equal(await setSeriesHandsToAgent(lena, hers.id, true), true);
+    await updateTask(lena, hers.id, { completed: true }, { provenance: PROVENANCE });
+    const lenaNext = (await sql<{ id: string }>("select id from crm.tasks where series_id = $1 and completed_at is null", [hers.seriesId]))[0].id;
+    const refusedLine = { who: "Orbit Agent", askedBy: "Lena Park", text: "Couldn't take this on" };
+    assert.ok(await settle(async () => (await runActivity(sam, lenaNext)).length > 0), "a repeat whose owner has no Mac is recorded as refused");
+    assert.deepEqual(await runActivity(sam, lenaNext), [refusedLine]);
+    assert.equal(await handOccurrenceToAgent(lenaNext), "refused");
+    assert.equal((await runJobs(lenaNext)).length, 0);
+
+    const mine = (await createRepeatingTask(mark, { title: "Daily inbox sweep", dueAt: day }, { every: "day" })).body.task;
+    await setSeriesHandsToAgent(mark, mine.id, true);
+    await sql("create or replace function public.around_fail_task_runs() returns trigger language plpgsql as $$ begin raise exception 'Mac exploded'; end $$");
+    await sql("drop trigger if exists around_fail_task_runs on crm.ai_companion_jobs");
+    await sql("create trigger around_fail_task_runs before insert on crm.ai_companion_jobs for each row when (new.task_run) execute function public.around_fail_task_runs()");
+    try {
+      await updateTask(mark, mine.id, { completed: true }, { provenance: PROVENANCE });
+      const markNext = (await sql<{ id: string }>("select id from crm.tasks where series_id = $1 and completed_at is null", [mine.seriesId]))[0].id;
+      assert.ok(await settle(async () => (await runActivity(mark, markNext)).length > 0), "an unexpected error is recorded as refused too");
+      assert.deepEqual(await runActivity(mark, markNext), [{ ...refusedLine, askedBy: "Mark Ridgeon" }]);
+      assert.equal(await handOccurrenceToAgent(markNext), "refused");
+      assert.equal((await runJobs(markNext)).length, 0);
+    } finally {
+      await sql("drop trigger if exists around_fail_task_runs on crm.ai_companion_jobs");
+      await sql("drop function if exists public.around_fail_task_runs()");
+    }
+  });
+
+  it("gives a repeat the previous one's summary only when the same person owns it", async () => {
+    const day = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+    const first = (await createRepeatingTask(mark, { title: "Daily lead triage", dueAt: day }, { every: "day" })).body.task;
+    await handTaskToAgent(mark, first.id);
+    const work = await claimJob(auth);
+    await work.open();
+    await work.post({ kind: "step", key: "triage-summary", text: "Triaged four leads; two need calls." });
+    await work.complete();
+    await updateTask(mark, first.id, { completed: true }, { provenance: PROVENANCE });
+    const next = (await sql<{ id: string }>("select id from crm.tasks where series_id = $1 and completed_at is null", [first.seriesId]))[0].id;
+    assert.match(await taskRunContext(mark, next, "around-fence"), /Triaged four leads; two need calls\./, "the same owner gets the previous summary");
+    await updateTask(mark, next, { ownerId: priya.userId }, { provenance: PROVENANCE });
+    assert.doesNotMatch(await taskRunContext(priya, next, "around-fence"), /Triaged four leads/, "a new owner never gets someone else's summary");
+  });
+
+  it("lists Needs you first and keeps ended and finished runs for 14 days, finished ones for the owner only", async () => {
+    const finished = await task(mark, "Finished pricing note");
+    await addTaskParticipants(mark, finished.id, [sam.userId]);
+    await handTaskToAgent(mark, finished.id);
+    const done = await claimJob(auth);
+    await done.open();
+    await done.post({ kind: "step", key: "finished-summary", text: "Drafted the pricing note." });
+    await done.complete();
+
+    const oldStop = await task(mark, "Stopped long ago");
+    await handTaskToAgent(mark, oldStop.id);
+    await stopTaskRun(mark, oldStop.id);
+    const newStop = await task(mark, "Stopped just now");
+    await handTaskToAgent(mark, newStop.id);
+    await stopTaskRun(mark, newStop.id);
+    await sql("update crm.task_agent_runs set changed_at = now() - interval '15 days' where task_id = $1", [oldStop.id]);
+
+    const waiting = await task(mark, "Waiting on Mark");
+    await handTaskToAgent(mark, waiting.id);
+    const asking = await claimJob(auth);
+    await asking.open();
+    await asking.ask({ toolUseId: "view-card", toolName: "mcp__orbit__create_task", input: { title: "Call Lumen" } });
+    const queued = await task(mark, "Queued behind");
+    await handTaskToAgent(mark, queued.id);
+
+    const view = (await getDueActions(mark, "agent", { mine: true })).tasks;
+    const at = (id: string) => view.findIndex((item) => item.id === id);
+    assert.equal(view[0]?.id, waiting.id, "Needs you sorts first");
+    assert.ok(at(queued.id) > at(waiting.id));
+    assert.ok(at(newStop.id) >= 0, "a recent ended run stays");
+    assert.equal(at(oldStop.id), -1, "an ended run older than 14 days leaves the view");
+    assert.ok(at(finished.id) > at(queued.id), "a finished run stays, after the live ones");
+    assert.equal(view[at(finished.id)].withAgent?.state, "done");
+    assert.equal((await getTask(mark, finished.id)).withAgent ?? null, null, "Finished shows only in this view");
+
+    for (const scope of [{ tagged: true }, {}]) assert.ok(!listed((await getDueActions(sam, "agent", scope)).tasks, finished.id), "colleagues get nothing from history");
+
+    await updateTask(mark, finished.id, { ownerId: priya.userId }, { provenance: PROVENANCE });
+    assert.ok(!listed((await getDueActions(mark, "agent")).tasks, finished.id), "the old owner's history doesn't keep a reassigned task");
+    assert.ok(!listed((await getDueActions(priya, "agent")).tasks, finished.id), "nor does it show to the new owner");
+    await updateTask(priya, finished.id, { ownerId: mark.userId }, { provenance: PROVENANCE });
+    assert.ok(listed((await getDueActions(mark, "agent")).tasks, finished.id));
+    await sql("update crm.task_run_history set ended_at = now() - interval '15 days' where task_id = $1", [finished.id]);
+    assert.ok(!listed((await getDueActions(mark, "agent")).tasks, finished.id), "a finished run older than 14 days leaves the view");
+
+    await answerTaskRunCard(mark, waiting.id, "view-card", { approve: false });
+    await asking.complete();
+    await stopTaskRun(mark, queued.id);
   });
 
   it("keeps other workspaces out of the view", async () => {

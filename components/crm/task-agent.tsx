@@ -112,7 +112,7 @@ export function agentOf(task: Task, control: TaskRunControl, viewer: { id: strin
     const state = control.run ? publicRunState(control.run.state) : null;
     return state ? { state, since: control.run?.since ?? null, forUserId: viewer.id, forName: viewer.name } : null;
   }
-  return task.withAgent ?? null;
+  return task.withAgent && task.withAgent.state !== "done" ? task.withAgent : null;
 }
 
 export function handable(task: Task, done: boolean, control: TaskRunControl) {
@@ -322,6 +322,8 @@ export function RowTaskAgent({ task, viewerId }: { task: Task; viewerId: string 
   return <TaskAgent task={task} done={false} control={control} />;
 }
 
+const HISTORY_FAILED = "Couldn't load Orbit Agent's runs. Try again.";
+
 const RUN_WHEN: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
 
 function runLine(run: TaskRunRecord) {
@@ -329,7 +331,7 @@ function runLine(run: TaskRunRecord) {
     `${formatTaskWhen(RUN_WHEN, run.startedAt)}${run.endedAt ? ` to ${formatTaskWhen(RUN_WHEN, run.endedAt)}` : ""}`,
     run.outcome ? RUN_OUTCOME_LABELS[run.outcome] : null,
     run.model,
-    RUN_VIA_LABELS[run.via],
+    run.via ? RUN_VIA_LABELS[run.via] : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -341,23 +343,36 @@ export function TaskAgentRuns({ task, control }: { task: Task; control: TaskRunC
   const [open, setOpen] = useState(false);
   const [runs, setRuns] = useState<TaskRunRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [posting, setPosting] = useState<string | null>(null);
   const taskId = task.id;
   const owner = control.enabled;
   const state = control.run?.state ?? null;
+  const outputId = control.run?.output?.id ?? null;
   useEffect(() => {
     if (!owner) return;
     let cancelled = false;
     void taskRunHistoryAction(taskId)
-      .catch(() => ({ runs: undefined }))
+      .catch((): { runs?: TaskRunRecord[]; error?: string } => ({ error: HISTORY_FAILED }))
       .then((result) => {
-        if (!cancelled && result.runs) setRuns(result.runs);
+        if (cancelled) return;
+        if (result.runs) {
+          setRuns(result.runs);
+          setLoadError(null);
+        } else setLoadError(result.error ?? HISTORY_FAILED);
       });
     return () => {
       cancelled = true;
     };
-  }, [owner, taskId, state]);
-  if (!owner || !runs || runs.length === 0) return null;
+  }, [owner, taskId, state, outputId]);
+  if (!owner) return null;
+  if (!runs?.length) {
+    return loadError ? (
+      <p role="alert" className="caption-style text-danger">
+        {loadError}
+      </p>
+    ) : null;
+  }
 
   async function post(run: TaskRunRecord) {
     if (posting) return;
@@ -370,6 +385,7 @@ export function TaskAgentRuns({ task, control }: { task: Task; control: TaskRunC
       return;
     }
     if (result.runs) setRuns(result.runs);
+    control.reload();
     router.refresh();
   }
 
@@ -404,9 +420,9 @@ export function TaskAgentRuns({ task, control }: { task: Task; control: TaskRunC
           ))}
         </ol>
       )}
-      {error && (
+      {(error ?? loadError) && (
         <p role="alert" className="caption-style text-danger">
-          {error}
+          {error ?? loadError}
         </p>
       )}
     </section>

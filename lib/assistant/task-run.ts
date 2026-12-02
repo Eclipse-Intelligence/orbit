@@ -243,7 +243,7 @@ async function dropRunUpdates(db: Db, conversationId: string) {
   await db.query("delete from crm.assistant_messages where conversation_id = $1 and role = 'user' and steering = 'waiting' and model = $2", [conversationId, RUN_UPDATE_MODEL]);
 }
 
-export const RUN_VIAS = ["panel", "discussion", "assistant", "mcp", "repeats", "carried_on"] as const;
+export const RUN_VIAS = ["panel", "discussion", "assistant", "repeats", "carried_on"] as const;
 
 export type RunVia = (typeof RUN_VIAS)[number];
 
@@ -285,11 +285,17 @@ async function startRun(home: UserActor, task: Task, start: RunStart) {
   });
 }
 
-export async function handTaskToAgent(actor: UserActor, taskId: string, options: { fetchImpl?: typeof fetch; provenance?: Provenance; via?: RunVia } = {}) {
+type HandOptions = { fetchImpl?: typeof fetch; provenance?: Provenance; via?: RunVia };
+
+export async function handOverTask(actor: UserActor, taskId: string, options: HandOptions = {}) {
   const home = await homeFor(actor, taskId);
   const task = await ownTask(home, taskId, { open: true });
-  await startRun(home, task, { provenance: options.provenance ?? personDid("hand_task_to_agent"), via: options.via ?? "panel", fetchImpl: options.fetchImpl });
-  return taskRunView(home, task.id);
+  const started = await startRun(home, task, { provenance: options.provenance ?? personDid("hand_task_to_agent"), via: options.via ?? "panel", fetchImpl: options.fetchImpl });
+  return { started, run: await taskRunView(home, task.id) };
+}
+
+export async function handTaskToAgent(actor: UserActor, taskId: string, options: HandOptions = {}) {
+  return (await handOverTask(actor, taskId, options)).run;
 }
 
 export const REPEATS_PROVENANCE = agentDid("task_agent_repeats");
@@ -312,7 +318,7 @@ export async function handOccurrenceToAgent(taskId: string, options: { fetchImpl
     const started = await startRun(owner, task, { provenance: REPEATS_PROVENANCE, via: "repeats", action: "repeats", fetchImpl: options.fetchImpl });
     return started ? "handed" : "skipped";
   } catch (error) {
-    if (!(error instanceof CrmError)) throw error;
+    if (!(error instanceof CrmError)) console.error("Couldn't hand a repeat to Orbit Agent", error instanceof Error ? error.message : error);
     if (!(await repeatHandoverOwner(taskId))) return "skipped";
     await recordTaskRun(owner, taskId, { action: "repeats_refused" }, REPEATS_PROVENANCE);
     return "refused";
@@ -735,7 +741,7 @@ export type TaskRunRecord = {
   outcome: TaskRunOutcome | null;
   error: string | null;
   model: string | null;
-  via: RunVia;
+  via: RunVia | null;
   summary: { id: string; text: string } | null;
   posted: boolean;
 };
@@ -748,7 +754,7 @@ type HistoryRow = {
   outcome: TaskRunOutcome | null;
   error: string | null;
   model: string | null;
-  started_via: RunVia;
+  started_via: RunVia | null;
   summary_id: string | null;
   summary: string | null;
   posted: boolean;

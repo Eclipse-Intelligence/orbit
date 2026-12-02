@@ -2420,7 +2420,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "list_tasks",
     label: "Checking tasks",
     description:
-      "List tasks. view: all (every open task), overdue, today, upcoming, completed. Each task includes dueDate (its London day), dueHasTime (false means due any time that day, with dueAt at London midnight), durationMinutes, reminder, company, contact, linked docs (docIds, and docs with each title when the user can read it) and ClickUp link and sync status. With taskId it returns that one task with its full picture in one call: the task, its person (job title, phone, email), company and phone, opportunity with stage, status and value, the company's people when no person is linked, the last activity, the user's own last email with them and the email thread it is pinned to, the docs linked to it or mentioning it, and in preparation the call brief or email draft the user prepared for it (private to them, with stale true when the task or its records changed since). Every open task also has looksDone: null, or the activityId, kind (email, call or meeting), when and note of an email, call or meeting Orbit thinks does what the task asks and the user hasn't answered yet. Use taskId instead of chaining get_contact, opportunity and mail lookups for a task you already have the id of.",
+      "List tasks. view: all (every open task), overdue, today, upcoming, completed, agent (open tasks Orbit Agent has, or had in the last 14 days, with what needs the user first; withAgent.state on each). Each task includes dueDate (its London day), dueHasTime (false means due any time that day, with dueAt at London midnight), durationMinutes, reminder, company, contact, linked docs (docIds, and docs with each title when the user can read it) and ClickUp link and sync status. With taskId it returns that one task with its full picture in one call: the task, its person (job title, phone, email), company and phone, opportunity with stage, status and value, the company's people when no person is linked, the last activity, the user's own last email with them and the email thread it is pinned to, the docs linked to it or mentioning it, and in preparation the call brief or email draft the user prepared for it (private to them, with stale true when the task or its records changed since). Every open task also has looksDone: null, or the activityId, kind (email, call or meeting), when and note of an email, call or meeting Orbit thinks does what the task asks and the user hasn't answered yet. Use taskId instead of chaining get_contact, opportunity and mail lookups for a task you already have the id of.",
     parameters: {
       type: "object",
       properties: {
@@ -2429,7 +2429,7 @@ const TOOL_LIST: AssistantTool[] = [
         view: {
           type: "string",
           enum: TASK_VIEWS.filter((view) => view !== "none"),
-          description: "all (every open task, the default), overdue, today (due today), upcoming (due later) or completed.",
+          description: "all (every open task, the default), overdue, today (due today), upcoming (due later), completed or agent (with Orbit Agent).",
         },
         query: { type: "string", description: "One phrase, matched as written against the task's title, detail or company name, for example \"proposal\"." },
         status: { type: "string", enum: [...TASK_STATUSES], description: "Only open tasks with this status: todo, doing or waiting." },
@@ -4434,9 +4434,9 @@ const TOOL_LIST: AssistantTool[] = [
     },
     describe: (args, name) => ({ title: titled("Hand to Orbit Agent", name(args.taskId)), lines: [] }),
     run: async (actor, args) => {
-      const { handTaskToAgent } = await import("@/lib/assistant/task-run");
-      const run = await handTaskToAgent(actor, str(args.taskId), { provenance: { operation: "assistant_hand_task_to_agent", source: toolSource() }, via: "assistant" });
-      return { handed: true, state: run?.state ?? null, model: run?.model ?? null };
+      const { handOverTask } = await import("@/lib/assistant/task-run");
+      const { started, run } = await handOverTask(actor, str(args.taskId), { provenance: { operation: "assistant_hand_task_to_agent", source: toolSource() }, via: "assistant" });
+      return { handed: started, ...(started ? {} : { alreadyWithAgent: true }), state: run?.state ?? null, model: run?.model ?? null };
     },
   },
   {

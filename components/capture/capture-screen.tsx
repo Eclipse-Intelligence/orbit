@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import ChipStrip from "@/components/_ui/chip-strip";
 import {
   ApprovalItem,
   CallItem,
@@ -39,7 +40,6 @@ import type { UnknownEmail } from "@/lib/mail/filing";
 import { refusalMessage, type MailRefusalItem, type WorkspaceChoiceRef } from "@/lib/mail/view";
 import type { WaitingNudge, WaitingReminder, WaitingReply } from "@/lib/mail/waiting";
 import { SETTINGS_PATHS } from "@/lib/settings-nav";
-import { cn } from "@/lib/utils";
 import { CAPTURE_SECTIONS, NO_CAPTURE_COUNTS, useCompaniesStore, type CaptureCounts, type CaptureSectionId } from "@/stores/companies-store";
 import CheckIcon from "@/public/assets/images/assistant/check.svg";
 
@@ -94,39 +94,6 @@ function EmptyState() {
 function liveRows() {
   return [...document.querySelectorAll<HTMLElement>("[data-capture-row]")].filter(
     (row) => !row.hasAttribute("data-leaving") && row.getClientRects().length > 0,
-  );
-}
-
-function ChipStrip({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [end, setEnd] = useState(true);
-
-  useEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    const measure = () => setEnd(element.scrollLeft + element.clientWidth >= element.scrollWidth - 2);
-    measure();
-    element.addEventListener("scroll", measure, { passive: true });
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => {
-      element.removeEventListener("scroll", measure);
-      observer.disconnect();
-    };
-  }, []);
-
-  return (
-    <div
-      ref={ref}
-      role="toolbar"
-      aria-label="Filter Capture"
-      className={cn(
-        "-mx-4 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0",
-        !end && "[mask-image:linear-gradient(to_right,black_85%,transparent)] sm:[mask-image:none]",
-      )}
-    >
-      {children}
-    </div>
   );
 }
 
@@ -510,7 +477,7 @@ export default function CaptureScreen({
           {nothing ? (
             <EmptyState />
           ) : (
-            <ChipStrip>
+            <ChipStrip label="Filter Capture">
               {(["all", ...sections] as Filter[]).map((id, index) => {
                 const label = id === "all" ? "All" : LABELS[id];
                 const count = id === "all" ? total : unread.has(id) && counts[id] === 0 ? null : counts[id];

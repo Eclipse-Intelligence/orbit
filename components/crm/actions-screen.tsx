@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Button from "@/components/_ui/button";
+import ChipStrip from "@/components/_ui/chip-strip";
 import { Kbd } from "@/components/_ui/command";
 import { requestSchedule } from "@/components/crm/task-timing";
 import { activeRow, useShortcut, useShortcuts } from "@/components/shortcuts/shortcuts-provider";
@@ -665,7 +666,8 @@ export default function ActionsScreen({
         }
       />
       {!onBoard && (
-      <div className="flex flex-wrap gap-2 px-4 pt-4">
+      <div className="px-4 pt-4">
+        <ChipStrip label="Task views" role="navigation">
         {views.map((item, index) => (
           <Button
             key={item.id}
@@ -680,6 +682,7 @@ export default function ActionsScreen({
             <span className="text-subtle tabular-nums">{counts[item.id]}</span>
           </Button>
         ))}
+        </ChipStrip>
       </div>
       )}
       <TaskPad clickup={clickup} members={members} viewerId={viewer.id} className="border-border border-b px-4 py-3" />

@@ -614,23 +614,28 @@ export function RepeatPicker({
   );
 }
 
+const SERIES_AGENT_FAILED = "Couldn't load Hand each one to Orbit Agent. Try again.";
+
 function useSeriesAgent(task: Task, open: boolean) {
   const composer = useComposer();
   const [on, setOn] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const taskId = task.id;
+  const showToast = composer.showToast;
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     void seriesAgentAction(taskId)
-      .catch(() => ({ on: null }))
+      .catch((): { on?: boolean | null; error?: string } => ({ error: SERIES_AGENT_FAILED }))
       .then((result) => {
-        if (!cancelled) setOn(result.on ?? null);
+        if (cancelled) return;
+        setOn(result.on ?? null);
+        if (result.error) showToast({ message: result.error, tone: "alert" });
       });
     return () => {
       cancelled = true;
     };
-  }, [open, taskId]);
+  }, [open, taskId, showToast]);
   const toggle = async () => {
     if (on === null || saving) return;
     const next = !on;

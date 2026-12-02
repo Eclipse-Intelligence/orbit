@@ -1008,15 +1008,60 @@ export const AGENT_VIEW_KEPT_DAYS = 14;
 
 const ENDED_RUN_STATES = "('failed', 'offline', 'stopped')";
 
-export function agentViewSql(values: unknown[], alias = "t") {
-  values.push(new Date(Date.now() - AGENT_VIEW_KEPT_DAYS * 24 * 60 * 60 * 1000).toISOString());
-  return `${alias}.completed_at is null and exists (
-    select 1 from crm.task_agent_runs run
-    where run.task_id = ${alias}.id and (run.state not in ${ENDED_RUN_STATES} or run.changed_at >= $${values.length})
+function agentViewSince() {
+  return new Date(Date.now() - AGENT_VIEW_KEPT_DAYS * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function finishedRunSql(userId: string, values: unknown[], since: string, alias: string) {
+  values.push(userId);
+  const me = `$${values.length}`;
+  return `coalesce(${alias}.owner_id, ${alias}.created_by_user_id) = ${me} and exists (
+    select 1 from crm.task_run_history finished
+    where finished.task_id = ${alias}.id and finished.user_id = ${me} and finished.workspace_id = ${alias}.workspace_id
+      and finished.outcome = 'done' and finished.ended_at >= ${since}
   )`;
 }
 
+export function agentViewSql(actor: Actor, values: unknown[], alias = "t") {
+  values.push(agentViewSince());
+  const since = `$${values.length}`;
+  const live = `exists (
+    select 1 from crm.task_agent_runs run
+    where run.task_id = ${alias}.id and (run.state not in ${ENDED_RUN_STATES} or run.changed_at >= ${since})
+  )`;
+  const finished = actor.type === "user" ? finishedRunSql(actor.userId, values, since, alias) : null;
+  return `${alias}.completed_at is null and (${live}${finished ? ` or (${finished})` : ""})`;
+}
+
 const AGENT_VIEW_ORDER = `case ar.state when 'needs_you' then 0 when 'looks_done' then 1 when 'failed' then 2 when 'offline' then 2 when 'working' then 3 when 'queued' then 4 else 5 end`;
+
+function agentViewOrder(actor: Actor, values: unknown[]) {
+  if (actor.type !== "user") return `${AGENT_VIEW_ORDER}, ar.changed_at desc`;
+  values.push(actor.userId);
+  return `${AGENT_VIEW_ORDER}, coalesce(ar.changed_at, (
+    select max(finished.ended_at) from crm.task_run_history finished
+    where finished.task_id = t.id and finished.user_id = $${values.length} and finished.outcome = 'done'
+  )) desc nulls last`;
+}
+
+async function withFinishedRunsInDb(db: Db, actor: Actor, tasks: Task[]) {
+  if (actor.type !== "user") return tasks;
+  const ids = tasks.filter((task) => !task.withAgent && (task.ownerId ?? task.createdByUserId) === actor.userId).map((task) => task.id);
+  if (ids.length === 0) return tasks;
+  const found = await db.query<{ task_id: string; ended_at: Date; name: string | null }>(
+    `select h.task_id, max(h.ended_at) as ended_at, max(coalesce(nullif(btrim(p.full_name), ''), p.email)) as name
+     from crm.task_run_history h
+     left join crm.profiles p on p.id = h.user_id
+     where h.task_id = any($1::uuid[]) and h.user_id = $2 and h.workspace_id = $3 and h.outcome = 'done' and h.ended_at >= $4
+     group by h.task_id`,
+    [ids, actor.userId, actor.workspaceId, agentViewSince()],
+  );
+  const finished = new Map(found.rows.map((row) => [row.task_id, row]));
+  return tasks.map((task) => {
+    const run = finished.get(task.id);
+    return run ? { ...task, withAgent: { state: "done" as const, since: iso(run.ended_at), forUserId: actor.userId, forName: run.name } } : task;
+  });
+}
 
 export function mineFilter(actor: Actor, values: unknown[], alias = "t") {
   if (actor.type !== "user") return null;
@@ -1101,7 +1146,7 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
       values.push(new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString());
       where.push(`t.completed_at is not null and t.completed_at >= $${values.length}`);
     } else if (view === "agent") {
-      where.push(agentViewSql(values));
+      where.push(agentViewSql(actor, values));
     } else if (view !== "none") {
       where.push("t.completed_at is null");
     }
@@ -1127,7 +1172,7 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
       view === "completed"
         ? "t.completed_at desc"
         : view === "agent"
-          ? `${AGENT_VIEW_ORDER}, ar.changed_at desc`
+          ? agentViewOrder(actor, values)
           : `t.due_at asc nulls last,
            case t.priority when 'high' then 0 when 'normal' then 1 else 2 end,
            t.created_at asc`;
@@ -1139,8 +1184,9 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
        limit $${listed.length - 1} offset $${listed.length}`,
       listed,
     );
+    const mapped = rows.rows.map(mapTask);
     return {
-      data: await withViewerLinksInDb(db, actor, rows.rows.map(mapTask)),
+      data: await withViewerLinksInDb(db, actor, view === "agent" ? await withFinishedRunsInDb(db, actor, mapped) : mapped),
       total: count.rows[0]?.total ?? 0,
       limit: page.limit,
       offset: page.offset,

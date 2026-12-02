@@ -24,7 +24,6 @@ export const RUN_VIA_LABELS: Record<RunVia, string> = {
   panel: "Handed over",
   discussion: "Mentioned in the discussion",
   assistant: "Asked in the assistant",
-  mcp: "Asked over MCP",
   repeats: "Repeats",
   carried_on: "Carried on",
 };

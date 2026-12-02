@@ -490,7 +490,7 @@ export type TaskRepeat = {
 
 export type TaskChecklistCount = { done: number; total: number };
 
-export const TASK_AGENT_STATES = ["queued", "working", "needs_you", "failed", "offline", "stopped", "looks_done"] as const;
+export const TASK_AGENT_STATES = ["queued", "working", "needs_you", "failed", "offline", "stopped", "looks_done", "done"] as const;
 
 export type TaskAgentState = (typeof TASK_AGENT_STATES)[number];
 
