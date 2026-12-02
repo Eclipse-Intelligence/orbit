@@ -4,6 +4,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, type Dispatch } from "re
 import { deleteMessageAction, discardChatUploadsAction, editMessageAction, markAllReadAction, markUnreadAction, postMessageAction, reactAction, setNotifyAction } from "@/app/(crm)/chat/actions";
 import { chatJoined, echoChatEvent, refreshChatSidebar } from "@/components/chat/chat-live";
 import { chatApi, draftKey, readDraft, writeDraft } from "@/lib/chat/client";
+import { isAgentMentionId } from "@/lib/assistant/agent-mention";
 import { encodeChatMentions } from "@/lib/chat/compose";
 import { formatMentions, type ChatFormat } from "@/lib/chat/markdown";
 import { isLocal, newerCursor, oldestServerId, readNeeded, sidebarAllRead, sidebarNotify, sidebarRead, type ChatAction, type ChatState } from "@/lib/chat/timeline";
@@ -31,7 +32,7 @@ export type ChatTimelineActions = {
 };
 
 export function memberIds(body: string, format: ChatFormat = "markdown") {
-  return [...new Set(formatMentions(body, format).filter((mention) => mention.kind === "member").map((mention) => mention.id.toLowerCase()))];
+  return [...new Set(formatMentions(body, format).filter((mention) => mention.kind === "member" && !isAgentMentionId(mention.id)).map((mention) => mention.id.toLowerCase()))];
 }
 
 export function messageBody(text: string, mentions: Mention[]) {
@@ -142,6 +143,7 @@ export function useChatActions(
         const key = draftKey(userId, message.conversationId, message.parentId);
         const draft = readDraft(key);
         if (draft.text && messageBody(draft.text, draft.mentions) === message.body) writeDraft(key, { text: "", mentions: [] });
+        if (result.agentNotice) errorRef.current(result.agentNotice);
         return null;
       }
       const error = "error" in result ? result.error : SEND_FAILED;

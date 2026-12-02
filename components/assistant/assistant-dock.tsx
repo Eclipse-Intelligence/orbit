@@ -345,10 +345,14 @@ function QuestionFields({ questions, picks, onChange, disabled }: { questions: A
   );
 }
 
-export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAnswer: Answer }) {
+export const REASON_PLACEHOLDER = "Tell Orbit Agent why";
+
+export function AgentCard({ action, onAnswer, reasons = false }: { action: AssistantAction; onAnswer: Answer; reasons?: boolean }) {
   const agent = action.agent!;
   const [picks, setPicks] = useState<Picks>({});
   const [sending, setSending] = useState(false);
+  const [reason, setReason] = useState("");
+  const reasonId = useId();
   const pending = action.status === "pending";
   const questions = agent.questions ?? [];
   const answers = answersOf(questions, picks);
@@ -358,6 +362,7 @@ export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAns
     void onAnswer(action, value).finally(() => setSending(false));
   };
   const busy = sending && pending;
+  const decline = () => answer(reasons && reason.trim() ? { approve: false, message: reason.trim() } : { approve: false });
   return (
     <div className="flex flex-col gap-2 rounded-2xl bg-white/[0.04] p-3.5">
       <div className="flex items-start justify-between gap-3">
@@ -408,7 +413,7 @@ export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAns
                   Open in Docs
                 </Button>
               )}
-              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={decline}>
                 Cancel
               </Button>
             </>
@@ -423,7 +428,7 @@ export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAns
                   {(agent.granted ?? []).some((entry) => entry.type === "codexSession") ? "Allow for this answer" : "Always allow"}
                 </Button>
               )}
-              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={decline}>
                 Decline
               </Button>
               {ruleOf(agent.granted) && <span className="caption-style text-subtle basis-full break-words">Always allow saves a rule for commands starting with “{ruleOf(agent.granted)}”, in every chat and emailed job.</span>}
@@ -434,7 +439,7 @@ export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAns
               <Button variant="primary" size="sm" disabled={busy || !answered} className="hit" onClick={() => answer({ approve: true, answers })}>
                 Send
               </Button>
-              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={decline}>
                 Decline
               </Button>
             </>
@@ -444,10 +449,24 @@ export function AgentCard({ action, onAnswer }: { action: AssistantAction; onAns
               <Button variant="primary" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: true })}>
                 Approve plan
               </Button>
-              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={() => answer({ approve: false })}>
+              <Button variant="ghost" size="sm" disabled={busy} className="hit" onClick={decline}>
                 Keep planning
               </Button>
             </>
+          )}
+          {reasons && (
+            <form
+              className="basis-full"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!busy && reason.trim()) decline();
+              }}
+            >
+              <label htmlFor={reasonId} className="sr-only">
+                Reason, sent with {agent.kind === "orbit" ? "Cancel" : "Decline"}
+              </label>
+              <Input id={reasonId} value={reason} maxLength={4000} disabled={busy} placeholder={REASON_PLACEHOLDER} onChange={(event) => setReason(event.target.value)} className="h-8 text-[13px]" />
+            </form>
           )}
         </div>
       )}

@@ -102,6 +102,7 @@ export default function ChatInput({
   ariaLabel,
   autoFocus,
   roomMention,
+  agentMention,
   onChange,
   onSubmit,
   onBlur,
@@ -120,6 +121,7 @@ export default function ChatInput({
   ariaLabel: string;
   autoFocus?: boolean;
   roomMention?: boolean;
+  agentMention?: boolean;
   onChange: (value: string, mentions: Mention[]) => void;
   onSubmit: () => void;
   onBlur?: () => void;
@@ -142,7 +144,7 @@ export default function ChatInput({
   const labels = useRef(new Compartment());
   const aria = useRef(new Compartment());
   const [open, setOpen] = useState<MentionQuery | null>(null);
-  const { options, highlight, setHighlight, clear } = useMentionOptions(open, undefined, roomMention);
+  const { options, highlight, setHighlight, clear } = useMentionOptions(open, undefined, roomMention, agentMention);
   const listId = `${id}-mentions`;
   const showList = open !== null && options.length > 0;
   const latest = useRef({

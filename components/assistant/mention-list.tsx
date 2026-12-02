@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import { searchMentionsAction } from "@/app/(crm)/search";
 import type { MentionOption } from "@/lib/crm/mention-search";
 import { roomOfferPlace, type MentionKind } from "@/lib/mentions";
+import { AGENT_OPTION_DETAIL, ORBIT_AGENT_MENTION_ID, agentOffered } from "@/lib/assistant/agent-mention";
+import { ORBIT_AGENT_NAME } from "@/lib/authorship";
 import { cn } from "@/lib/utils";
 
 const KIND_LABELS: Record<MentionKind, string> = {
@@ -31,7 +33,14 @@ export const ROOM_OPTION: MentionOption = {
   detail: "Notify everyone in this room",
 };
 
-export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[] | undefined, roomMention: boolean | undefined) {
+export const AGENT_OPTION: MentionOption = {
+  kind: "member",
+  id: ORBIT_AGENT_MENTION_ID,
+  name: ORBIT_AGENT_NAME,
+  detail: AGENT_OPTION_DETAIL,
+};
+
+export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[] | undefined, roomMention: boolean | undefined, agentMention?: boolean) {
   const [found, setFound] = useState<{
     query: string;
     options: MentionOption[];
@@ -62,7 +71,8 @@ export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[
   const searchedNow = Boolean(open && found.query === open.query);
   const searched = searchedNow ? found.options : [];
   const roomPlace = roomMention && open ? roomOfferPlace(open.query, searchedNow) : null;
-  const options = roomPlace === "first" ? [ROOM_OPTION, ...searched] : roomPlace === "last" ? [...searched, ROOM_OPTION] : searched;
+  const withRoom = roomPlace === "first" ? [ROOM_OPTION, ...searched] : roomPlace === "last" ? [...searched, ROOM_OPTION] : searched;
+  const options = agentMention && open && agentOffered(open.query) ? [AGENT_OPTION, ...withRoom.filter((option) => option.id !== AGENT_OPTION.id)] : withRoom;
   return {
     options,
     highlight,

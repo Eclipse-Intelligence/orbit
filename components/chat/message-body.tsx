@@ -5,6 +5,8 @@ import { recordHref } from "@/lib/docs/routes";
 import { parseMarkdown, type Block, type ChatFormat, type Inline } from "@/lib/chat/markdown";
 import { plainMentions, roomMentionRanges, splitMentions, type Mention } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
+import { isAgentMentionId } from "@/lib/assistant/agent-mention";
+import { ORBIT_AGENT_NAME } from "@/lib/authorship";
 
 const MENTION = "rounded-[4px] bg-[var(--tag-purple-bg)] text-[var(--tag-purple-text)] shadow-[0_0_0_2px_var(--tag-purple-bg)]";
 const MENTION_ME =
@@ -19,7 +21,7 @@ function MentionChip({ mention, viewer }: { mention: Mention; viewer: Viewer }) 
   if (mention.kind === "member") {
     return (
       <span className={mention.id.toLowerCase() === viewer.viewerId.toLowerCase() ? MENTION_ME : MENTION}>
-        @{viewer.names?.get(mention.id.toLowerCase()) ?? mention.name}
+        @{isAgentMentionId(mention.id) ? ORBIT_AGENT_NAME : (viewer.names?.get(mention.id.toLowerCase()) ?? mention.name)}
       </span>
     );
   }
