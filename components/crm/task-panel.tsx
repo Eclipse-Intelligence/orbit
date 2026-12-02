@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
-import { taskRunActive } from "@/lib/assistant/task-run-labels";
+import { panelHandsOver, taskRunActive } from "@/lib/assistant/task-run-labels";
 import { onToast, Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { DiscussionComposer, DiscussionMessages, DiscussionNotice, DiscussionProvider, DiscussionThread, holdEscape } from "@/components/chat/discussion";
 import { useDiscussion } from "@/components/chat/use-discussion";
@@ -120,7 +120,7 @@ function focusedElement() {
   return active instanceof HTMLElement && active !== document.body ? active : null;
 }
 
-function TaskPanelBody({ task, viewer, members, tagged, completed = false, onComplete, onReopen, onSpam, onClose, instant, modal, outcome = null, outcomeHandlers, looksDone = null, closedAfter = null, looksDoneHandlers, recordNotes = true, returnTo = null }: PanelProps & { instant: boolean; modal: boolean }) {
+function TaskPanelBody({ task, viewer, members, tagged, completed = false, onComplete, onReopen, onSpam, onClose, instant, modal, outcome = null, outcomeHandlers, looksDone = null, closedAfter = null, looksDoneHandlers, recordNotes = true, returnTo = null, open }: PanelProps & { instant: boolean; modal: boolean; open: boolean }) {
   const router = useRouter();
   const discussion = useDiscussion(
     "task",
@@ -222,11 +222,11 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   }
 
   function handOver() {
-    if (agentRun.busy || discussion.threadId || outcome || !handable(task, done, agentRun)) return false;
+    if (!panelHandsOver({ open, busy: agentRun.busy, inThread: Boolean(discussion.threadId), concluding: Boolean(outcome), handable: handable(task, done, agentRun) })) return false;
     agentRun.hand();
   }
 
-  useShortcut("task-hand", handOver);
+  useShortcut("task-hand", handOver, open);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
@@ -490,7 +490,7 @@ export default function TaskPanel({
   }
   return (
     <Sheet open={open && Boolean(task)} onOpenChange={onOpenChange} modal={modal}>
-      {task && <TaskPanelBody key={task.id} task={task} instant={instant} modal={modal} onClose={() => onOpenChange(false)} {...rest} />}
+      {task && <TaskPanelBody key={task.id} task={task} instant={instant} modal={modal} open={open} onClose={() => onOpenChange(false)} {...rest} />}
     </Sheet>
   );
 }
