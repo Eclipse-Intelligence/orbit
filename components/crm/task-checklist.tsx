@@ -7,7 +7,9 @@ import HoldButton from "@/components/_ui/hold-button";
 import { Input } from "@/components/_ui/input";
 import { TaskSection } from "@/components/crm/task-fields";
 import { changeTaskChecklistAction, taskPanelExtrasAction } from "@/app/(crm)/tasks/board";
-import { relativeWhen } from "@/lib/companies";
+import { ActorMark } from "@/components/assistant/agent-mark";
+import { askedByLine } from "@/lib/authorship";
+import { activityDay, formatWhen } from "@/lib/companies";
 import type { TaskActivityItem } from "@/lib/crm/task-activity";
 import type { ChecklistChange } from "@/lib/crm/task-checklist";
 import type { Task, TaskChecklistItem } from "@/lib/crm/types";
@@ -17,19 +19,6 @@ import CloseIcon from "@/public/assets/images/mail/close.svg";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
 
 const SAVE_FAILED = "Couldn't save. Try again.";
-
-export function AgentMark({ className }: { className?: string }) {
-  return (
-    <span
-      role="img"
-      aria-label="Orbit Agent"
-      title="Orbit Agent"
-      className={cn("bg-surface-selected text-primary inline-flex size-5 shrink-0 items-center justify-center rounded-full text-[9px] leading-none font-semibold", className)}
-    >
-      OA
-    </span>
-  );
-}
 
 export function useTaskExtras(taskId: string) {
   const [checklist, setChecklist] = useState<TaskChecklistItem[] | null>(null);
@@ -88,7 +77,7 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
 
   function toggle(item: TaskChecklistItem) {
     if (!canChange) return;
-    const next = items.map((entry) => (entry.id === item.id ? { ...entry, doneAt: item.doneAt ? null : new Date().toISOString(), doneByAgent: false } : entry));
+    const next = items.map((entry) => (entry.id === item.id ? { ...entry, doneAt: item.doneAt ? null : new Date().toISOString(), doneByAgent: false, doneByWriter: null } : entry));
     void send({ action: item.doneAt ? "untick" : "tick", itemId: item.id }, next);
   }
 
@@ -198,7 +187,7 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
               ) : (
                 <span className={cn("min-w-0 flex-1 py-1.5 text-[14px] leading-5 break-words", item.doneAt && "text-subtle line-through")}>{item.body}</span>
               )}
-              {item.doneAt && item.doneByAgent && <AgentMark />}
+              {item.doneAt && item.doneByWriter && <ActorMark kind={item.doneByWriter.kind} name={`Ticked by ${item.doneByWriter.name}`} />}
               {canChange && editing?.id !== item.id && (
                 <span className="flex shrink-0 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within/item:opacity-100 [@media(hover:hover)]:group-hover/item:opacity-100">
                   <HoldButton
@@ -250,12 +239,13 @@ export function TaskActivity({ extras, now }: { extras: Extras; now: number }) {
       <ol className="flex flex-col gap-1.5">
         {activity.map((item) => (
           <li key={item.id} className="caption-style text-soft flex items-start gap-2">
-            {item.agent && <AgentMark className="size-4 text-[8px]" />}
-            <span className="min-w-0 flex-1">
+            <ActorMark kind={item.kind} name={item.who} size="xs" decorative />
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               <span className="text-foreground">{item.who}</span> {item.text.charAt(0).toLowerCase() + item.text.slice(1)}
+              {item.askedBy && <span className="text-subtle"> · {askedByLine(item.askedBy)}</span>}
             </span>
-            <time dateTime={item.at} className="text-subtle shrink-0 tabular-nums">
-              {relativeWhen(item.at, now)}
+            <time dateTime={item.at} title={formatWhen(item.at)} className="text-subtle shrink-0 tabular-nums">
+              {activityDay(item.at, now)}
             </time>
           </li>
         ))}

@@ -198,7 +198,7 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
     "update_next_action_checklist",
     {
       description:
-        "Change one task's checklist: add an item (body), edit its text (itemId and body), tick or untick it, or remove it (itemId). get_next_action lists the items with their ids under checklist. Only the assignee and the creator can change it; a ticked item records who ticked it, and agent tokens show as Orbit Agent. idempotency_key makes a retry safe.",
+        "Change one task's checklist: add an item (body), edit its text (itemId and body), tick or untick it, or remove it (itemId). get_next_action lists the items with their ids under checklist. Only the assignee and the creator can change it; a ticked item records who ticked it, including the agent or token that did it. idempotency_key makes a retry safe.",
       inputSchema: {
         id: z.uuid(),
         action: z.enum(CHECKLIST_ACTIONS),

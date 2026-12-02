@@ -6,6 +6,7 @@ import { withActor } from "@/lib/crm/context";
 import { CrmError, notFoundMessage } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
+import { actorWriter, type Writer } from "@/lib/authorship";
 import { TASK_LOOKUP_FAILED, taskActorOrError } from "@/lib/crm/workspaces";
 import { ROOM_SENTINEL } from "@/lib/mentions";
 
@@ -149,7 +150,7 @@ export async function readTaskDiscussion(actor: UserActor, input: TaskDiscussion
   };
 }
 
-export async function postTaskDiscussion(actor: UserActor, input: TaskDiscussionPostInput, options: { mentions: TaskMentionMode; charge?: () => Promise<void> }) {
+export async function postTaskDiscussion(actor: UserActor, input: TaskDiscussionPostInput, options: { mentions: TaskMentionMode; charge?: () => Promise<void>; writer?: Writer | null }) {
   const taskId = taskIdOf(input.taskId);
   const text = checkChatPost(input.text, "markdown");
   const key = cleanChatKey(input.key);
@@ -163,7 +164,11 @@ export async function postTaskDiscussion(actor: UserActor, input: TaskDiscussion
   }
   const audience = await taskAudience(home, taskId);
   const { body, untagged } = options.mentions === "plain" ? plainBody(home, text, audience.people) : { body: text, untagged: [] };
-  const posted = await postMessage(home, { conversationId, parentId, body, format: "markdown", clientKey: key ?? undefined }, { charge: options.charge });
+  const posted = await postMessage(
+    home,
+    { conversationId, parentId, body, format: "markdown", clientKey: key ?? undefined },
+    { charge: options.charge, writer: options.writer !== undefined ? options.writer : actorWriter(actor) },
+  );
   return {
     posted: !posted.duplicate,
     duplicate: posted.duplicate,

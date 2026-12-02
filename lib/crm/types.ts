@@ -34,6 +34,7 @@ export type UserActor = {
   workspaceName: string;
   role: WorkspaceRole;
   scopes: Scope[];
+  token?: { id: string; name: string };
 };
 
 export type AgentActor = {
@@ -484,6 +485,7 @@ export type TaskChecklistItem = {
   doneByUserId: string | null;
   doneByName: string | null;
   doneByAgent: boolean;
+  doneByWriter: { kind: "assistant" | "token" | "agent"; name: string } | null;
   position: number;
   createdAt: string;
 };

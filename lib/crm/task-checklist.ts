@@ -1,3 +1,4 @@
+import { actorWriter, ORBIT_AGENT_NAME } from "@/lib/authorship";
 import type { Db } from "@/lib/db/pool";
 import { isAssistantSource } from "@/lib/assistant/source";
 import { withActor } from "@/lib/crm/context";
@@ -28,6 +29,8 @@ type ItemRow = {
   done_by_user_id: string | null;
   done_by_name: string | null;
   done_by_agent: boolean;
+  done_by_agent_kind: string | null;
+  done_by_agent_name: string | null;
   position: number;
   created_at: Date | string;
 };
@@ -35,10 +38,18 @@ type ItemRow = {
 const ITEM_SQL = `
   select i.id, i.task_id, i.body, i.done_at, i.done_by_user_id,
     coalesce(nullif(p.full_name, ''), p.email) as done_by_name,
-    i.done_by_agent, i.position, i.created_at
+    i.done_by_agent, i.done_by_agent_kind, i.done_by_agent_name, i.position, i.created_at
   from crm.task_checklist_items i
   left join crm.profiles p on p.id = i.done_by_user_id
 `;
+
+function doneByWriter(row: ItemRow): TaskChecklistItem["doneByWriter"] {
+  if (!row.done_at || !row.done_by_agent) return null;
+  const kind = row.done_by_agent_kind ?? (row.done_by_user_id ? "assistant" : "agent");
+  if (kind === "token") return { kind, name: row.done_by_agent_name?.trim() || "Personal token" };
+  if (kind === "agent") return { kind, name: row.done_by_agent_name?.trim() || "An agent" };
+  return { kind: "assistant", name: ORBIT_AGENT_NAME };
+}
 
 function mapItem(row: ItemRow): TaskChecklistItem {
   return {
@@ -49,6 +60,7 @@ function mapItem(row: ItemRow): TaskChecklistItem {
     doneByUserId: row.done_by_user_id,
     doneByName: row.done_by_name,
     doneByAgent: row.done_by_agent,
+    doneByWriter: doneByWriter(row),
     position: row.position,
     createdAt: iso(row.created_at) ?? new Date(0).toISOString(),
   };
@@ -80,8 +92,11 @@ function readBody(value: unknown) {
   return body;
 }
 
-function byAgent(actor: Actor, provenance: Provenance) {
-  return actor.type === "agent" || isAssistantSource(provenance.source);
+function doneBy(actor: Actor, provenance: Provenance): { kind: "assistant" | "token" | "agent"; name: string | null } | null {
+  if (actor.type === "agent") return { kind: "agent", name: actor.agentName?.trim().slice(0, 120) || null };
+  if (isAssistantSource(provenance.source)) return { kind: "assistant", name: null };
+  const token = actorWriter(actor);
+  return token ? { kind: "token", name: token.name } : null;
 }
 
 async function readItem(db: Db, taskId: string, itemId: string) {
@@ -112,14 +127,15 @@ async function applyChange(db: Db, actor: Actor, task: Task, change: ChecklistCh
     await db.query("update crm.task_checklist_items set body = $3 where id = $1 and task_id = $2", [before.id, task.id, change.body]);
   } else if (change.action === "tick") {
     if (before.doneAt) return { item: before, before, changed: false };
+    const agentDone = doneBy(actor, provenance);
     await db.query(
-      "update crm.task_checklist_items set done_at = now(), done_by_user_id = $3, done_by_agent = $4 where id = $1 and task_id = $2",
-      [before.id, task.id, actor.type === "user" ? actor.userId : null, byAgent(actor, provenance)],
+      "update crm.task_checklist_items set done_at = now(), done_by_user_id = $3, done_by_agent = $4, done_by_agent_kind = $5, done_by_agent_name = $6 where id = $1 and task_id = $2",
+      [before.id, task.id, actor.type === "user" ? actor.userId : null, Boolean(agentDone), agentDone?.kind ?? null, agentDone?.name ?? null],
     );
   } else {
     if (!before.doneAt) return { item: before, before, changed: false };
     await db.query(
-      "update crm.task_checklist_items set done_at = null, done_by_user_id = null, done_by_agent = false where id = $1 and task_id = $2",
+      "update crm.task_checklist_items set done_at = null, done_by_user_id = null, done_by_agent = false, done_by_agent_kind = null, done_by_agent_name = null where id = $1 and task_id = $2",
       [before.id, task.id],
     );
   }

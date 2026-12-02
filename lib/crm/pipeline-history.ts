@@ -1,3 +1,5 @@
+import type { ActorKind } from "@/lib/authorship";
+import { AUDIT_ACTOR_COLUMNS, auditWho } from "@/lib/crm/audit-actor";
 import type { Db } from "@/lib/db/pool";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound } from "@/lib/crm/errors";
@@ -15,7 +17,7 @@ const DAY_MS = 86_400_000;
 type Snapshot = { stageId?: string | null; stageName?: string | null; status?: OpportunityStatus | null };
 type ChangePayload = { before?: Snapshot; after?: Snapshot };
 
-export type StageActor = { type: "user" | "agent" | "system"; userId: string | null; agentId: string | null; name: string | null };
+export type StageActor = { type: "user" | "agent" | "system"; userId: string | null; agentId: string | null; name: string | null; kind?: ActorKind; askedBy?: string | null };
 
 export type StageStay = {
   stageId: string | null;
@@ -106,6 +108,8 @@ type ChangeRow = {
   changes: ChangePayload;
   created_at: Date;
   actor_type: StageActor["type"];
+  source: string | null;
+  actor_token_name: string | null;
   actor_user_id: string | null;
   actor_agent_id: string | null;
   user_name: string | null;
@@ -144,19 +148,22 @@ function parseSince(value: Date | string | null | undefined, now: Date) {
   return date;
 }
 
-function changeActor(row: Pick<ChangeRow, "actor_type" | "actor_user_id" | "actor_agent_id" | "user_name" | "agent_name">): StageActor {
+function changeActor(row: Pick<ChangeRow, "actor_type" | "source" | "actor_token_name" | "actor_user_id" | "actor_agent_id" | "user_name" | "agent_name">): StageActor {
+  const named = auditWho(row);
   return {
     type: row.actor_type,
     userId: row.actor_user_id,
     agentId: row.actor_agent_id,
-    name: row.actor_type === "agent" ? row.agent_name : row.actor_type === "user" ? row.user_name : "Orbit",
+    name: row.actor_type === "user" && named.kind === "person" ? row.user_name : named.who,
+    kind: named.kind,
+    askedBy: named.askedBy,
   };
 }
 
 async function loadChanges(db: Db, workspaceId: string, ids: string[]) {
   if (!ids.length) return new Map<string, ChangeRow[]>();
   const result = await db.query<ChangeRow>(
-    `select e.entity_id, e.changes, e.created_at, e.actor_type, e.actor_user_id, e.actor_agent_id,
+    `select e.entity_id, e.changes, e.created_at, ${AUDIT_ACTOR_COLUMNS}, e.actor_user_id, e.actor_agent_id,
        coalesce(nullif(p.full_name, ''), p.email) as user_name, a.name as agent_name
      from crm.audit_events e
      left join crm.profiles p on p.id = e.actor_user_id

@@ -5,6 +5,7 @@ import Button from "@/components/_ui/button";
 import ChatMessageRow from "@/components/chat/chat-message";
 import SystemLine from "@/components/chat/system-line";
 import { useChat, type ChatPane } from "@/components/chat/chat-context";
+import { bylineText } from "@/lib/authorship";
 import { dayLabel, dayOf } from "@/lib/chat/format";
 import { isLocal, startsGroup } from "@/lib/chat/timeline";
 import type { ChatMessage } from "@/lib/chat/types";
@@ -142,13 +143,13 @@ export default function MessageList({
         node.scrollTop = node.scrollHeight;
       } else if (prepended) node.scrollTop = previous.top + (node.scrollHeight - previous.height);
       else if (appended && (previous.atBottom || ownNew)) node.scrollTop = node.scrollHeight;
-      if (appended && last && previous.last !== null && last.kind === "message" && (last.author.id !== viewer.id || last.via) && !isLocal(last)) arrived = last;
+      if (appended && last && previous.last !== null && last.kind === "message" && (last.author.id !== viewer.id || last.via || last.agent) && !isLocal(last)) arrived = last;
     }
     snapshot.current = { ...snapshot.current, first, last: last?.id ?? null };
     report(node);
     if (arrived) {
       const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
-      const name = arrived.author.name;
+      const name = bylineText(arrived.author.name, arrived.agent);
       setAnnouncement((current) => ({ text: `New message from ${name}`, count: current.count + 1 }));
       if (distance >= BOTTOM_PX) setUnseen(true);
     }

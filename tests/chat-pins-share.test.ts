@@ -752,7 +752,7 @@ describe("pins and shared messages", () => {
 
     it("adds and removes pins for the room that has loaded and ignores the others", async () => {
       const { useChatPins } = await import("@/stores/chat-pins-store");
-      const base = { conversationId: "c2", parentId: null, kind: "message" as const, author: { id: "a", name: "A" }, via: null, clientKey: null, body: "x", format: "plain" as const, mentions: [], replyCount: 0, lastReplyAt: null, replyAuthors: [], editedAt: null, deletedAt: null, createdAt: "2026-11-19T10:00:00.000Z", hook: null, attachments: [], previews: [], reactions: [], quotedId: null };
+      const base = { conversationId: "c2", parentId: null, kind: "message" as const, author: { id: "a", name: "A" }, via: null, agent: null, clientKey: null, body: "x", format: "plain" as const, mentions: [], replyCount: 0, lastReplyAt: null, replyAuthors: [], editedAt: null, deletedAt: null, createdAt: "2026-11-19T10:00:00.000Z", hook: null, attachments: [], previews: [], reactions: [], quotedId: null };
       useChatPins.setState({ rooms: { c2: [] } });
       useChatPins.getState().add({ ...base, id: "m1" }, { id: "p", name: "P" });
       useChatPins.getState().add({ ...base, id: "m1" }, { id: "p", name: "P" });

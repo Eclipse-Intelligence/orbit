@@ -190,6 +190,7 @@ import { readerHighlights, readerList, readerRead } from "@/lib/readwise/reader"
 import { recallRead, recallSearch } from "@/lib/recall/live";
 import { siteOrigin } from "@/lib/site-url";
 import { toolSource, withToolSource, type AssistantSource } from "@/lib/assistant/source";
+import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { AGENT_MAILBOX, agentMailThread, isAgentMail, searchAgentMail, sendFromAgentMailbox } from "@/lib/agent-mail/store";
 import {
   CHANGES_GUIDE,
@@ -3277,7 +3278,7 @@ const TOOL_LIST: AssistantTool[] = [
       const where = chatTargetName(name, `${str(args.conversationId)}:where`, "");
       return where ? { title: `Post in ${where}`, lines: [text] } : { title: "Post in a conversation Orbit can't find", lines: [text, "It will be refused unless you're in that conversation."] };
     },
-    run: async (actor, args) => {
+    run: async (actor, args, context) => {
       const conversationId = optionalStr(args.conversationId) ?? null;
       const threadId = optionalStr(args.threadId) ?? null;
       const person = optionalStr(args.person) ?? null;
@@ -3294,7 +3295,7 @@ const TOOL_LIST: AssistantTool[] = [
           limit: typeof args.limit === "number" ? args.limit : undefined,
         });
       }
-      if (postsToChat(args)) return postChat(actor, { conversationId, threadId, person, text: args.text });
+      if (postsToChat(args)) return postChat(actor, { conversationId, threadId, person, text: args.text, key: context.callId ? keyFor(context.callId) : undefined }, { writer: ASSISTANT_WRITER });
       if (!conversationId && !threadId && !person) return listChat(actor, { people: true });
       const limit = int(args.limit, CHAT_PAGE_SIZE, 1, CHAT_PAGE_MAX);
       const before = optionalStr(args.before) ?? null;
@@ -4392,7 +4393,7 @@ const TOOL_LIST: AssistantTool[] = [
       postTaskDiscussion(
         actor,
         { taskId: str(args.taskId), text: args.text, threadId: optionalStr(args.threadId) ?? null, key: context.callId ? keyFor(context.callId) : undefined },
-        { mentions: "tag" },
+        { mentions: "tag", writer: ASSISTANT_WRITER },
       ),
   },
   {

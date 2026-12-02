@@ -106,6 +106,7 @@ describe("reactions in the timeline", () => {
     kind: "message",
     author: { id: "sam", name: "Sam" },
     via: null,
+    agent: null,
     clientKey: null,
     body: "Hi",
     format: "plain",

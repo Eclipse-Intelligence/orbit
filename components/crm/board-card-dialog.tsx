@@ -19,7 +19,8 @@ import TaskPad from "@/components/crm/task-pad";
 import type { Viewer } from "@/components/crm/viewer";
 import { cardContextAction, removeCardAction, saveCardAction } from "@/app/(crm)/boards";
 import type { CardContext, CardPatch } from "@/lib/crm/board-cards";
-import { formatWhen, relativeWhen } from "@/lib/companies";
+import { activityDay, formatWhen } from "@/lib/companies";
+import { askedByLine } from "@/lib/authorship";
 import { companyHref, dealHref } from "@/lib/crm/hrefs";
 import type { StageStay } from "@/lib/crm/pipeline-history";
 import type { Activity, Opportunity, PipelineStage } from "@/lib/crm/types";
@@ -628,9 +629,9 @@ function CardBody({
                   {feed.map((item) => (
                     <li key={item.key} className="flex items-baseline gap-3">
                       <span className="ui-style min-w-0 flex-1 break-words">{item.text}</span>
-                      <span className="caption-style text-faint shrink-0 whitespace-nowrap" title={formatWhen(item.at)}>
-                        {relativeWhen(item.at, now)}
-                      </span>
+                      <time dateTime={item.at} className="caption-style text-faint shrink-0 whitespace-nowrap" title={formatWhen(item.at)}>
+                        {activityDay(item.at, now)}
+                      </time>
                     </li>
                   ))}
                 </ul>
@@ -799,6 +800,7 @@ function feedItems(activities: Activity[], stays: StageStay[]): FeedItem[] {
             {stay.fromStageId === null && index === 0
               ? `added this to ${stay.stageName ?? "the board"}`
               : `moved this from ${stay.fromStageName ?? "no stage"} to ${stay.stageName ?? "no stage"}`}
+            {stay.by.askedBy && ` · ${askedByLine(stay.by.askedBy)}`}
           </span>
         </>
       ),

@@ -1,3 +1,4 @@
+import { writerOf } from "@/lib/authorship";
 import { CHAT_SEARCH_MAX, CHAT_SEARCH_MIN, CHAT_SEARCH_PAGE, CHAT_SEARCH_TEXT_MAX, type ChatKind, type ChatSearch, type ChatSearchHit, type ChatSubjectKind } from "@/lib/chat/types";
 import { discussionHref } from "@/lib/chat/discussions";
 import { cleanFormat } from "@/lib/chat/markdown";
@@ -148,16 +149,19 @@ export async function searchChat(actor: UserActor, input: ChatSearchInput, optio
   const page = rows.slice(0, limit);
   if (page.length === 0) return { hits: [], next: null };
   const { seen, groups } = await withActor(actor, async (db) => {
-    const result = await db.query<{ id: string }>("select id from crm.chat_messages where id = any($1::uuid[])", [page.map((row) => row.id)]);
+    const result = await db.query<{ id: string; via_agent: string | null; via_agent_name: string | null }>(
+      "select id, via_agent, via_agent_name from crm.chat_messages where id = any($1::uuid[])",
+      [page.map((row) => row.id)],
+    );
     const groupIds = [...new Set(page.filter((row) => row.conversation_kind === "group_dm").map((row) => row.conversation_id))];
     const people = groupIds.length
       ? await db.query<{ id: string; people: PeopleRow[] | null }>(`select c.id, ${GROUP_PEOPLE("c", "$2")} as people from crm.chat_conversations c where c.id = any($1::uuid[])`, [groupIds, actor.userId])
       : { rows: [] };
-    return { seen: new Set(result.rows.map((row) => row.id)), groups: new Map(people.rows.map((row) => [row.id, row.people ?? []])) };
+    return { seen: new Map(result.rows.map((row) => [row.id, writerOf(row.via_agent, row.via_agent_name)])), groups: new Map(people.rows.map((row) => [row.id, row.people ?? []])) };
   });
   const last = page[page.length - 1];
   return {
-    hits: page.filter((row) => seen.has(row.id)).map((row) => toHit(row, text, options.agent === true, groups)),
+    hits: page.filter((row) => seen.has(row.id)).map((row) => ({ ...toHit(row, text, options.agent === true, groups), agent: seen.get(row.id) ?? null })),
     next: more ? writeCursor(last) : null,
   };
 }

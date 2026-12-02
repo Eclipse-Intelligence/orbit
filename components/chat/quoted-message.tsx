@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import Button from "@/components/_ui/button";
 import { ChatAvatar, useChat } from "@/components/chat/chat-context";
+import { ActorMark } from "@/components/assistant/agent-mark";
+import { askedByLine } from "@/lib/authorship";
 import { stampWhen } from "@/lib/chat/format";
 import { cachedQuote, QUOTE_UNAVAILABLE, quoteView, requestQuote, subscribeQuotes } from "@/lib/chat/quotes";
 import { parseChatLocation } from "@/lib/chat/routes";
@@ -73,8 +75,9 @@ function QuoteCard({ quote, failed, onRetry }: { quote: ChatQuote | null | undef
       className="hover:bg-surface-hover focus-visible:ring-ring/60 border-line-strong flex max-w-[520px] flex-col gap-1 rounded-[10px] border px-3 py-2.5 outline-none focus-visible:ring-2 max-md:max-w-full"
     >
       <span className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
-        <ChatAvatar person={author} size="xs" />
-        <span className="shrink-0 font-medium">{quote.author.name}</span>
+        {quote.agent ? <ActorMark kind={quote.agent.kind} name={quote.agent.name} size="xs" decorative /> : <ChatAvatar person={author} size="xs" />}
+        <span className={quote.agent ? "min-w-0 truncate font-medium" : "shrink-0 font-medium"}>{quote.agent ? quote.agent.name : quote.author.name}</span>
+        {quote.agent && <span className="text-subtle min-w-0 truncate">{askedByLine(quote.author.name)}</span>}
         <span className="text-subtle min-w-0 truncate">
           in {quote.place} · {stampWhen(quote.createdAt, now)}
         </span>

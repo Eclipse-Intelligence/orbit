@@ -11,6 +11,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popove
 import { ChatAvatar, roomLabel, useChat } from "@/components/chat/chat-context";
 import { PhoneBack } from "@/components/chat/room-view";
 import SearchField, { SearchHint, type SearchBox } from "@/components/chat/search-field";
+import { ActorMark } from "@/components/assistant/agent-mark";
+import { askedByLine } from "@/lib/authorship";
 import { chatApi } from "@/lib/chat/client";
 import { stampWhen } from "@/lib/chat/format";
 import { parseChatLocation } from "@/lib/chat/routes";
@@ -61,10 +63,15 @@ function HitRow({ hit, needle }: { hit: ChatSearchHit; needle: string }) {
     "hover:bg-surface-hover focus-visible:bg-surface-hover flex gap-3 px-5 py-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60 max-md:px-3 max-md:py-3.5";
   const body = (
     <>
-      <ChatAvatar person={{ id: hit.author.id ?? hit.id, name: hit.author.name }} size="md" className="mt-0.5" />
+      {hit.agent ? (
+        <ActorMark kind={hit.agent.kind} name={hit.agent.name} size="md" className="mt-0.5" decorative />
+      ) : (
+        <ChatAvatar person={{ id: hit.author.id ?? hit.id, name: hit.author.name }} size="md" className="mt-0.5" />
+      )}
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="caption-style text-subtle flex flex-wrap items-center gap-x-1.5">
-          <span className="ui-style text-foreground font-medium">{hit.author.name}</span>
+          <span className="ui-style text-foreground min-w-0 max-w-full truncate font-medium">{hit.agent ? hit.agent.name : hit.author.name}</span>
+          {hit.agent && <span className="min-w-0 truncate">{askedByLine(hit.author.name)}</span>}
           <span className="min-w-0 truncate">{place}</span>
           {hit.conversation.archived && <span>Archived</span>}
           {hit.parentId && <span>In a thread</span>}

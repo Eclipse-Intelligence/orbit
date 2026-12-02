@@ -1,3 +1,5 @@
+import { isAssistantSource } from "@/lib/assistant/source";
+import { actorWriter, ALERT_TITLE_MAX, alertTitle, ASSISTANT_WRITER, type Writer } from "@/lib/authorship";
 import type { Db } from "@/lib/db/pool";
 import { alertMembersAfterCommit } from "@/lib/alerts";
 import { taskPanelHref } from "@/lib/chat/discussions";
@@ -462,6 +464,11 @@ function actorName(actor: Actor) {
   return actor.type === "user" ? actor.fullName?.trim() || actor.email || "Someone" : actor.agentName || "An agent";
 }
 
+function actorWriterFor(actor: Actor, provenance: Provenance | undefined): Writer | null {
+  if (actor.type !== "user") return null;
+  return isAssistantSource(provenance?.source) ? ASSISTANT_WRITER : actorWriter(actor);
+}
+
 function silent(provenance: Provenance | undefined) {
   return provenance?.source === "clickup";
 }
@@ -469,12 +476,13 @@ function silent(provenance: Provenance | undefined) {
 function taskAlerts(db: Db, actor: Actor, before: Task | null, task: Task, provenance: Provenance | undefined) {
   if (silent(provenance)) return;
   const name = actorName(actor);
+  const writer = actorWriterFor(actor, provenance);
   if (task.ownerId && task.ownerId !== (before?.ownerId ?? null) && !task.completedAt) {
     const handed = Boolean(before && actor.type === "user" && before.ownerId === actor.userId && task.createdByUserId !== actor.userId);
     alertMembersAfterCommit(db, actor, [task.ownerId], {
       source: "task",
       key: `task:${task.id}:owner:${task.ownerId}:${task.updatedAt}`,
-      title: handed ? `${name} handed you a task` : `${name} assigned you a task`,
+      title: alertTitle(name, writer, handed ? " handed you a task" : " assigned you a task"),
       body: task.title,
       href: taskPanelHref(task.id),
       tag: `task:${task.id}`,
@@ -485,7 +493,7 @@ function taskAlerts(db: Db, actor: Actor, before: Task | null, task: Task, prove
     alertMembersAfterCommit(db, actor, [task.createdByUserId], {
       source: "task",
       key: `task:${task.id}:done`,
-      title: `Done by ${name}`,
+      title: `Done by ${alertTitle(name, writer, "", ALERT_TITLE_MAX - 8)}`,
       body: task.title,
       href: `${TASKS_PATH}?view=completed&task=${task.id}`,
       tag: `task:${task.id}`,
@@ -1390,7 +1398,7 @@ export async function addTaskParticipantsInDb(db: Db, caller: UserActor, taskId:
     alertMembersAfterCommit(db, actor, fresh, {
       source: "task",
       key: `task:${taskId}:tagged:${Date.now()}`,
-      title: `${actorName(actor)} tagged you in a task`,
+      title: alertTitle(actorName(actor), actorWriterFor(actor, provenance), " tagged you in a task"),
       body: task.title,
       href: taskPanelHref(taskId, { tagged: true }),
       tag: `task:${taskId}`,
