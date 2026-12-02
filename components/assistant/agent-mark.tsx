@@ -16,7 +16,7 @@ export function AgentMark({ className, size = "sm", decorative = false }: { clas
       aria-label={decorative ? undefined : ORBIT_AGENT_NAME}
       title={decorative ? undefined : ORBIT_AGENT_NAME}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-full bg-[#e9e9e9] text-[#161616]",
+        "inline-flex shrink-0 items-center justify-center rounded-full bg-foreground text-background",
         MARK_SIZES[size],
         className,
       )}
