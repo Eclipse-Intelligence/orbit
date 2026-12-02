@@ -159,7 +159,7 @@ export function chatTargetCount(input: ChatTargetInput) {
   return [input.conversationId, input.person, input.threadId].filter(given).length;
 }
 
-function cleanKey(key: unknown) {
+export function cleanChatKey(key: unknown) {
   if (key === undefined || key === null) return null;
   const trimmed = typeof key === "string" ? key.trim() : "";
   if (!trimmed) throw new CrmError("invalid_input", "Give idempotency_key some text, or leave it out.", 400, { field: "idempotency_key" });
@@ -194,7 +194,7 @@ async function chatTarget(actor: UserActor, input: ChatTargetInput, key: string 
 
 export async function postChat(actor: UserActor, input: ChatTargetInput & { text: unknown; key?: unknown }, options: PostOptions = {}) {
   const body = checkChatPost(input.text, "markdown");
-  const key = cleanKey(input.key);
+  const key = cleanChatKey(input.key);
   const target = await chatTarget(actor, input, key, options);
   const posted = await postMessage(actor, { conversationId: target.conversationId, parentId: target.parentId, body, format: "markdown", clientKey: key ?? undefined }, { charge: target.charge });
   return { posted: !posted.duplicate, duplicate: posted.duplicate, conversationId: posted.message.conversationId, message: chatMessage(posted.message) };
