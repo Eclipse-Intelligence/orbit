@@ -7,17 +7,13 @@ import HoldButton from "@/components/_ui/hold-button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { useComposer } from "@/components/mail/compose-dock";
 import { handTaskToAgentAction } from "@/app/(crm)/tasks/agent";
-import { seesTaskRun, taskRunActive } from "@/lib/assistant/task-run-labels";
+import { rowHandable } from "@/lib/assistant/task-run-labels";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
 import type { Task } from "@/lib/crm/types";
 import MoreIcon from "@/public/assets/images/_common/more.svg";
 import OrbitAgentIcon from "@/public/assets/images/assistant/orbit-agent.svg";
 
 export const HAND_FAILED = "Couldn't hand it to Orbit Agent. Try again.";
-
-export function rowHandable(task: Task, viewerId: string, completed: boolean) {
-  return !completed && !task.completedAt && !task.archivedAt && seesTaskRun(task, viewerId) && !(task.withAgent && taskRunActive(task.withAgent.state));
-}
 
 export default function TaskSpamMenu({ task, onSpam, handFor }: { task: Task; onSpam?: (task: Task) => void; handFor?: string | null }) {
   const [open, setOpen] = useState(false);

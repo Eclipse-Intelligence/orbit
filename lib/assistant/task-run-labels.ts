@@ -116,3 +116,7 @@ export function workingFor(since: string | null, now: number) {
 export function panelHandsOver(panel: { open: boolean; busy: boolean; inThread: boolean; concluding: boolean; handable: boolean }) {
   return panel.open && !panel.busy && !panel.inThread && !panel.concluding && panel.handable;
 }
+
+export function rowHandable(task: RunTask & { completedAt: string | null; archivedAt: string | null; withAgent?: { state: TaskAgentState } | null }, viewerId: string, completed: boolean) {
+  return !completed && !task.completedAt && !task.archivedAt && seesTaskRun(task, viewerId) && !(task.withAgent && taskRunActive(task.withAgent.state));
+}
