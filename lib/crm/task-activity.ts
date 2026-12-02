@@ -1,5 +1,6 @@
 import type { Db } from "@/lib/db/pool";
-import type { ActorKind } from "@/lib/authorship";
+import { ORBIT_AGENT_NAME, type ActorKind } from "@/lib/authorship";
+import { TASK_RUN_EVENT } from "@/lib/assistant/task-run-events";
 import { AUDIT_ACTOR_COLUMNS, auditWho } from "@/lib/crm/audit-actor";
 import { withActor } from "@/lib/crm/context";
 import { notFound } from "@/lib/crm/errors";
@@ -59,6 +60,50 @@ function listWords(words: string[]) {
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
+function clipped(value: unknown, max = 200) {
+  const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+function describeRun(changes: Record<string, unknown>): string | null {
+  const agent = record(changes.agent) ?? {};
+  const said = clipped(agent.said);
+  switch (agent.action) {
+    case "handed":
+      return `Handed this to ${ORBIT_AGENT_NAME}`;
+    case "carried_on":
+      return "Carried on with what it was asked";
+    case "asked":
+      if (agent.kind === "question") return "Asked a question";
+      if (agent.kind === "plan") return "Asked to approve a plan";
+      return "Asked for approval";
+    case "approved":
+      return "Approved it";
+    case "answered":
+      return "Answered it";
+    case "cancelled":
+      return said ? `Cancelled it in the discussion: ${said}` : "Cancelled it";
+    case "offered":
+      return "Offered to close the task";
+    case "closed":
+      return "Closed it";
+    case "kept_open":
+      return "Chose Not yet";
+    case "finished":
+      return "Finished";
+    case "failed":
+      return "Couldn't finish";
+    case "offline":
+      return "Stopped: Mac offline";
+    case "stopped":
+      return `Stopped ${ORBIT_AGENT_NAME}`;
+    case "posted_summary":
+      return `Posted ${ORBIT_AGENT_NAME}'s summary to the discussion`;
+    default:
+      return null;
+  }
+}
+
 function movedText(changes: Record<string, unknown>, after: Record<string, unknown>) {
   const to = typeof after.columnName === "string" && after.columnName.trim() ? after.columnName.trim() : taskStatusLabel(after.status);
   const removed = record(changes.before)?.columnName;
@@ -80,6 +125,8 @@ function describe(row: AuditRow, names: Map<string, string>): string | null {
       return "Archived it";
     case "task.undone":
       return "Undid a change";
+    case TASK_RUN_EVENT:
+      return describeRun(changes);
     case "task.participant_added":
       return `Tagged ${name(record(changes.participant)?.userId)}`;
     case "task.participant_removed":
@@ -145,7 +192,11 @@ export async function taskActivityInDb(db: Db, actor: Actor, taskId: string, lim
     );
     for (const person of people.rows) names.set(person.id, person.name);
   }
+  const closedByAgentOffer = new Set(
+    result.rows.filter((row) => row.event_type === TASK_RUN_EVENT && record(record(row.changes)?.agent)?.action === "closed").map((row) => new Date(row.created_at).getTime()),
+  );
   return result.rows.flatMap((row) => {
+    if (row.event_type === "task.completed" && closedByAgentOffer.has(new Date(row.created_at).getTime())) return [];
     const text = describe(row, names);
     if (!text) return [];
     const { kind, who, askedBy } = auditWho(row);

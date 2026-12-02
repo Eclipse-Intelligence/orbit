@@ -62,6 +62,7 @@ import { assertScope } from "@/lib/crm/scopes";
 import { addTaskParticipantsInDb } from "@/lib/crm/tasks";
 import type { Provenance, UserActor } from "@/lib/crm/types";
 import { toolSource } from "@/lib/assistant/source";
+import { isAgentMentionId } from "@/lib/assistant/agent-mention";
 import { cleanFormat, formatMentions, usesRoomMention, type ChatFormat } from "@/lib/chat/markdown";
 import { previewUrls } from "@/lib/chat/links";
 import { siteOrigin } from "@/lib/site-url";
@@ -383,7 +384,7 @@ function cleanBody(body: unknown, options: { allowEmpty?: boolean } = {}) {
 
 function memberMentions(body: string, format: ChatFormat, everyone = false) {
   const ids = formatMentions(body, format)
-    .filter((mention) => mention.kind === "member" && isUuid(mention.id) && mention.id !== ROOM_SENTINEL)
+    .filter((mention) => mention.kind === "member" && isUuid(mention.id) && mention.id !== ROOM_SENTINEL && !isAgentMentionId(mention.id))
     .map((mention) => mention.id.toLowerCase());
   const unique = [...new Set(ids), ...(everyone ? [ROOM_SENTINEL] : [])];
   if (unique.length > MENTION_MAX) throw new CrmError("invalid_input", "Tag up to 50 people in one message.", 400, { field: "body" });
@@ -1414,11 +1415,13 @@ export async function postMessage(
       if (before) return before;
       await options.charge();
     }
-    return await withActor(actor, async (db) => {
+    let taskId: string | null = null;
+    const post = await withActor(actor, async (db) => {
       const conversation = await readConversation(db, actor, conversationId);
       const earlier = await existingPost(db, actor, clientKey, conversationId, parentId, repeatCheck);
       if (earlier) return earlier;
       writable(conversation);
+      taskId = conversation.kind === "task" ? (conversation.task_id ?? null) : null;
       if (quotedId) await checkQuotable(db, conversation, quotedId);
       await checkRoomMention(db, conversation, parentId, body, format, roomMention);
       const tagged = await tagFromDiscussion(db, actor, conversation, peopleMentioned(mentions), writer);
@@ -1457,6 +1460,18 @@ export async function postMessage(
       if (options.linkPreviews && !via && !options.charge && previewUrls(body, format, siteOrigin()).length > 0) schedulePreviews(db, actor, message.id, options.linkPreviews);
       return { message, root, duplicate: false };
     });
+    if (!taskId || post.duplicate) return post;
+    const { taskDiscussionPosted } = await import("@/lib/assistant/task-talk");
+    const heard = await taskDiscussionPosted(actor, {
+      taskId,
+      message: post.message,
+      body,
+      format,
+      writer,
+      quoted: quotedId !== null,
+      workflow: Boolean(options.viaWorkflowId),
+    });
+    return heard ? { ...post, agentNotice: heard } : post;
   } catch (error) {
     chatFailure(error);
   }

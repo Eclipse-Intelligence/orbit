@@ -55,6 +55,7 @@ export const WEBHOOK_EVENTS = [
   "task.participant_added",
   "task.participant_removed",
   "task.checklist_changed",
+  "task.orbit_agent",
   "task_column.created",
   "task_column.updated",
   "task_column.removed",

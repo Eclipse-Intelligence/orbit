@@ -1205,7 +1205,7 @@ async function stoppedTurn(actor: UserActor, conversation: ConversationRow) {
 async function answerWaiting(actor: UserActor, conversationId: string, deadline: number, fetchImpl?: typeof fetch) {
   if (!(await steersReady(actor, conversationId))) return false;
   const conversation = await withActor(actor, (db) => readConversation(db, actor, conversationId));
-  if (conversation.email) return false;
+  if (conversation.email || conversation.task_id) return false;
   return runTurns(actor, conversation, () => undefined, { deadline, detach: true, fetchImpl }, "steers");
 }
 

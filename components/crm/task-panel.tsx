@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
-import { panelHandsOver, taskRunActive } from "@/lib/assistant/task-run-labels";
+import { AGENT_CANCEL_HINT, panelHandsOver, taskRunActive } from "@/lib/assistant/task-run-labels";
+import { addressesAgent } from "@/lib/assistant/agent-mention";
 import { onToast, Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { DiscussionComposer, DiscussionMessages, DiscussionNotice, DiscussionProvider, DiscussionThread, holdEscape } from "@/components/chat/discussion";
 import { useDiscussion } from "@/components/chat/use-discussion";
@@ -120,6 +121,7 @@ function focusedElement() {
 
 function TaskPanelBody({ task, viewer, members, tagged, completed = false, onComplete, onReopen, onSpam, onClose, instant, modal, outcome = null, outcomeHandlers, looksDone = null, closedAfter = null, looksDoneHandlers, recordNotes = true, returnTo = null, open }: PanelProps & { instant: boolean; modal: boolean; open: boolean }) {
   const router = useRouter();
+  const sentToAgent = useRef<() => void>(() => undefined);
   const discussion = useDiscussion(
     "task",
     task.id,
@@ -127,6 +129,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
     {
       onSent: (message) => {
         if (message.mentions.length > 0) router.refresh();
+        if (addressesAgent(message.body, message.format)) sentToAgent.current();
       },
     },
   );
@@ -156,6 +159,23 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   const agentRun = useTaskRun(task, viewer.id);
   const agent = done ? null : agentOf(task, agentRun, viewer);
   const agentHasIt = Boolean(agent && taskRunActive(agent.state));
+  const talksToAgent = !done && !outcome && (agentHasIt || handable(task, done, agentRun));
+  const cardWaiting = agentRun.enabled && agentRun.run?.state === "needs_you";
+  const runState = agentRun.run?.state ?? null;
+  const lastRunState = useRef(runState);
+  const reloadExtras = extras.reload;
+  useEffect(() => {
+    if (lastRunState.current === runState) return;
+    lastRunState.current = runState;
+    reloadExtras();
+  }, [runState, reloadExtras]);
+  useLayoutEffect(() => {
+    sentToAgent.current = () => {
+      agentRun.reload();
+      extras.reload();
+      router.refresh();
+    };
+  });
   const [openedAt] = useState(() => Date.now());
   const [columnId, setColumnId] = useState(task.columnId);
   const [seenColumn, setSeenColumn] = useState(task.columnId);
@@ -448,11 +468,12 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
               )}
               <DiscussionNotice discussion={discussion} />
               {thread ? (
-                <DiscussionComposer key={thread} discussion={discussion} parentId={thread} autoFocus onEscape={discussion.context.closeThread} />
+                <DiscussionComposer key={thread} discussion={discussion} parentId={thread} autoFocus onEscape={discussion.context.closeThread} agentMention={talksToAgent} />
               ) : (
-                <DiscussionComposer discussion={discussion} />
+                <DiscussionComposer discussion={discussion} agentMention={talksToAgent} />
               )}
-              {team && !thread && <p className="caption-style text-subtle px-1">Tagging someone gives them access to this task and its discussion.</p>}
+              {cardWaiting && <p className="caption-style text-subtle px-1">{AGENT_CANCEL_HINT}</p>}
+              {team && !thread && !cardWaiting && <p className="caption-style text-subtle px-1">Tagging someone gives them access to this task and its discussion.</p>}
             </div>
           </div>
           {error && (

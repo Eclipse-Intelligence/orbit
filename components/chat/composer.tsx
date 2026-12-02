@@ -229,6 +229,7 @@ export function ComposerBox({
   onKeyDown,
   onBlur,
   roomMention,
+  agentMention,
   historyKey,
 }: {
   id: string;
@@ -255,6 +256,7 @@ export function ComposerBox({
   onKeyDown?: (event: KeyboardEvent) => void;
   onBlur?: () => void;
   roomMention?: boolean;
+  agentMention?: boolean;
   historyKey?: string;
 }) {
   const { viewer, emoji: emojiPrefs } = useChat();
@@ -461,6 +463,7 @@ export function ComposerBox({
               ariaLabel={label}
               autoFocus={autoFocus}
               roomMention={roomMention}
+              agentMention={agentMention}
               historyKey={historyKey}
               onChange={onChange}
               onSubmit={onSubmit}
@@ -554,6 +557,7 @@ export default function Composer({
   onEscape,
   onTyping,
   roomMention,
+  agentMention,
 }: {
   id: string;
   conversationId: string;
@@ -575,6 +579,7 @@ export default function Composer({
   onEscape?: () => void;
   onTyping?: (typing: boolean) => void;
   roomMention?: boolean;
+  agentMention?: boolean;
 }) {
   const { viewer } = useChat();
   const input = useRef<ChatInputHandle>(null);
@@ -739,6 +744,7 @@ export default function Composer({
         over={over}
         composer
         roomMention={roomMention}
+        agentMention={agentMention}
         historyKey={key}
         actions={sendButton(false)}
         phoneAction={sendButton(true)}

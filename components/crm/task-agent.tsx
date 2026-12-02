@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import { Textarea } from "@/components/_ui/textarea";
 import { AgentCard } from "@/components/assistant/assistant-dock";
 import Markdown from "@/components/assistant/markdown";
 import { AgentMark } from "@/components/assistant/agent-mark";
@@ -20,9 +21,10 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
+import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunText } from "@/components/crm/task-run-chip";
 import type { Task, TaskWithAgent } from "@/lib/crm/types";
+import { cn } from "@/lib/utils";
 import OrbitAgentIcon from "@/public/assets/images/assistant/orbit-agent.svg";
 import StopIcon from "@/public/assets/images/assistant/stop.svg";
 
@@ -96,7 +98,7 @@ export function useTaskRun(task: Task, viewerId: string) {
   const hand = useCallback(() => void perform(() => handTaskToAgentAction(taskId), "Couldn't hand it to Orbit Agent. Try again.", true), [perform, taskId]);
   const stop = useCallback(() => void perform(() => stopTaskRunAction(taskId), "Couldn't stop Orbit Agent. Try again.", true), [perform, taskId]);
   const dismiss = useCallback(() => void perform(() => dismissTaskRunAction(taskId), "Couldn't dismiss it. Try again.", true), [perform, taskId]);
-  return { run, loaded, error: actionError ?? loadError, setError, act, enabled, busy, perform, hand, stop, dismiss };
+  return { run, loaded, error: actionError ?? loadError, setError, act, enabled, busy, perform, hand, stop, dismiss, reload: load };
 }
 
 export type TaskRunControl = ReturnType<typeof useTaskRun>;
@@ -150,9 +152,14 @@ function HandButton({ control }: { control: TaskRunControl }) {
 
 const TRAIL = "inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4 [@media(pointer:coarse)]:gap-y-4 [@media(pointer:coarse)]:pl-2.5";
 
+function RunLine({ text, tone = "subtle" }: { text: string; tone?: "subtle" | "danger" }) {
+  return <span className={cn("caption-style basis-full [overflow-wrap:anywhere]", tone === "danger" ? "text-danger" : "text-subtle")}>{text}</span>;
+}
+
 export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAgent; control: TaskRunControl; viewerId: string }) {
   const working = agent.state === "working";
   const now = useNow(working);
+  const step = working && control.enabled ? control.run?.step : null;
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4 [@media(pointer:coarse)]:gap-y-4">
       <span className="text-soft inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-white/[0.06] pr-2.5 pl-1.5 text-[12.5px] leading-none">
@@ -167,6 +174,7 @@ export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAge
           <StopIcon aria-hidden className="size-3.5" />
         </Button>
       )}
+      {step && <RunLine text={`${step}…`} />}
     </span>
   );
 }
@@ -174,6 +182,7 @@ export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAge
 export function AgentAssigneeTrail({ task, done, agent, control, viewerId }: { task: Task; done: boolean; agent: TaskWithAgent | null; control: TaskRunControl; viewerId: string }) {
   const canHand = handable(task, done, control);
   const ended = !done && control.enabled && agent && (agent.state === "failed" || agent.state === "offline" || agent.state === "stopped");
+  const reason = ended && control.run && control.run.state === agent.state ? control.run.reason : null;
   if (!canHand && !agent) return null;
   return (
     <span className={TRAIL}>
@@ -195,7 +204,62 @@ export function AgentAssigneeTrail({ task, done, agent, control, viewerId }: { t
           Dismiss
         </Button>
       )}
+      {reason && <RunLine text={reason} tone={agent?.state === "failed" ? "danger" : "subtle"} />}
     </span>
+  );
+}
+
+function RunSummary({ taskId, output, busy, perform }: { taskId: string; output: { id: string; text: string }; busy: boolean; perform: TaskRunControl["perform"] }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const fieldId = useId();
+  const text = draft ?? output.text;
+  const tooLong = text.trim().length > SUMMARY_TEXT_MAX;
+  const parts = text.trim() && !tooLong ? summaryParts(text).length : 0;
+  return (
+    <div className="flex flex-col gap-2 rounded-xl bg-white/[0.04] p-3">
+      <h3 className="eyebrow-style text-subtle">Only you can see this</h3>
+      {draft === null ? (
+        <div className="max-h-80 overflow-y-auto text-[13.5px]">
+          <Markdown text={output.text} />
+        </div>
+      ) : (
+        <>
+          <label htmlFor={fieldId} className="sr-only">
+            Summary
+          </label>
+          <Textarea id={fieldId} value={draft} disabled={busy} autoFocus onChange={(event) => setDraft(event.target.value)} className="max-h-80 min-h-32 text-[13.5px]" />
+        </>
+      )}
+      {tooLong && (
+        <p role="alert" className="caption-style text-danger">
+          {SUMMARY_TOO_LONG}
+        </p>
+      )}
+      {parts > 1 && <p className="caption-style text-subtle">Over {SUMMARY_PART_MAX.toLocaleString("en-GB")} characters, so it posts as {parts} comments.</p>}
+      <div className="flex flex-wrap gap-1.5 [@media(pointer:coarse)]:gap-3">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || parts === 0}
+          onClick={() => void perform(() => postTaskRunOutputAction(taskId, output.id, draft), "Couldn't post it. Try again.", true)}
+          className="hit"
+        >
+          Post to discussion
+        </Button>
+        {draft === null ? (
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => setDraft(output.text)} className="hit">
+            Edit
+          </Button>
+        ) : (
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => setDraft(null)} className="hit">
+            Cancel
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform(() => dismissTaskRunOutputAction(taskId, output.id), "Couldn't dismiss it. Try again.")} className="hit">
+          Dismiss
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -220,7 +284,7 @@ export default function TaskAgent({ task, done, control }: { task: Task; done: b
       {outdated && <p className="caption-style text-subtle">{UPDATE_FOR_TASKS}</p>}
       {asleep && <p className="caption-style text-subtle">{MAC_NOT_RUNNING}</p>}
       {run?.cards.map((card) => (
-        <AgentCard key={card.id} action={card} onAnswer={answer} />
+        <AgentCard key={card.id} action={card} onAnswer={answer} reasons />
       ))}
       {offer && (
         <div role="group" aria-label="Looks done" className="bg-success/[0.08] flex flex-col gap-2 rounded-xl p-3">
@@ -238,22 +302,7 @@ export default function TaskAgent({ task, done, control }: { task: Task; done: b
           </div>
         </div>
       )}
-      {run?.output && (
-        <div className="flex flex-col gap-2 rounded-xl bg-white/[0.04] p-3">
-          <h3 className="eyebrow-style text-subtle">Only you can see this</h3>
-          <div className="max-h-80 overflow-y-auto text-[13.5px]">
-            <Markdown text={run.output.text} />
-          </div>
-          <div className="flex flex-wrap gap-1.5 [@media(pointer:coarse)]:gap-3">
-            <Button variant="secondary" size="sm" disabled={busy} onClick={() => void perform(() => postTaskRunOutputAction(task.id, run.output!.id), "Couldn't post it. Try again.", true)} className="hit">
-              Post to discussion
-            </Button>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform(() => dismissTaskRunOutputAction(task.id, run.output!.id), "Couldn't dismiss it. Try again.")} className="hit">
-              Dismiss
-            </Button>
-          </div>
-        </div>
-      )}
+      {run?.output && <RunSummary key={run.output.id} taskId={task.id} output={run.output} busy={busy} perform={perform} />}
       {error && (
         <p role="alert" className="caption-style text-danger">
           {error}

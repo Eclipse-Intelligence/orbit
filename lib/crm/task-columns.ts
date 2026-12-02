@@ -1,4 +1,5 @@
 import type { Db } from "@/lib/db/pool";
+import { noteRunsMovedByColumnRemoval } from "@/lib/assistant/task-run-notes";
 import { query } from "@/lib/db/pool";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, isPgError, notFound } from "@/lib/crm/errors";
@@ -212,5 +213,6 @@ export async function removeTaskColumn(actor: UserActor, id: string): Promise<Ta
     if (isPgError(error) && error.code === "22023") throw new CrmError("invalid_input", error.message, 400);
     throw error;
   }
+  await noteRunsMovedByColumnRemoval(actor.workspaceId, id).catch((error) => console.error("Couldn't tell Orbit Agent about the removed column", error instanceof Error ? error.message : error));
   return listTaskColumns(actor);
 }

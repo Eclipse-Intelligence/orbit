@@ -128,12 +128,14 @@ export function DiscussionComposer({
   autoFocus,
   onEscape,
   noun = "comment",
+  agentMention,
 }: {
   discussion: Discussion;
   parentId?: string | null;
   autoFocus?: boolean;
   onEscape?: () => void;
   noun?: "comment" | "note";
+  agentMention?: boolean;
 }) {
   const { viewer, setEditing } = useChat();
   const messages = parentId ? (discussion.thread?.timeline.messages ?? []) : (discussion.timeline?.messages ?? []);
@@ -155,6 +157,7 @@ export function DiscussionComposer({
       autoFocus={autoFocus}
       disabled={prompting || (Boolean(parentId) && (!root || Boolean(root.deletedAt && root.replyCount === 0)))}
       onEscape={onEscape}
+      agentMention={agentMention}
       uploadTo={discussion.ensureConversation}
       onSend={(text, mentions, attachments) =>
         discussion.context.send({
