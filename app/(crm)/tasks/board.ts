@@ -11,10 +11,10 @@ import { isUuid } from "@/lib/crm/mutate";
 import { taskActivity, type TaskActivityItem } from "@/lib/crm/task-activity";
 import { changeTaskChecklist, readTaskChecklist, type ChecklistChange } from "@/lib/crm/task-checklist";
 import { setTaskLayout } from "@/lib/crm/task-layout";
-import { isTaskStatus } from "@/lib/crm/task-status";
+import { addTaskColumn, listTaskColumns, moveTaskColumn, removeTaskColumn, renameTaskColumn } from "@/lib/crm/task-columns";
 import { TASKS_PATH } from "@/lib/crm/task-views";
 import { updateTask } from "@/lib/crm/tasks";
-import type { Task, TaskChecklistItem, TaskLayout, TaskStatus, UserActor } from "@/lib/crm/types";
+import type { Task, TaskBoardColumn, TaskChecklistItem, TaskLayout, UserActor } from "@/lib/crm/types";
 import { taskActorOrError } from "@/lib/crm/workspaces";
 
 const SESSION_ENDED = "Sign in again.";
@@ -48,21 +48,51 @@ function refresh() {
 
 export type MoveResult = { task?: Task; error?: string; shown?: boolean };
 
-export async function setTaskStatusAction(id: string, status: TaskStatus, options: { reopen?: boolean } = {}): Promise<MoveResult> {
-  if (!isUuid(String(id)) || !isTaskStatus(status)) return { error: "Couldn't move the task. Try again." };
+export async function moveTaskToColumnAction(id: string, columnId: string, options: { reopen?: boolean } = {}): Promise<MoveResult> {
+  if (!isUuid(String(id)) || !isUuid(String(columnId))) return { error: "Couldn't move the task. Try again." };
   const user = await getUserActor();
   if (!user) return { error: SESSION_ENDED, shown: true };
   const resolved = await taskActorOrError(user, id);
   if (!resolved.actor) return { error: resolved.error };
   try {
-    const result = await updateTask(resolved.actor, id, { status, ...(options.reopen === true ? { completed: false } : {}) }, { provenance: { operation: "move_task", source: "web" } });
+    const result = await updateTask(resolved.actor, id, { column: columnId, ...(options.reopen === true ? { completed: false } : {}) }, { provenance: { operation: "move_task", source: "web" } });
     pushLater(resolved.actor, id);
     refresh();
     return { task: result.body.task };
   } catch (error) {
-    if (error instanceof CrmError && (error.status === 403 || error.status === 400)) return { error: error.message, shown: true };
+    if (error instanceof CrmError && (error.status === 403 || error.status === 400 || error.status === 409)) return { error: error.message, shown: true };
     return { error: actionError(error).error ?? "Couldn't move the task. Try again." };
   }
+}
+
+export type ColumnsResult = { columns?: TaskBoardColumn[]; error?: string };
+
+async function changeColumns(change: (user: UserActor) => Promise<TaskBoardColumn[]>, failed: string): Promise<ColumnsResult> {
+  const user = await getUserActor();
+  if (!user) return { error: SESSION_ENDED };
+  try {
+    const columns = await change(user);
+    revalidatePath(TASKS_PATH);
+    return { columns };
+  } catch (error) {
+    return { error: actionError(error).error ?? failed };
+  }
+}
+
+export async function addTaskColumnAction(name: string, index?: number): Promise<ColumnsResult> {
+  return changeColumns((user) => addTaskColumn(user, { name, index }), "Couldn't add the column. Try again.");
+}
+
+export async function renameTaskColumnAction(id: string, name: string): Promise<ColumnsResult> {
+  return changeColumns((user) => renameTaskColumn(user, String(id), name), "Couldn't rename the column. Try again.");
+}
+
+export async function moveTaskColumnAction(id: string, index: number): Promise<ColumnsResult> {
+  return changeColumns((user) => moveTaskColumn(user, String(id), Number(index)), "Couldn't move the column. Try again.");
+}
+
+export async function removeTaskColumnAction(id: string): Promise<ColumnsResult> {
+  return changeColumns((user) => removeTaskColumn(user, String(id)), "Couldn't remove the column. Try again.");
 }
 
 export async function changeTaskChecklistAction(taskId: string, change: ChecklistChange): Promise<{ checklist?: TaskChecklistItem[]; error?: string }> {
@@ -78,14 +108,15 @@ export async function changeTaskChecklistAction(taskId: string, change: Checklis
   }
 }
 
-export async function taskPanelExtrasAction(taskId: string): Promise<{ checklist?: TaskChecklistItem[]; activity?: TaskActivityItem[]; error?: string }> {
+export async function taskPanelExtrasAction(taskId: string): Promise<{ checklist?: TaskChecklistItem[]; activity?: TaskActivityItem[]; columns?: TaskBoardColumn[]; error?: string }> {
   if (!isUuid(String(taskId))) return { error: "Couldn't load the task. Try again." };
   const resolved = await taskActor(taskId);
   if (!resolved.actor) return { error: resolved.error };
   try {
     const checklist = await readTaskChecklist(resolved.actor, taskId);
     const activity = await taskActivity(resolved.actor, taskId);
-    return { checklist, activity };
+    const columns = await listTaskColumns(resolved.actor);
+    return { checklist, activity, columns };
   } catch (error) {
     return { error: actionError(error).error ?? "Couldn't load the task. Try again." };
   }

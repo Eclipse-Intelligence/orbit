@@ -310,6 +310,7 @@ const taskWriteSchema = z
     docIds: z.array(z.uuid()).max(20).nullable().optional(),
     completed: z.boolean().optional(),
     status: z.enum(TASK_STATUSES).optional(),
+    column: z.string().trim().min(1).max(200).optional(),
   })
   .strict();
 
@@ -558,6 +559,8 @@ export function taskQueryFromSearchParams(params: URLSearchParams): TaskListQuer
   if (view && (TASK_VIEWS as readonly string[]).includes(view)) query.view = view as TaskView;
   const status = params.get("status");
   if (status && (TASK_STATUSES as readonly string[]).includes(status)) query.status = status as TaskStatus;
+  const column = params.get("column")?.trim();
+  if (column) query.column = column.slice(0, 200);
   if (params.get("include_archived") === "true") query.includeArchived = true;
   return { ...query, ...paging(params) };
 }

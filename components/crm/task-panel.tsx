@@ -24,12 +24,10 @@ import type { Viewer } from "@/components/crm/viewer";
 import { isRepeating, RepeatEarlier, runsSeries, SkipButton } from "@/components/crm/task-repeat";
 import TaskDocs, { othersSeeTask } from "@/components/crm/task-docs";
 import { untagTaskAction } from "@/app/(crm)/discussions";
-import { setTaskStatusAction, type MoveResult } from "@/app/(crm)/tasks/board";
+import { moveTaskToColumnAction, type MoveResult } from "@/app/(crm)/tasks/board";
 import FilterChip from "@/components/_ui/filter-chip";
 import { TaskActivity, TaskChecklist, useTaskExtras } from "@/components/crm/task-checklist";
 import { moveError, moveFailed } from "@/components/crm/task-board";
-import { TASK_STATUS_LABELS } from "@/lib/crm/task-status";
-import { TASK_STATUSES, type TaskStatus } from "@/lib/crm/types";
 import type { Task } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 import { usePageFocus } from "@/stores/page-context-store";
@@ -156,21 +154,22 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   const agentRun = useTaskRun(task, viewer.id);
   const agent = done ? null : agentOf(task, agentRun, viewer);
   const [openedAt] = useState(() => Date.now());
-  const [status, setStatus] = useState<TaskStatus>(task.status);
-  const [seenStatus, setSeenStatus] = useState(task.status);
-  if (seenStatus !== task.status) {
-    setSeenStatus(task.status);
-    setStatus(task.status);
+  const [columnId, setColumnId] = useState(task.columnId);
+  const [seenColumn, setSeenColumn] = useState(task.columnId);
+  if (seenColumn !== task.columnId) {
+    setSeenColumn(task.columnId);
+    setColumnId(task.columnId);
   }
+  const columns = extras.columns && extras.columns.length > 0 ? extras.columns : [{ id: task.columnId, name: task.columnName, kind: task.status, position: 0 }];
 
-  async function changeStatus(next: TaskStatus) {
-    if (!canChange || next === status) return;
-    const previous = status;
-    setStatus(next);
+  async function changeColumn(next: string) {
+    if (!canChange || next === columnId) return;
+    const previous = columnId;
+    setColumnId(next);
     setError(null);
-    const result = await setTaskStatusAction(task.id, next).catch((): MoveResult => ({ error: moveFailed(task.title) }));
+    const result = await moveTaskToColumnAction(task.id, next).catch((): MoveResult => ({ error: moveFailed(task.title) }));
     if (result.error) {
-      setStatus(previous);
+      setColumnId(previous);
       setError(moveError(task.title, result));
       return;
     }
@@ -334,17 +333,17 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     <TaskTitleField details={details} colleagues={colleagues} viewerId={viewer.id} docWarn={othersSeeTask(task, viewer.id, tagged)} />
                   </div>
                   {!done && (
-                    <div role="group" aria-label="Status" className="flex flex-wrap items-center gap-1">
-                      {TASK_STATUSES.map((option) => (
+                    <div role="group" aria-label="Column" className="flex flex-wrap items-center gap-1">
+                      {columns.map((option) => (
                         <FilterChip
-                          key={option}
-                          active={status === option}
-                          aria-pressed={status === option}
-                          disabled={!canChange && status !== option}
-                          onClick={() => void changeStatus(option)}
+                          key={option.id}
+                          active={columnId === option.id}
+                          aria-pressed={columnId === option.id}
+                          disabled={!canChange && columnId !== option.id}
+                          onClick={() => void changeColumn(option.id)}
                           className="hit"
                         >
-                          {TASK_STATUS_LABELS[option]}
+                          {option.name}
                         </FilterChip>
                       ))}
                     </div>

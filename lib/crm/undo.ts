@@ -144,6 +144,7 @@ const FIELDS: Record<EntityType, Record<string, string>> = {
     docIds: "Docs",
     completedAt: "Done",
     status: "Status",
+    columnId: "Column",
   },
 };
 
@@ -158,7 +159,7 @@ const UPDATE_EVENTS: Record<string, EntityType> = {
 };
 
 const RELATIONSHIP_FIELDS = new Set(["relationshipOverride", "relationshipOverrideReason"]);
-const ID_FIELDS = new Set(["ownerId", "companyId", "contactId", "primaryContactId", "opportunityId"]);
+const ID_FIELDS = new Set(["ownerId", "companyId", "contactId", "primaryContactId", "opportunityId", "columnId"]);
 const DATE_FIELDS = new Set(["dueAt", "completedAt", "archivedAt", "expectedCloseDate"]);
 const DATE_TIME_FIELDS = new Set(["occurredAt"]);
 const TIMING_DETAILS = new Set(["dueHasTime", "scheduledBy"]);
@@ -333,6 +334,8 @@ async function namesFor(db: Db, workspaceId: string, ids: Set<string>) {
      union all
      select id, name from crm.opportunities where workspace_id = $2 and id = any($1::uuid[])
      union all
+     select id, name from crm.task_columns where workspace_id = $2 and id = any($1::uuid[])
+     union all
      select p.id, coalesce(nullif(trim(p.full_name), ''), p.email) from crm.profiles p
        join crm.workspace_members m on m.user_id = p.id and m.workspace_id = $2
        where p.id = any($1::uuid[])`,
@@ -434,7 +437,12 @@ function restoreFields(
   seriesLinks: Record<string, unknown> | null = null,
 ) {
   const plain = fields.filter((field) => !RELATIONSHIP_FIELDS.has(field) && field !== "completedAt");
-  const write = Object.fromEntries(plain.map((field) => [field, before[field] ?? null]));
+  const write: Record<string, unknown> = Object.fromEntries(plain.map((field) => [field, before[field] ?? null]));
+  if (entity === "task" && "columnId" in write) {
+    if (typeof write.columnId === "string") write.column = write.columnId;
+    delete write.columnId;
+    delete write.status;
+  }
   return async () => {
     if (plain.length > 0) {
       if (entity === "company") await updateCompanyInDb(db, actor, id, write as CompanyWrite, provenance);
@@ -623,13 +631,13 @@ async function describeEvent(
     run = restoreActivityFields(db, actor, event.entity_id, fields.before, fields.fields, changes, provenance);
   } else if (updateEntity && updateEntity !== "activity" && fields && fields.fields.every((field) => field in FIELDS[updateEntity])) {
     const labels = FIELDS[updateEntity];
-    const onlyCompletion = updateEntity === "task" && fields.fields.includes("completedAt") && fields.fields.every((field) => field === "completedAt" || field === "status");
+    const onlyCompletion = updateEntity === "task" && fields.fields.includes("completedAt") && fields.fields.every((field) => field === "completedAt" || field === "status" || field === "columnId");
     if (onlyCompletion) {
       const done = Boolean(fields.after.completedAt);
       summary = done ? `Marked task ${entityName} done` : `Reopened task ${entityName}`;
       restores = done ? `Reopens ${entityName}.` : `Marks ${entityName} done again.`;
     } else {
-      const shown = fields.fields.filter((field) => !TIMING_DETAILS.has(field) || !fields.fields.includes("dueAt"));
+      const shown = fields.fields.filter((field) => (!TIMING_DETAILS.has(field) || !fields.fields.includes("dueAt")) && (field !== "status" || !fields.fields.includes("columnId")));
       const parts = shown.map(
         (field) => `${labels[field]} from ${shownValue(field, fields.before[field], names)} to ${shownValue(field, fields.after[field], names)}`,
       );

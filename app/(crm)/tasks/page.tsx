@@ -74,7 +74,7 @@ export default async function TasksPage({
       counts={counts}
       tasks={listed}
       layout={layout}
-      board={board ? { companyTags: board.companyTags, more: board.more } : null}
+      board={board ? { columns: board.columns, companyTags: board.companyTags, more: board.more } : null}
       companies={due.companies}
       clickup={clickup}
       now={requestTime()}

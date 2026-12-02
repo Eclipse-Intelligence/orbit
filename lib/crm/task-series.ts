@@ -1463,7 +1463,7 @@ function currentWrite(task: Task, input: TaskWrite, future: boolean): TaskWrite 
   return write;
 }
 
-const UNSTARTED_REFUSED = ["mailThreadKey", "docIds", "completed", "scheduledBy", "status"] as const;
+const UNSTARTED_REFUSED = ["mailThreadKey", "docIds", "completed", "scheduledBy", "status", "column"] as const;
 
 async function editUnstarted(db: Db, actor: Actor, row: SeriesRow, anchor: Task, given: TaskWrite, provenance: Provenance, chained = false) {
   const input: TaskWrite = { ...given };
@@ -1548,7 +1548,7 @@ async function editAll(db: Db, actor: Actor, row: SeriesRow, task: Task, given: 
   await recordAudit(db, actor, "task_series.updated", "task", task.id, provenance, await seriesAudit(db, row, after, { scope: "all", resetChanges: reset }));
 }
 
-const FOLLOWING_REFUSED = ["docIds", "mailThreadKey", "completed", "status"] as const;
+const FOLLOWING_REFUSED = ["docIds", "mailThreadKey", "completed", "status", "column"] as const;
 
 async function chosenLinks(db: Db, row: SeriesRow, input: TaskWrite) {
   const followed = await currentLinksInDb(db, row.workspace_id, { companyId: row.company_id, contactId: row.contact_id, opportunityId: row.opportunity_id });

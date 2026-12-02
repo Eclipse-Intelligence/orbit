@@ -59,6 +59,13 @@ function listWords(words: string[]) {
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
+function movedText(changes: Record<string, unknown>, after: Record<string, unknown>) {
+  const to = typeof after.columnName === "string" && after.columnName.trim() ? after.columnName.trim() : taskStatusLabel(after.status);
+  const removed = record(changes.before)?.columnName;
+  if (changes.columnRemoved === true && typeof removed === "string" && removed) return `Moved it to ${to} when ${removed} was removed`;
+  return `Moved it to ${to}`;
+}
+
 function describe(row: AuditRow, names: Map<string, string>): string | null {
   const changes = record(row.changes) ?? {};
   const name = (id: unknown) => (typeof id === "string" ? (names.get(id) ?? "a former member") : "nobody");
@@ -92,9 +99,9 @@ function describe(row: AuditRow, names: Map<string, string>): string | null {
       const after = record(changes.after) ?? {};
       const parts: string[] = [];
       if (fields.includes("archivedAt")) parts.push("Restored it");
-      if (fields.includes("status")) parts.push(`Moved it to ${taskStatusLabel(after.status)}`);
+      if (fields.includes("status") || fields.includes("columnId")) parts.push(movedText(changes, after));
       if (fields.includes("ownerId")) parts.push(after.ownerId ? `Assigned it to ${name(after.ownerId)}` : "Unassigned it");
-      const other = fields.filter((field) => field !== "status" && field !== "ownerId" && field !== "archivedAt" && !TIMING.has(field)).map((field) => FIELD_WORDS[field] ?? null).filter((word): word is string => Boolean(word));
+      const other = fields.filter((field) => field !== "status" && field !== "columnId" && field !== "ownerId" && field !== "archivedAt" && !TIMING.has(field)).map((field) => FIELD_WORDS[field] ?? null).filter((word): word is string => Boolean(word));
       if (other.length > 0) parts.push(`Changed ${listWords([...new Set(other)])}`);
       if (parts.length === 0) return fields.length > 0 ? "Changed the time" : null;
       return parts.map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(", ");

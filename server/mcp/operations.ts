@@ -136,7 +136,7 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
   server.registerTool(
     "update_next_action",
     {
-      description: "Update a task. Omitted fields stay unchanged. dueDate makes it date only; dueAt gives it a time. completed true marks it done. status moves an open task between todo, doing and waiting (its column on the Tasks board); a done task needs completed false with the status to reopen into it (a status alone is refused), and reopening without one sets it back to todo. Only the assignee and the creator can change status. ownerId reassigns it; the assignee can hand it on and stays tagged. companyId, contactId and opportunityId relink it (null takes a link off); look the record up first, and pass companyId too when the person or opportunity is at another company.",
+      description: "Update a task. Omitted fields stay unchanged. dueDate makes it date only; dueAt gives it a time. completed true marks it done. status moves an open task between todo, doing and waiting (its column on the Tasks board), and column moves it to any column by name or id (list_task_columns); a done task needs completed false with the status or column to reopen into it (a status alone is refused), and reopening without one sets it back to To do. Only the assignee and the creator can change the column. ownerId reassigns it; the assignee can hand it on and stays tagged. companyId, contactId and opportunityId relink it (null takes a link off); look the record up first, and pass companyId too when the person or opportunity is at another company.",
       inputSchema: {
         id: z.uuid(),
         title: z.string().optional(),
@@ -149,6 +149,7 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
         ownerId: z.uuid().nullable().optional(),
         completed: z.boolean().optional(),
         status: z.enum(TASK_STATUSES).optional().describe("todo, doing or waiting. Done is completed."),
+        column: z.string().min(1).max(200).optional().describe("A column by name or id, from list_task_columns. Send status or column, not both."),
         companyId: z.uuid().nullable().optional(),
         contactId: z.uuid().nullable().optional(),
         opportunityId: z.uuid().nullable().optional(),
@@ -182,6 +183,7 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
               ownerId: args.ownerId,
               completed: args.completed,
               status: args.status,
+              column: args.column,
               companyId: args.companyId,
               contactId: args.contactId,
               opportunityId: args.opportunityId,

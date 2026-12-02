@@ -12,7 +12,7 @@ import { askedByLine } from "@/lib/authorship";
 import { activityDay, formatWhen } from "@/lib/companies";
 import type { TaskActivityItem } from "@/lib/crm/task-activity";
 import type { ChecklistChange } from "@/lib/crm/task-checklist";
-import type { Task, TaskChecklistItem } from "@/lib/crm/types";
+import type { Task, TaskBoardColumn, TaskChecklistItem } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 import CheckIcon from "@/public/assets/images/assistant/check.svg";
 import CloseIcon from "@/public/assets/images/mail/close.svg";
@@ -23,13 +23,14 @@ const SAVE_FAILED = "Couldn't save. Try again.";
 export function useTaskExtras(taskId: string) {
   const [checklist, setChecklist] = useState<TaskChecklistItem[] | null>(null);
   const [activity, setActivity] = useState<TaskActivityItem[] | null>(null);
+  const [columns, setColumns] = useState<TaskBoardColumn[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loaded = useRef(0);
   const load = useCallback(() => {
     const ticket = ++loaded.current;
     void taskPanelExtrasAction(taskId)
       .catch(() => ({ error: "Couldn't load the task. Try again." }))
-      .then((result: { checklist?: TaskChecklistItem[]; activity?: TaskActivityItem[]; error?: string }) => {
+      .then((result: { checklist?: TaskChecklistItem[]; activity?: TaskActivityItem[]; columns?: TaskBoardColumn[]; error?: string }) => {
         if (ticket !== loaded.current) return;
         if (result.error) {
           setError(result.error);
@@ -38,12 +39,13 @@ export function useTaskExtras(taskId: string) {
         setError(null);
         setChecklist(result.checklist ?? []);
         setActivity(result.activity ?? []);
+        setColumns(result.columns ?? []);
       });
   }, [taskId]);
   useEffect(() => {
     load();
   }, [load]);
-  return { checklist, setChecklist, activity, error, setError, reload: load };
+  return { checklist, setChecklist, activity, columns, error, setError, reload: load };
 }
 
 type Extras = ReturnType<typeof useTaskExtras>;

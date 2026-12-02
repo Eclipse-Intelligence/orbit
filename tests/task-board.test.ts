@@ -196,9 +196,11 @@ describe("task status", () => {
     const row = (await events(task.id)).at(-1)!;
     assert.equal(row.entity_type, "task");
     assert.equal(row.event_type, "task.updated");
-    assert.deepEqual(row.changes.fields, ["status"]);
+    assert.deepEqual(row.changes.fields, ["status", "columnId"]);
+    assert.equal((row.changes.after as Record<string, unknown>).columnName, "Doing");
+    assert.equal((row.changes.before as Record<string, unknown>).columnName, "To do");
     const change = (await listRecentChanges(mark, { entityType: "task" })).find((item) => item.entityId === task.id && item.type === "task.updated")!;
-    assert.match(change.summary, /Status from To do to Doing/);
+    assert.match(change.summary, /Column from To do to Doing/);
     assert.equal((await describeUndo(mark, change.id)).canUndo, true);
     await undoAuditEvent(mark, change.id, { operation: "undo_change" });
     assert.equal((await getTask(mark, task.id)).status, "todo");
@@ -384,7 +386,7 @@ describe("task checklists", () => {
     const args = { taskId: task.id, completed: false, status: "doing" };
     const card = describeAction("update_task", args, await recordNames(mark, [args], ["update_task"]));
     assert.equal(card.title, "Reopen task: Assistant status rules");
-    assert.ok(card.lines.includes("Status: Doing"));
+    assert.ok(card.lines.includes("Column: Doing"));
     const listed = (await runTool(mark, "list_tasks", { status: "doing", query: "Board" })) as { data: Task[] };
     assert.ok(listed.data.every((item) => item.status === "doing"));
   });
@@ -512,10 +514,10 @@ describe("other writers keep status and checklists right", () => {
     const detail = await taskDetail(mark, made.task.id);
     assert.deepEqual(detail.checklist, []);
     const createArgs = { title: "Carded task", status: "doing" };
-    assert.ok(describeAction("create_task", createArgs, await recordNames(mark, [createArgs], ["create_task"])).lines.includes("Status: Doing"));
+    assert.ok(describeAction("create_task", createArgs, await recordNames(mark, [createArgs], ["create_task"])).lines.includes("Column: Doing"));
     const updateArgs = { taskId: made.task.id, status: "waiting" };
     const updateCard = describeAction("update_task", updateArgs, await recordNames(mark, [updateArgs], ["update_task"]));
-    assert.ok(updateCard.lines.includes("Status: Waiting"));
+    assert.ok(updateCard.lines.includes("Column: Waiting"));
     const item = (await changeTaskChecklist(mark, made.task.id, { action: "add", body: "Ring the venue" })).body.item!;
     const tickArgs = { taskId: made.task.id, action: "tick", itemId: item.id };
     const tickCard = describeAction("update_task_checklist", tickArgs, await recordNames(mark, [tickArgs], ["update_task_checklist"]));

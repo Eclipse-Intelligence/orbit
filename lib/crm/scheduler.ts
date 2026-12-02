@@ -394,6 +394,11 @@ export async function handleCronRequest(
     console.error("Task run sweep failed", error);
   }
   try {
+    await query("select private.place_task_agent_runs()");
+  } catch (error) {
+    console.error("Task run column sweep failed", error);
+  }
+  try {
     const { drainTaskDoneQueue } = await import("@/lib/crm/task-done");
     await drainTaskDoneQueue({ deadline: Math.min(Date.now() + 15_000, received + 58_000) });
   } catch (error) {

@@ -6,12 +6,9 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   waiting: "Waiting",
 };
 
-export type TaskColumn = TaskStatus | "done";
+export const DONE_COLUMN = "done";
 
-export const TASK_COLUMNS: { id: TaskColumn; label: string }[] = [
-  ...TASK_STATUSES.map((status) => ({ id: status, label: TASK_STATUS_LABELS[status] })),
-  { id: "done", label: "Done" },
-];
+export const UNKNOWN_TASK_STATUS = "Status is todo, doing or waiting. Send column to move it to another column by name or id.";
 
 export function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === "string" && (TASK_STATUSES as readonly string[]).includes(value);
@@ -19,6 +16,11 @@ export function isTaskStatus(value: unknown): value is TaskStatus {
 
 export function taskStatusLabel(value: unknown) {
   return isTaskStatus(value) ? TASK_STATUS_LABELS[value] : "To do";
+}
+
+export function taskColumnLabel(task: { completedAt: string | null; columnName?: string | null; status?: unknown }) {
+  if (task.completedAt) return "Done";
+  return task.columnName?.trim() || taskStatusLabel(task.status);
 }
 
 export function sortByDue<T extends { dueAt: string | null; createdAt: string; id: string }>(tasks: T[]) {

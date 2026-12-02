@@ -34,6 +34,7 @@ import {
   type TaskAgentState,
   type TaskPriority,
   type TaskScheduledBy,
+  type TaskColumnKind,
   type TaskStatus,
   type TaskView,
   type TaskWrite,
@@ -48,6 +49,8 @@ import { TASKS_PATH } from "@/lib/crm/task-views";
 import { assertOwnThreadInDb, readMailThreadKey } from "@/lib/crm/task-mail";
 import { canChangeTask, type SeriesRights } from "@/lib/crm/task-rights";
 import { TASK_DOC_IDS_SQL } from "@/lib/crm/task-doc-sql";
+import { columnOfKindInDb, resolveColumnInDb } from "@/lib/crm/task-columns";
+import { taskStatusLabel, UNKNOWN_TASK_STATUS } from "@/lib/crm/task-status";
 import { planTaskDocsInDb, readDocIds, withoutViewerLinks, withViewerLinksInDb, writeTaskDocsInDb } from "@/lib/crm/task-docs";
 import { dayWindow, readDateTime } from "@/lib/time";
 import { describeRepeat, type OccurrenceChange, type RepeatEnds, type RepeatPattern, type RepeatRule } from "@/lib/task-repeat";
@@ -66,6 +69,8 @@ const TASK_SQL = `
     t.remind_minutes,
     t.completed_at,
     t.status,
+    t.column_id,
+    tc.name as column_name,
     cl.done as checklist_done,
     cl.total as checklist_total,
     ar.state as agent_run_state,
@@ -118,6 +123,7 @@ const TASK_SQL = `
     t.created_at,
     t.updated_at
   from crm.tasks t
+  left join crm.task_columns tc on tc.id = t.column_id
   left join crm.profiles p on p.id = t.owner_id
   left join crm.companies co on co.id = t.company_id
   left join crm.contacts ct on ct.id = t.contact_id
@@ -160,7 +166,9 @@ type TaskRow = {
   scheduled_by: TaskScheduledBy | null;
   remind_minutes: number | null;
   completed_at: Date | string | null;
-  status: TaskStatus;
+  status: TaskColumnKind;
+  column_id: string;
+  column_name: string | null;
   checklist_done: number | null;
   checklist_total: number | null;
   agent_run_state: TaskAgentState | null;
@@ -248,6 +256,7 @@ type PreparedTask = {
   completed?: boolean;
   completedAt?: string | null;
   status?: TaskStatus;
+  column?: string;
 };
 
 function mapTask(row: TaskRow): Task {
@@ -264,6 +273,8 @@ function mapTask(row: TaskRow): Task {
     remindMinutes: row.remind_minutes,
     completedAt: iso(row.completed_at),
     status: row.status ?? "todo",
+    columnId: row.column_id,
+    columnName: row.column_name ?? taskStatusLabel(row.status),
     checklist: { done: row.checklist_done ?? 0, total: row.checklist_total ?? 0 },
     withAgent: row.agent_run_state ? { state: row.agent_run_state, since: iso(row.agent_run_at), forUserId: row.agent_run_for_id, forName: row.agent_run_for_name } : null,
     priority: row.priority,
@@ -382,11 +393,18 @@ function prepareTask(input: TaskWrite, mode: "create" | "patch"): PreparedTask {
   if (input.mailThreadKey !== undefined) next.mailThreadKey = readMailThreadKey(input.mailThreadKey);
   if (input.docIds !== undefined) next.docIds = readDocIds(input.docIds);
   if (input.completed !== undefined) next.completed = input.completed;
+  if (input.status !== undefined && input.column !== undefined) {
+    throw new CrmError("invalid_input", "Send status or column, not both.", 400, { field: "column" });
+  }
   if (input.status !== undefined) {
     if (!(TASK_STATUSES as readonly string[]).includes(input.status)) {
-      throw new CrmError("invalid_input", "Status is todo, doing or waiting.", 400, { field: "status" });
+      throw new CrmError("invalid_input", UNKNOWN_TASK_STATUS, 400, { field: "status" });
     }
     next.status = input.status;
+  }
+  if (input.column !== undefined) {
+    if (typeof input.column !== "string" || !input.column.trim()) throw new CrmError("invalid_input", "Name a column.", 400, { field: "column" });
+    next.column = input.column.trim();
   }
   return next;
 }
@@ -429,6 +447,13 @@ export const REMINDER_TIME_PASSED = "That time has passed. Move the task to a la
 export const CREATE_OPEN = "Create the task, then complete it.";
 
 export const DONE_REOPEN_FIRST = "This task is done. Reopen it first.";
+
+export const COLUMN_GONE = "That column was just removed. Pick another one.";
+
+function withColumnNames(changes: { fields: string[]; before: Record<string, unknown>; after: Record<string, unknown> }, before: Task, after: Task) {
+  if (!changes.fields.includes("columnId")) return changes;
+  return { ...changes, before: { ...changes.before, columnName: before.columnName }, after: { ...changes.after, columnName: after.columnName } };
+}
 
 function assertReminderCanFire(dueAt: string | null | undefined, remindMinutes: number | null | undefined, now = Date.now()) {
   if (typeof remindMinutes !== "number" || !dueAt || new Date(dueAt).getTime() > now) return;
@@ -616,14 +641,15 @@ export async function createTaskInDb(
     links = await resolveLinks(db, actor.workspaceId, write);
   }
   const actorRef = actorIds(actor);
+  const column = write.column !== undefined ? await resolveColumnInDb(db, actor.workspaceId, write.column) : null;
   try {
     const inserted = await db.query<{ id: string }>(
       `insert into crm.tasks (
         workspace_id, title, description, due_at, completed_at, priority, owner_id,
         company_id, contact_id, opportunity_id, created_by_user_id, created_by_agent_id, remind_minutes,
-        due_has_time, scheduled_by, duration_minutes, mail_thread_key, series_id, occurs_on, status
+        due_has_time, scheduled_by, duration_minutes, mail_thread_key, series_id, occurs_on, status, column_id
       ) values (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
       ) returning id`,
       [
         actor.workspaceId,
@@ -645,7 +671,8 @@ export async function createTaskInDb(
         write.mailThreadKey ?? null,
         options.series?.id ?? null,
         options.series?.occursOn ?? null,
-        write.status ?? "todo",
+        column?.kind ?? write.status ?? "todo",
+        column?.id ?? null,
       ],
     );
     const docs = await planTaskDocsInDb(db, actor, actor.workspaceId, [], write.docIds);
@@ -737,8 +764,14 @@ async function applyTask(
       opportunityId: current.opportunity_id,
     },
   );
-  if (write.status !== undefined && write.status !== current.status && current.completed_at && write.completed !== false && write.completedAt === undefined && !options.restoring) {
-    throw new CrmError("invalid_input", DONE_REOPEN_FIRST, 400, { field: "status" });
+  const asked =
+    write.column !== undefined
+      ? await resolveColumnInDb(db, current.workspace_id, write.column)
+      : write.status !== undefined
+        ? await columnOfKindInDb(db, current.workspace_id, write.status)
+        : null;
+  if (asked && asked.id !== current.column_id && current.completed_at && write.completed !== false && write.completedAt === undefined && !options.restoring) {
+    throw new CrmError("invalid_input", DONE_REOPEN_FIRST, 400, { field: write.column !== undefined ? "column" : "status" });
   }
   const settled = write.completedAt === undefined && write.completed !== undefined && Boolean(current.completed_at) === write.completed;
   const completedAt =
@@ -752,7 +785,7 @@ async function applyTask(
           ? new Date().toISOString()
           : null;
   const reopens = Boolean(current.completed_at) && completedAt === null;
-  const nextStatus: TaskStatus | undefined = write.status ?? (reopens && !options.restoring ? "todo" : undefined);
+  const nextColumn = asked ?? (reopens && !options.restoring ? await columnOfKindInDb(db, current.workspace_id, "todo") : null);
   const relinks = write.companyId !== undefined || write.contactId !== undefined || write.opportunityId !== undefined;
   const retimes =
     (write.dueAt !== undefined && !sameInstant(write.dueAt ?? null, iso(current.due_at))) ||
@@ -773,8 +806,9 @@ async function applyTask(
     [write.opportunityId !== undefined && !sameId(links.opportunityId, current.opportunity_id), "opportunity_id", "opportunityId", links.opportunityId],
     [write.mailThreadKey !== undefined, "mail_thread_key", "mailThreadKey", write.mailThreadKey ?? null],
     [completedAt !== undefined && !sameInstant(completedAt ?? null, iso(current.completed_at)), "completed_at", "completedAt", completedAt ?? null],
-    [nextStatus !== undefined && nextStatus !== (current.status ?? "todo"), "status", "status", nextStatus ?? "todo"],
+    [nextColumn !== null && nextColumn.id !== current.column_id, "column_id", "columnId", nextColumn?.id ?? null],
   ]);
+  if (change.fields.includes("columnId")) change.fields.splice(change.fields.indexOf("columnId"), 0, "status");
   const docs = await planTaskDocsInDb(db, actor, current.workspace_id, current.doc_ids ?? [], write.docIds, {
     lenient: options.restoring,
     task: { ownerId: current.owner_id, createdByUserId: current.created_by_user_id, createdByAgentId: current.created_by_agent_id },
@@ -788,7 +822,7 @@ async function applyTask(
   if (change.sets.length === 0) {
     return { task: (await withViewerLinksInDb(db, actor, [before]))[0], changed: false };
   }
-  if (!ownTask && (docs || change.fields.some((field) => field === "mailThreadKey" || field === "completedAt" || field === "status"))) throw cannotChange(write);
+  if (!ownTask && (docs || change.fields.some((field) => field === "mailThreadKey" || field === "completedAt" || field === "columnId"))) throw cannotChange(write);
   if (docs) await writeTaskDocsInDb(db, actor, { id: current.id, workspaceId: current.workspace_id }, docs);
   const nextOwner = write.ownerId === undefined ? undefined : (write.ownerId ?? null);
   const reassigning = nextOwner !== undefined && nextOwner !== current.owner_id && may;
@@ -809,6 +843,7 @@ async function applyTask(
     updated = result.rowCount ?? 0;
   } catch (error) {
     if (isPgError(error) && error.code === "42501") throw cannotChange(write);
+    if (isPgError(error) && error.code === "23503" && error.constraint === "tasks_column_fk") throw new CrmError("conflict", COLUMN_GONE, 409, { field: "column" });
     taskConstraintError(error);
   }
   if (updated === 0) throw cannotChange(write);
@@ -846,10 +881,14 @@ async function applyTask(
     task.id,
     provenance,
     {
-      ...changedFields(
-        before as unknown as Record<string, unknown>,
-        task as unknown as Record<string, unknown>,
-        change.fields,
+      ...withColumnNames(
+        changedFields(
+          before as unknown as Record<string, unknown>,
+          task as unknown as Record<string, unknown>,
+          change.fields,
+        ),
+        before,
+        task,
       ),
       ...(taggedAssigner ? { taggedAssigner: true } : {}),
       ...options.auditExtra,
@@ -1020,6 +1059,14 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
     if (query.status) {
       values.push(query.status);
       where.push(`t.status = $${values.length} and t.completed_at is null`);
+    }
+    if (query.column) {
+      values.push(query.column.trim());
+      const ref = `$${values.length}`;
+      where.push(`t.completed_at is null and t.column_id in (
+        select c.id from crm.task_columns c
+        where c.workspace_id = $1 and (c.id::text = lower(${ref}) or lower(btrim(c.name)) = lower(btrim(${ref})))
+      )`);
     }
     if (query.ownerId === "unassigned") where.push("t.owner_id is null");
     else if (query.ownerId) {
