@@ -1,0 +1,154 @@
+import type { Db } from "@/lib/db/pool";
+import { isAssistantSource } from "@/lib/assistant/source";
+import { withActor } from "@/lib/crm/context";
+import { notFound } from "@/lib/crm/errors";
+import { iso, isUuid } from "@/lib/crm/mutate";
+import { assertScope } from "@/lib/crm/scopes";
+import { taskStatusLabel } from "@/lib/crm/task-status";
+import type { Actor } from "@/lib/crm/types";
+
+export type TaskActivityItem = {
+  id: string;
+  at: string;
+  who: string;
+  agent: boolean;
+  text: string;
+};
+
+type AuditRow = {
+  id: string;
+  event_type: string;
+  actor_type: string;
+  source: string | null;
+  changes: Record<string, unknown> | null;
+  created_at: Date | string;
+  user_name: string | null;
+  agent_name: string | null;
+};
+
+const FIELD_WORDS: Record<string, string> = {
+  title: "the title",
+  description: "the detail",
+  dueAt: "the due date",
+  durationMinutes: "the length",
+  remindMinutes: "the reminder",
+  priority: "the priority",
+  companyId: "the company",
+  contactId: "the person",
+  opportunityId: "the opportunity",
+  mailThreadKey: "the email",
+  docIds: "the docs",
+};
+
+const TIMING = new Set(["dueHasTime", "scheduledBy"]);
+
+function record(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function quoted(value: unknown) {
+  return typeof value === "string" && value ? `“${value.length > 80 ? `${value.slice(0, 79)}…` : value}”` : "an item";
+}
+
+function listWords(words: string[]) {
+  if (words.length <= 1) return words[0] ?? "";
+  return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+function describe(row: AuditRow, names: Map<string, string>): string | null {
+  const changes = record(row.changes) ?? {};
+  const name = (id: unknown) => (typeof id === "string" ? (names.get(id) ?? "a former member") : "nobody");
+  switch (row.event_type) {
+    case "task.created":
+      return "Created the task";
+    case "task.completed":
+      return "Marked it done";
+    case "task.reopened":
+      return "Reopened it";
+    case "task.archived":
+      return "Archived it";
+    case "task.undone":
+      return "Undid a change";
+    case "task.participant_added":
+      return `Tagged ${name(record(changes.participant)?.userId)}`;
+    case "task.participant_removed":
+      return `Untagged ${name(record(changes.participant)?.userId)}`;
+    case "task.checklist_changed": {
+      const checklist = record(changes.checklist) ?? {};
+      const item = quoted(record(checklist.item)?.body);
+      if (checklist.action === "add") return `Added ${item} to the checklist`;
+      if (checklist.action === "tick") return `Ticked ${item}`;
+      if (checklist.action === "untick") return `Unticked ${item}`;
+      if (checklist.action === "remove") return `Removed ${item} from the checklist`;
+      if (checklist.action === "edit") return `Renamed ${quoted(checklist.previousBody)} to ${item}`;
+      return "Changed the checklist";
+    }
+    case "task.updated": {
+      const fields = Array.isArray(changes.fields) ? changes.fields.filter((field): field is string => typeof field === "string") : [];
+      const after = record(changes.after) ?? {};
+      const parts: string[] = [];
+      if (fields.includes("archivedAt")) parts.push("Restored it");
+      if (fields.includes("status")) parts.push(`Moved it to ${taskStatusLabel(after.status)}`);
+      if (fields.includes("ownerId")) parts.push(after.ownerId ? `Assigned it to ${name(after.ownerId)}` : "Unassigned it");
+      const other = fields.filter((field) => field !== "status" && field !== "ownerId" && field !== "archivedAt" && !TIMING.has(field)).map((field) => FIELD_WORDS[field] ?? null).filter((word): word is string => Boolean(word));
+      if (other.length > 0) parts.push(`Changed ${listWords([...new Set(other)])}`);
+      if (parts.length === 0) return fields.length > 0 ? "Changed the time" : null;
+      return parts.map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(", ");
+    }
+    default:
+      if (row.event_type.startsWith("task_series.")) return "Changed how it repeats";
+      return null;
+  }
+}
+
+function personIds(rows: AuditRow[]) {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    const changes = record(row.changes) ?? {};
+    const participant = record(changes.participant)?.userId;
+    if (typeof participant === "string" && isUuid(participant)) ids.add(participant);
+    const owner = record(changes.after)?.ownerId;
+    if (typeof owner === "string" && isUuid(owner)) ids.add(owner);
+  }
+  return [...ids];
+}
+
+export async function taskActivityInDb(db: Db, actor: Actor, taskId: string, limit = 50): Promise<TaskActivityItem[]> {
+  const result = await db.query<AuditRow>(
+    `select e.id, e.event_type, e.actor_type, e.source, e.changes, e.created_at,
+       coalesce(nullif(p.full_name, ''), p.email) as user_name, a.name as agent_name
+     from crm.audit_events e
+     left join crm.profiles p on p.id = e.actor_user_id
+     left join crm.agents a on a.id = e.actor_agent_id
+     where e.workspace_id = $1 and e.entity_type = 'task' and e.entity_id = $2
+     order by e.created_at desc, e.id desc
+     limit $3`,
+    [actor.workspaceId, taskId, limit],
+  );
+  const ids = personIds(result.rows);
+  const names = new Map<string, string>();
+  if (ids.length > 0) {
+    const people = await db.query<{ id: string; name: string }>(
+      "select id, coalesce(nullif(full_name, ''), email) as name from crm.profiles where id = any($1::uuid[])",
+      [ids],
+    );
+    for (const person of people.rows) names.set(person.id, person.name);
+  }
+  return result.rows.flatMap((row) => {
+    const text = describe(row, names);
+    if (!text) return [];
+    const agent = row.actor_type === "agent" || isAssistantSource(row.source);
+    const who = row.actor_type === "agent" ? (row.agent_name ?? "An agent") : (row.user_name ?? (row.actor_type === "system" ? "Orbit" : "Someone"));
+    return [{ id: row.id, at: iso(row.created_at) ?? new Date(0).toISOString(), who, agent, text }];
+  });
+}
+
+export async function taskActivity(actor: Actor, taskId: string): Promise<TaskActivityItem[]> {
+  assertScope(actor.scopes, "crm:read");
+  if (!isUuid(taskId)) throw notFound("task");
+  return withActor(actor, async (db) => {
+    const found = await db.query("select 1 from crm.tasks where id = $1 and workspace_id = $2", [taskId, actor.workspaceId]);
+    if ((found.rowCount ?? 0) === 0) throw notFound("task");
+    return taskActivityInDb(db, actor, taskId);
+  });
+}

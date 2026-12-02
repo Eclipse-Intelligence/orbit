@@ -58,6 +58,8 @@ export function reminderTask(reminder: Reminder, viewerId: string, workspaceId: 
     scheduledBy: reminder.dueAt ? "person" : null,
     remindMinutes: null,
     completedAt: reminder.completedAt,
+    status: "todo",
+    checklist: { done: 0, total: 0 },
     priority: "normal",
     ownerId: viewerId,
     ownerName: null,

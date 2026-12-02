@@ -23,6 +23,12 @@ import type { Viewer } from "@/components/crm/viewer";
 import { isRepeating, RepeatEarlier, runsSeries, SkipButton } from "@/components/crm/task-repeat";
 import TaskDocs, { othersSeeTask } from "@/components/crm/task-docs";
 import { untagTaskAction } from "@/app/(crm)/discussions";
+import { setTaskStatusAction, type MoveResult } from "@/app/(crm)/tasks/board";
+import FilterChip from "@/components/_ui/filter-chip";
+import { TaskActivity, TaskChecklist, useTaskExtras } from "@/components/crm/task-checklist";
+import { moveError, moveFailed } from "@/components/crm/task-board";
+import { TASK_STATUS_LABELS } from "@/lib/crm/task-status";
+import { TASK_STATUSES, type TaskStatus } from "@/lib/crm/types";
 import type { Task } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 import { usePageFocus } from "@/stores/page-context-store";
@@ -145,6 +151,29 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   const sheetRef = useMemo(() => ({ current: sheet }), [sheet]);
   useKeyboardFit(sheetRef, Boolean(sheet));
   const { error, setError } = details;
+  const extras = useTaskExtras(task.id);
+  const [openedAt] = useState(() => Date.now());
+  const [status, setStatus] = useState<TaskStatus>(task.status);
+  const [seenStatus, setSeenStatus] = useState(task.status);
+  if (seenStatus !== task.status) {
+    setSeenStatus(task.status);
+    setStatus(task.status);
+  }
+
+  async function changeStatus(next: TaskStatus) {
+    if (!canChange || next === status) return;
+    const previous = status;
+    setStatus(next);
+    setError(null);
+    const result = await setTaskStatusAction(task.id, next).catch((): MoveResult => ({ error: moveFailed(task.title) }));
+    if (result.error) {
+      setStatus(previous);
+      setError(moveError(task.title, result));
+      return;
+    }
+    extras.reload();
+    router.refresh();
+  }
 
   function flush() {
     details.flush();
@@ -300,6 +329,22 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     </span>
                     <TaskTitleField details={details} colleagues={colleagues} viewerId={viewer.id} docWarn={othersSeeTask(task, viewer.id, tagged)} />
                   </div>
+                  {!done && (
+                    <div role="group" aria-label="Status" className="flex flex-wrap items-center gap-1">
+                      {TASK_STATUSES.map((option) => (
+                        <FilterChip
+                          key={option}
+                          active={status === option}
+                          aria-pressed={status === option}
+                          disabled={!canChange && status !== option}
+                          onClick={() => void changeStatus(option)}
+                          className="hit"
+                        >
+                          {TASK_STATUS_LABELS[option]}
+                        </FilterChip>
+                      ))}
+                    </div>
+                  )}
                   {done && canChange && onReopen && !outcome && (
                     <div className="flex">
                       <Button variant="secondary" size="sm" onClick={() => onReopen(task)} className="hit">
@@ -350,6 +395,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                       ) : null
                     }
                   />
+                  <TaskChecklist task={task} canChange={canChange} extras={extras} />
                   {(task.priority !== "normal" || task.clickupError) && (
                     <div className="caption-style text-subtle flex flex-col gap-1">
                       {task.priority !== "normal" && <p>Priority {task.priority}</p>}
@@ -361,6 +407,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                   <TaskSection label="Discussion" count={discussion.count}>
                     <DiscussionMessages discussion={discussion} />
                   </TaskSection>
+                  <TaskActivity extras={extras} now={openedAt} />
                 </div>
               )}
             </div>

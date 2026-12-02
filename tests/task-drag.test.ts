@@ -47,6 +47,8 @@ function task(overrides: Partial<Task>): Task {
     scheduledBy: null,
     remindMinutes: null,
     completedAt: null,
+    status: "todo",
+    checklist: { done: 0, total: 0 },
     priority: "normal",
     ownerId: null,
     ownerName: null,

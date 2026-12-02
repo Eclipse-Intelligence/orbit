@@ -12,7 +12,8 @@ import { savePipelineStages } from "@/lib/crm/pipeline";
 import { archiveTask } from "@/lib/crm/tasks";
 import { updateTaskFromApi } from "@/lib/crm/task-series";
 import { WEBHOOK_EVENTS, createWebhook, listWebhookDeliveries } from "@/lib/crm/webhooks";
-import { OPPORTUNITY_STATUSES, TASK_PRIORITIES, type Actor } from "@/lib/crm/types";
+import { OPPORTUNITY_STATUSES, TASK_PRIORITIES, TASK_STATUSES, type Actor } from "@/lib/crm/types";
+import { CHECKLIST_ACTIONS, changeTaskChecklist, readChecklistChange } from "@/lib/crm/task-checklist";
 import { agentSource, repeatSchema } from "@/lib/crm/validation";
 import { withTaskWorkspaceHint } from "@/lib/crm/workspaces";
 import { mcpIdempotencyKey } from "@/server/mcp/relationships";
@@ -135,7 +136,7 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
   server.registerTool(
     "update_next_action",
     {
-      description: "Update a task. Omitted fields stay unchanged. dueDate makes it date only; dueAt gives it a time. completed true marks it done. ownerId reassigns it; the assignee can hand it on and stays tagged. companyId, contactId and opportunityId relink it (null takes a link off); look the record up first, and pass companyId too when the person or opportunity is at another company.",
+      description: "Update a task. Omitted fields stay unchanged. dueDate makes it date only; dueAt gives it a time. completed true marks it done. status moves an open task between todo, doing and waiting (its column on the Tasks board); a done task needs completed false with the status to reopen into it (a status alone is refused), and reopening without one sets it back to todo. Only the assignee and the creator can change status. ownerId reassigns it; the assignee can hand it on and stays tagged. companyId, contactId and opportunityId relink it (null takes a link off); look the record up first, and pass companyId too when the person or opportunity is at another company.",
       inputSchema: {
         id: z.uuid(),
         title: z.string().optional(),
@@ -147,6 +148,7 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
         priority: z.enum(TASK_PRIORITIES).optional(),
         ownerId: z.uuid().nullable().optional(),
         completed: z.boolean().optional(),
+        status: z.enum(TASK_STATUSES).optional().describe("todo, doing or waiting. Done is completed."),
         companyId: z.uuid().nullable().optional(),
         contactId: z.uuid().nullable().optional(),
         opportunityId: z.uuid().nullable().optional(),
@@ -179,6 +181,7 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
               priority: args.priority,
               ownerId: args.ownerId,
               completed: args.completed,
+              status: args.status,
               companyId: args.companyId,
               contactId: args.contactId,
               opportunityId: args.opportunityId,
@@ -187,6 +190,33 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
             },
             { provenance: provenance(args, "update_task"), idempotencyKey: mcpIdempotencyKey(args.idempotency_key) },
           ))
+        ).body,
+      ),
+  );
+
+  server.registerTool(
+    "update_next_action_checklist",
+    {
+      description:
+        "Change one task's checklist: add an item (body), edit its text (itemId and body), tick or untick it, or remove it (itemId). get_next_action lists the items with their ids under checklist. Only the assignee and the creator can change it; a ticked item records who ticked it, and agent tokens show as Orbit Agent. idempotency_key makes a retry safe.",
+      inputSchema: {
+        id: z.uuid(),
+        action: z.enum(CHECKLIST_ACTIONS),
+        itemId: z.uuid().optional().describe("The item to edit, tick, untick or remove."),
+        body: z.string().max(500).optional().describe("The item's text, for add and edit. Up to 500 characters."),
+        idempotency_key: IDEMPOTENCY_KEY,
+        ...provenanceFields,
+      },
+    },
+    async (args) =>
+      run(async () =>
+        (
+          await withTaskWorkspaceHint(actor, args.id, () =>
+            changeTaskChecklist(actor, args.id, readChecklistChange({ action: args.action, itemId: args.itemId, body: args.body }), {
+              provenance: provenance(args, "change_task_checklist"),
+              idempotencyKey: mcpIdempotencyKey(args.idempotency_key),
+            }),
+          )
         ).body,
       ),
   );

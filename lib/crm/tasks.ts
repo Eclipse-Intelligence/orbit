@@ -24,12 +24,14 @@ import { cleanText, likePattern } from "@/lib/crm/normalize";
 import { assertScope, hasScope, scopesForRole } from "@/lib/crm/scopes";
 import {
   TASK_PRIORITIES,
+  TASK_STATUSES,
   type Actor,
   type Provenance,
   type Task,
   type TaskListQuery,
   type TaskPriority,
   type TaskScheduledBy,
+  type TaskStatus,
   type TaskView,
   type TaskWrite,
   type UserActor,
@@ -60,6 +62,9 @@ const TASK_SQL = `
     t.scheduled_by,
     t.remind_minutes,
     t.completed_at,
+    t.status,
+    cl.done as checklist_done,
+    cl.total as checklist_total,
     t.priority,
     t.owner_id,
     p.full_name as owner_name,
@@ -112,6 +117,11 @@ const TASK_SQL = `
   left join crm.opportunities op on op.id = t.opportunity_id
   left join crm.task_series rs on rs.id = t.series_id
   left join lateral (
+    select count(*)::int as total, (count(*) filter (where ci.done_at is not null))::int as done
+    from crm.task_checklist_items ci
+    where ci.task_id = t.id
+  ) cl on true
+  left join lateral (
     select coalesce(jsonb_agg(jsonb_build_object(
       'occursOn', c.occurs_on::text, 'skip', c.skip, 'dueAt', c.due_at, 'dueHasTime', c.due_has_time,
       'durationMinutes', c.duration_minutes, 'title', c.title, 'description', c.description
@@ -141,6 +151,9 @@ type TaskRow = {
   scheduled_by: TaskScheduledBy | null;
   remind_minutes: number | null;
   completed_at: Date | string | null;
+  status: TaskStatus;
+  checklist_done: number | null;
+  checklist_total: number | null;
   priority: TaskPriority;
   owner_id: string | null;
   owner_name: string | null;
@@ -221,6 +234,7 @@ type PreparedTask = {
   docIds?: string[];
   completed?: boolean;
   completedAt?: string | null;
+  status?: TaskStatus;
 };
 
 function mapTask(row: TaskRow): Task {
@@ -236,6 +250,8 @@ function mapTask(row: TaskRow): Task {
     scheduledBy: row.due_has_time ? (row.scheduled_by ?? null) : null,
     remindMinutes: row.remind_minutes,
     completedAt: iso(row.completed_at),
+    status: row.status ?? "todo",
+    checklist: { done: row.checklist_done ?? 0, total: row.checklist_total ?? 0 },
     priority: row.priority,
     ownerId: row.owner_id,
     ownerName: row.owner_name,
@@ -352,6 +368,12 @@ function prepareTask(input: TaskWrite, mode: "create" | "patch"): PreparedTask {
   if (input.mailThreadKey !== undefined) next.mailThreadKey = readMailThreadKey(input.mailThreadKey);
   if (input.docIds !== undefined) next.docIds = readDocIds(input.docIds);
   if (input.completed !== undefined) next.completed = input.completed;
+  if (input.status !== undefined) {
+    if (!(TASK_STATUSES as readonly string[]).includes(input.status)) {
+      throw new CrmError("invalid_input", "Status is todo, doing or waiting.", 400, { field: "status" });
+    }
+    next.status = input.status;
+  }
   return next;
 }
 
@@ -391,6 +413,8 @@ export const NO_TIME_FOR_REMINDER = "This task has no time. Send dueHasTime: tru
 export const REMINDER_TIME_PASSED = "That time has passed. Move the task to a later time first, then set the reminder.";
 
 export const CREATE_OPEN = "Create the task, then complete it.";
+
+export const DONE_REOPEN_FIRST = "This task is done. Reopen it first.";
 
 function assertReminderCanFire(dueAt: string | null | undefined, remindMinutes: number | null | undefined, now = Date.now()) {
   if (typeof remindMinutes !== "number" || !dueAt || new Date(dueAt).getTime() > now) return;
@@ -577,9 +601,9 @@ export async function createTaskInDb(
       `insert into crm.tasks (
         workspace_id, title, description, due_at, completed_at, priority, owner_id,
         company_id, contact_id, opportunity_id, created_by_user_id, created_by_agent_id, remind_minutes,
-        due_has_time, scheduled_by, duration_minutes, mail_thread_key, series_id, occurs_on
+        due_has_time, scheduled_by, duration_minutes, mail_thread_key, series_id, occurs_on, status
       ) values (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
       ) returning id`,
       [
         actor.workspaceId,
@@ -601,6 +625,7 @@ export async function createTaskInDb(
         write.mailThreadKey ?? null,
         options.series?.id ?? null,
         options.series?.occursOn ?? null,
+        write.status ?? "todo",
       ],
     );
     const docs = await planTaskDocsInDb(db, actor, actor.workspaceId, [], write.docIds);
@@ -692,6 +717,9 @@ async function applyTask(
       opportunityId: current.opportunity_id,
     },
   );
+  if (write.status !== undefined && write.status !== current.status && current.completed_at && write.completed !== false && write.completedAt === undefined && !options.restoring) {
+    throw new CrmError("invalid_input", DONE_REOPEN_FIRST, 400, { field: "status" });
+  }
   const settled = write.completedAt === undefined && write.completed !== undefined && Boolean(current.completed_at) === write.completed;
   const completedAt =
     write.completedAt !== undefined
@@ -703,6 +731,8 @@ async function applyTask(
         : write.completed
           ? new Date().toISOString()
           : null;
+  const reopens = Boolean(current.completed_at) && completedAt === null;
+  const nextStatus: TaskStatus | undefined = write.status ?? (reopens && !options.restoring ? "todo" : undefined);
   const relinks = write.companyId !== undefined || write.contactId !== undefined || write.opportunityId !== undefined;
   const retimes =
     (write.dueAt !== undefined && !sameInstant(write.dueAt ?? null, iso(current.due_at))) ||
@@ -723,6 +753,7 @@ async function applyTask(
     [write.opportunityId !== undefined && !sameId(links.opportunityId, current.opportunity_id), "opportunity_id", "opportunityId", links.opportunityId],
     [write.mailThreadKey !== undefined, "mail_thread_key", "mailThreadKey", write.mailThreadKey ?? null],
     [completedAt !== undefined && !sameInstant(completedAt ?? null, iso(current.completed_at)), "completed_at", "completedAt", completedAt ?? null],
+    [nextStatus !== undefined && nextStatus !== (current.status ?? "todo"), "status", "status", nextStatus ?? "todo"],
   ]);
   const docs = await planTaskDocsInDb(db, actor, current.workspace_id, current.doc_ids ?? [], write.docIds, {
     lenient: options.restoring,
@@ -737,7 +768,7 @@ async function applyTask(
   if (change.sets.length === 0) {
     return { task: (await withViewerLinksInDb(db, actor, [before]))[0], changed: false };
   }
-  if (!ownTask && (docs || change.fields.some((field) => field === "mailThreadKey" || field === "completedAt"))) throw cannotChange(write);
+  if (!ownTask && (docs || change.fields.some((field) => field === "mailThreadKey" || field === "completedAt" || field === "status"))) throw cannotChange(write);
   if (docs) await writeTaskDocsInDb(db, actor, { id: current.id, workspaceId: current.workspace_id }, docs);
   const nextOwner = write.ownerId === undefined ? undefined : (write.ownerId ?? null);
   const reassigning = nextOwner !== undefined && nextOwner !== current.owner_id && may;
@@ -965,6 +996,10 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
       where.push(directTaskSql("t"));
       const mine = query.mine ? mineFilter(actor, values) : null;
       if (mine) where.push(mine);
+    }
+    if (query.status) {
+      values.push(query.status);
+      where.push(`t.status = $${values.length} and t.completed_at is null`);
     }
     if (query.ownerId === "unassigned") where.push("t.owner_id is null");
     else if (query.ownerId) {

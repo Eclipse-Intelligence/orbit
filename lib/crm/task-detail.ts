@@ -3,12 +3,13 @@ import { CrmError, notFound } from "@/lib/crm/errors";
 import { iso, isUuid } from "@/lib/crm/mutate";
 import { assertScope, hasScope } from "@/lib/crm/scopes";
 import { looksDoneInDb, type LooksDone } from "@/lib/crm/task-done";
+import { listChecklistInDb } from "@/lib/crm/task-checklist";
 import { linkedThread, sharedTaskContextInDb, viewerLastEmailInDb, type TaskPerson } from "@/lib/crm/task-act";
 import type { TaskPreparation } from "@/lib/crm/task-preparation";
 import { currentBasisInDb, readPreparationInDb, type CurrentBasis } from "@/lib/crm/task-preparation-store";
 import { canChangeTask, readTaskInDb } from "@/lib/crm/tasks";
 import { listTaskDocsInDb, withViewerLinksInDb, type TaskDocEntry } from "@/lib/crm/task-docs";
-import type { Actor, ActivityType, Task, UserActor } from "@/lib/crm/types";
+import type { Actor, ActivityType, Task, TaskChecklistItem, UserActor } from "@/lib/crm/types";
 import { actorForTask } from "@/lib/crm/workspaces";
 import { parseThreadKey } from "@/lib/mail/threads";
 import type { Db } from "@/lib/db/pool";
@@ -28,6 +29,7 @@ export type TaskDetail = {
   lastActivity: { type: ActivityType; title: string | null; occurredAt: string } | null;
   mail: { lastEmail: { subject: string | null; at: string } | null; thread: TaskThread | null } | null;
   docs: TaskDocEntry[];
+  checklist: TaskChecklistItem[];
   preparation: TaskPreparation | null;
   looksDone: LooksDone | null;
 };
@@ -96,6 +98,7 @@ export async function taskDetailWithBasisInDb(db: Db, home: Actor, task: Task, v
     lastActivity: shared.lastActivity,
     mail,
     docs: await listTaskDocsInDb(db, home, task),
+    checklist: await listChecklistInDb(db, task.id),
     preparation: null,
     looksDone: (await looksDoneInDb(db, home.workspaceId, [task.id]))[task.id] ?? null,
   };
