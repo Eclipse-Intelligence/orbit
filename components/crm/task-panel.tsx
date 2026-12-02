@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import { taskRunActive } from "@/lib/assistant/task-run-labels";
 import { onToast, Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { DiscussionComposer, DiscussionMessages, DiscussionNotice, DiscussionProvider, DiscussionThread, holdEscape } from "@/components/chat/discussion";
 import { useDiscussion } from "@/components/chat/use-discussion";
@@ -11,7 +12,7 @@ import type { AssignableMember } from "@/components/crm/assignee-picker";
 import { activateRow } from "@/components/shortcuts/keyboard-list";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
-import TaskAgent, { WithOrbitAgent, agentOf, useTaskRun } from "@/components/crm/task-agent";
+import TaskAgent, { AgentAssignee, AgentAssigneeTrail, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
@@ -155,6 +156,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   const extras = useTaskExtras(task.id);
   const agentRun = useTaskRun(task, viewer.id);
   const agent = done ? null : agentOf(task, agentRun, viewer);
+  const agentHasIt = Boolean(agent && taskRunActive(agent.state));
   const [openedAt] = useState(() => Date.now());
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [seenStatus, setSeenStatus] = useState(task.status);
@@ -225,6 +227,11 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
     const key = event.key.toLowerCase();
     if (PANEL_IGNORED.has(key)) {
       event.preventDefault();
+      return;
+    }
+    if (key === "a") {
+      event.preventDefault();
+      if (!outcome && handable(task, done, agentRun)) agentRun.hand();
       return;
     }
     if (key !== "d" && key !== "e") return;
@@ -391,8 +398,9 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     done={done}
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
-                    assigneeExtra={agent ? <WithOrbitAgent agent={agent} viewerId={viewer.id} /> : undefined}
-                    assigneeFor={agent && !task.ownerId ? (agent.forUserId === viewer.id ? "you" : agent.forName) : null}
+                    assigneeExtra={agent && agentHasIt ? <AgentAssignee agent={agent} control={agentRun} viewerId={viewer.id} /> : undefined}
+                    assigneeAfter={outcome ? undefined : <AgentAssigneeTrail task={task} done={done} agent={agent} control={agentRun} viewerId={viewer.id} />}
+                    assigneeFor={agent && agentHasIt && !task.ownerId ? (agent.forUserId === viewer.id ? "you" : agent.forName) : null}
                     extra={
                       readOnly && isTagged ? (
                         <p role="note" className="caption-style text-soft flex items-start gap-2 rounded-xl bg-white/[0.04] px-3 py-2.5">

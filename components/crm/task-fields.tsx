@@ -992,6 +992,7 @@ export default function TaskFields({
   layout,
   extra,
   assigneeExtra,
+  assigneeAfter,
   assigneeFor = null,
   tagging,
   done = false,
@@ -1004,6 +1005,7 @@ export default function TaskFields({
   layout: "panel" | "row";
   extra?: ReactNode;
   assigneeExtra?: ReactNode;
+  assigneeAfter?: ReactNode;
   assigneeFor?: string | null;
   tagging?: TaskTagging;
   done?: boolean;
@@ -1068,7 +1070,10 @@ export default function TaskFields({
               )}
             </span>
           ) : (
-            <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+            <>
+              <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+              {assigneeAfter}
+            </>
           )}
         </Field>
         <Field label="Due">

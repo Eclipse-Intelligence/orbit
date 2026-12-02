@@ -20,21 +20,25 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, taskRunActive, workingFor } from "@/lib/assistant/task-run-labels";
-import { TaskRunChip } from "@/components/crm/task-run-chip";
+import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
+import { TaskRunText } from "@/components/crm/task-run-chip";
 import type { Task, TaskWithAgent } from "@/lib/crm/types";
+import OrbitAgentIcon from "@/public/assets/images/assistant/orbit-agent.svg";
+import StopIcon from "@/public/assets/images/assistant/stop.svg";
 
 const POLL_MS = 4_000;
 
 type Result = { run?: TaskRunView | null; error?: string };
 
 export function useTaskRun(task: Task, viewerId: string) {
+  const router = useRouter();
   const taskId = task.id;
   const enabled = seesTaskRun(task, viewerId);
   const [run, setRun] = useState<TaskRunView | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const ticket = useRef(0);
   const apply = useCallback((result: Result, acted: boolean) => {
     if (result.error) {
@@ -80,7 +84,19 @@ export function useTaskRun(task: Task, viewerId: string) {
     },
     [apply],
   );
-  return { run, loaded, error: actionError ?? loadError, setError, act, enabled };
+  const perform = useCallback(
+    async (work: () => Promise<Result>, fallback: string, refresh = false) => {
+      setBusy(true);
+      const ok = await act(work, fallback);
+      setBusy(false);
+      if (ok && refresh) router.refresh();
+    },
+    [act, router],
+  );
+  const hand = useCallback(() => void perform(() => handTaskToAgentAction(taskId), "Couldn't hand it to Orbit Agent. Try again.", true), [perform, taskId]);
+  const stop = useCallback(() => void perform(() => stopTaskRunAction(taskId), "Couldn't stop Orbit Agent. Try again.", true), [perform, taskId]);
+  const dismiss = useCallback(() => void perform(() => dismissTaskRunAction(taskId), "Couldn't dismiss it. Try again.", true), [perform, taskId]);
+  return { run, loaded, error: actionError ?? loadError, setError, act, enabled, busy, perform, hand, stop, dismiss };
 }
 
 export type TaskRunControl = ReturnType<typeof useTaskRun>;
@@ -93,93 +109,121 @@ export function agentOf(task: Task, control: TaskRunControl, viewer: { id: strin
   return task.withAgent ?? null;
 }
 
-export function WithOrbitAgent({ agent, viewerId }: { agent: TaskWithAgent; viewerId: string }) {
+export function handable(task: Task, done: boolean, control: TaskRunControl) {
+  const { run, loaded, error, enabled } = control;
+  return enabled && (loaded || Boolean(error)) && !done && !task.archivedAt && !(run && taskRunActive(run.state));
+}
+
+function useNow(ticking: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+function stateLabel(agent: TaskWithAgent, control: TaskRunControl, viewerId: string, now: number) {
+  const run = control.enabled ? control.run : null;
+  const base = run && run.state === agent.state ? taskRunLabel(run) : agentStateLabel(agent, viewerId);
+  const time = agent.state === "working" ? workingFor(run?.since ?? agent.since, now) : null;
+  return time ? `${base} · ${time}` : base;
+}
+
+function HandButton({ control }: { control: TaskRunControl }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-2">
-      <AgentMark size="sm" decorative />
-      <span className="text-[13.5px]">{ORBIT_AGENT_FOR}</span>
-      <TaskRunChip badge={{ state: agent.state, approvals: 0 }} label={agentStateLabel(agent, viewerId)} />
+    <Button
+      variant="ghost"
+      size="none"
+      disabled={control.busy}
+      onClick={control.hand}
+      aria-label="Hand to Orbit Agent"
+      aria-keyshortcuts="a"
+      title="Hand to Orbit Agent"
+      className="hit size-7"
+    >
+      <OrbitAgentIcon aria-hidden className="size-[15px]" />
+    </Button>
+  );
+}
+
+const TRAIL = "inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4 [@media(pointer:coarse)]:pl-2.5";
+
+export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAgent; control: TaskRunControl; viewerId: string }) {
+  const working = agent.state === "working";
+  const now = useNow(working);
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4">
+      <span className="text-soft inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-white/[0.06] pr-2.5 pl-1.5 text-[12.5px] leading-none">
+        <AgentMark size="xs" decorative />
+        <span className="truncate">{ORBIT_AGENT_FOR}</span>
+      </span>
+      <span role="status">
+        <TaskRunText state={agent.state} label={stateLabel(agent, control, viewerId, now)} />
+      </span>
+      {control.enabled && control.run && taskRunActive(control.run.state) && (
+        <Button variant="ghost" size="none" disabled={control.busy} onClick={control.stop} aria-label="Stop" title="Stop" className="hit size-7">
+          <StopIcon aria-hidden className="size-3.5" />
+        </Button>
+      )}
     </span>
   );
 }
 
-function StateLine({ run, now }: { run: TaskRunView; now: number }) {
-  const label = run.state === "working" ? `Orbit Agent working${workingFor(run.since, now) ? ` · ${workingFor(run.since, now)}` : ""}` : undefined;
+export function AgentAssigneeTrail({ task, done, agent, control, viewerId }: { task: Task; done: boolean; agent: TaskWithAgent | null; control: TaskRunControl; viewerId: string }) {
+  const canHand = handable(task, done, control);
+  const run = control.enabled ? control.run : null;
+  const ended = run && (run.state === "failed" || run.state === "offline" || run.state === "stopped");
+  if (!canHand && !agent && !ended) return null;
   return (
-    <span role="status">
-      <TaskRunChip badge={run} label={label} className="h-6 px-2 text-[12px]" />
+    <span className={TRAIL}>
+      {canHand && <HandButton control={control} />}
+      {agent && (
+        <span role="status" className="inline-flex items-center gap-1.5">
+          {agent.state === "failed" ? (
+            <TaskRunText state="failed" label="Orbit Agent couldn't finish" />
+          ) : (
+            <>
+              <AgentMark size="xs" />
+              <TaskRunText state={agent.state} label={stateLabel(agent, control, viewerId, 0)} />
+            </>
+          )}
+        </span>
+      )}
+      {ended && (
+        <Button variant="ghost" size="sm" disabled={control.busy} onClick={control.dismiss} className="hit">
+          Dismiss
+        </Button>
+      )}
     </span>
   );
 }
 
 export default function TaskAgent({ task, done, control }: { task: Task; done: boolean; control: TaskRunControl }) {
   const router = useRouter();
-  const { run, loaded, error, setError, act, enabled: owner } = control;
-  const [busy, setBusy] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
-  const working = run?.state === "working";
-  useEffect(() => {
-    if (!working) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, [working]);
+  const { run, loaded, error, setError, act, enabled: owner, busy, perform } = control;
   if (!owner || (!loaded && !error)) return null;
 
-  async function perform(work: () => Promise<Result>, fallback: string, refresh = false) {
-    setBusy(true);
-    const ok = await act(work, fallback);
-    setBusy(false);
-    setNow(Date.now());
-    if (ok && refresh) router.refresh();
-  }
-
-  const hand = () => void perform(() => handTaskToAgentAction(task.id), "Couldn't hand it to Orbit Agent. Try again.", true);
-  const stop = () => void perform(() => stopTaskRunAction(task.id), "Couldn't stop Orbit Agent. Try again.", true);
   const answer = async (action: AssistantAction, value: AgentAnswer) => {
     setError(null);
     await act(() => answerTaskRunCardAction(task.id, action.id, value), "Couldn't send that. Try again.");
     router.refresh();
   };
 
-  const active = run ? taskRunActive(run.state) : false;
-  const retry = run && (run.state === "failed" || run.state === "offline");
-  const ended = run && (run.state === "failed" || run.state === "offline" || run.state === "stopped");
-  const canHand = !done && !task.archivedAt && !active;
+  const outdated = run?.state === "queued" && run.agentOutdated;
+  const asleep = run?.state === "queued" && !run.agentOutdated && !run.macRunning;
+  const offer = run?.state === "looks_done" && run.offerId && !done;
+  if (!outdated && !asleep && !run?.cards.length && !offer && !run?.output && !error) return null;
 
   return (
     <section aria-label="Orbit Agent" className="flex flex-col gap-3">
-      {(run || canHand) && (
-        <div className="flex flex-wrap items-center gap-2 [@media(pointer:coarse)]:gap-3">
-          {run && run.state !== "done" && run.state !== "looks_done" && <StateLine run={run} now={now} />}
-          {active && (
-            <Button variant="ghost" size="sm" disabled={busy} onClick={stop} className="hit">
-              Stop
-            </Button>
-          )}
-          {canHand && retry && (
-            <Button variant="ghost" size="sm" disabled={busy} onClick={hand} className="hit">
-              Try again
-            </Button>
-          )}
-          {ended && (
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform(() => dismissTaskRunAction(task.id), "Couldn't dismiss it. Try again.", true)} className="hit">
-              Dismiss
-            </Button>
-          )}
-          {canHand && !retry && (
-            <Button variant="secondary" size="sm" disabled={busy} onClick={hand} className="hit">
-              <AgentMark size="xs" decorative />
-              Hand to Orbit Agent
-            </Button>
-          )}
-        </div>
-      )}
-      {run?.state === "queued" && run.agentOutdated && <p className="caption-style text-subtle">{UPDATE_FOR_TASKS}</p>}
-      {run?.state === "queued" && !run.agentOutdated && !run.macRunning && <p className="caption-style text-subtle">{MAC_NOT_RUNNING}</p>}
+      {outdated && <p className="caption-style text-subtle">{UPDATE_FOR_TASKS}</p>}
+      {asleep && <p className="caption-style text-subtle">{MAC_NOT_RUNNING}</p>}
       {run?.cards.map((card) => (
         <AgentCard key={card.id} action={card} onAnswer={answer} />
       ))}
-      {run?.state === "looks_done" && run.offerId && !done && (
+      {offer && (
         <div role="group" aria-label="Looks done" className="bg-success/[0.08] flex flex-col gap-2 rounded-xl p-3">
           <p className="flex items-center gap-1.5 text-[13px] font-medium text-(--tag-green-text)">
             <span aria-hidden className="bg-success size-1.5 rounded-full" />
