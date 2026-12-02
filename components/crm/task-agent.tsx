@@ -20,9 +20,9 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, UPDATE_FOR_TASKS, publicRunState, seesTaskRun, taskRunActive, workingFor } from "@/lib/assistant/task-run-labels";
+import { MAC_NOT_RUNNING, ORBIT_AGENT_FOR, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, taskRunActive, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunChip } from "@/components/crm/task-run-chip";
-import type { Task, TaskAgentState } from "@/lib/crm/types";
+import type { Task, TaskWithAgent } from "@/lib/crm/types";
 
 const POLL_MS = 4_000;
 
@@ -80,17 +80,20 @@ export function useTaskRun(task: Task, viewerId: string) {
 
 export type TaskRunControl = ReturnType<typeof useTaskRun>;
 
-export function agentStateOf(task: Task, control: TaskRunControl): TaskAgentState | null {
-  if (control.enabled && control.loaded) return control.run ? publicRunState(control.run.state) : null;
-  return task.withAgent?.state ?? null;
+export function agentOf(task: Task, control: TaskRunControl, viewer: { id: string; name: string }): TaskWithAgent | null {
+  if (control.enabled && control.loaded) {
+    const state = control.run ? publicRunState(control.run.state) : null;
+    return state ? { state, since: control.run?.since ?? null, forUserId: viewer.id, forName: viewer.name } : null;
+  }
+  return task.withAgent ?? null;
 }
 
-export function WithOrbitAgent({ state }: { state: TaskAgentState }) {
+export function WithOrbitAgent({ agent, viewerId }: { agent: TaskWithAgent; viewerId: string }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-2">
       <AgentMark size="sm" decorative />
       <span className="text-[13.5px]">{ORBIT_AGENT_FOR}</span>
-      <TaskRunChip badge={{ state, approvals: 0 }} />
+      <TaskRunChip badge={{ state: agent.state, approvals: 0 }} label={agentStateLabel(agent, viewerId)} />
     </span>
   );
 }

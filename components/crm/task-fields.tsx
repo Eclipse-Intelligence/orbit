@@ -992,6 +992,7 @@ export default function TaskFields({
   layout,
   extra,
   assigneeExtra,
+  assigneeFor = null,
   tagging,
   done = false,
   onDeleted,
@@ -1003,6 +1004,7 @@ export default function TaskFields({
   layout: "panel" | "row";
   extra?: ReactNode;
   assigneeExtra?: ReactNode;
+  assigneeFor?: string | null;
   tagging?: TaskTagging;
   done?: boolean;
   onDeleted?: () => void;
@@ -1050,8 +1052,14 @@ export default function TaskFields({
           {assigneeExtra ? (
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
               {assigneeExtra}
-              <span className="caption-style text-subtle">for</span>
-              <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+              {assigneeFor ? (
+                <span className="caption-style text-subtle">for {assigneeFor}</span>
+              ) : (
+                <>
+                  <span className="caption-style text-subtle">for</span>
+                  <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+                </>
+              )}
             </span>
           ) : (
             <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />

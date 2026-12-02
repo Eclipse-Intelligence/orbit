@@ -393,7 +393,7 @@ function ActionTask({
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 @xl:max-w-[55%] @xl:shrink @xl:flex-nowrap @xl:justify-end">
                 {task.withAgent && !completed && (
                   <span className="pointer-events-none relative flex shrink-0">
-                    <TaskRunBadgeMark state={task.withAgent.state} ownerName={task.ownerName} />
+                    <TaskRunBadgeMark agent={task.withAgent} viewerId={viewer.id} />
                   </span>
                 )}
                 {comments > 0 && (

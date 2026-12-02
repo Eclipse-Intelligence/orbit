@@ -406,7 +406,7 @@ export async function getConversation(actor: UserActor, id: string) {
 export async function deleteConversation(actor: UserActor, id: string, fetchImpl: typeof fetch = fetch) {
   const removeConversation = (db: Db) => db.query("delete from crm.assistant_conversations where id = $1", [id]);
   const whole = await withActor(actor, async (db) => {
-    await readConversation(db, actor, id);
+    await readChat(db, actor, id);
     const files = await db.query<{ id: string }>("delete from crm.chat_files where conversation_id = $1 returning id", [id]);
     await removeConversation(db);
     if (!(await removeChatObjects(files.rows.map((row) => row.id), fetchImpl))) throw new KeptForSweep();
@@ -417,7 +417,7 @@ export async function deleteConversation(actor: UserActor, id: string, fetchImpl
   });
   if (whole) return;
   await withActor(actor, async (db) => {
-    await readConversation(db, actor, id);
+    await readChat(db, actor, id);
     await removeConversation(db);
   });
 }

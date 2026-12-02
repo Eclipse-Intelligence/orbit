@@ -87,10 +87,12 @@ declare
   v_task crm.tasks;
   v_state text;
 begin
-  select c.* into v_conversation from crm.assistant_conversations c where c.id = p_conversation;
+  select c.task_id into v_conversation.task_id from crm.assistant_conversations c where c.id = p_conversation;
   if not found or v_conversation.task_id is null then
     return;
   end if;
+  perform pg_advisory_xact_lock(hashtextextended('task-agent-run|' || v_conversation.task_id::text, 0));
+  select c.* into v_conversation from crm.assistant_conversations c where c.id = p_conversation;
   select t.* into v_task from crm.tasks t where t.id = v_conversation.task_id;
   if not found
     or v_task.workspace_id <> v_conversation.workspace_id
@@ -197,6 +199,11 @@ begin
   update crm.task_done_offers
   set state = 'dismissed', decided_at = now()
   where task_id = new.id and kind = 'agent' and state = 'offered';
+  update crm.assistant_conversations
+  set task_run_dismissed_job_id = task_run_job_id
+  where task_id = new.id and task_run_job_id is not null
+    and task_run_dismissed_job_id is distinct from task_run_job_id;
+  perform pg_advisory_xact_lock(hashtextextended('task-agent-run|' || new.id::text, 0));
   delete from crm.task_agent_runs where task_id = new.id;
   return new;
 end;
@@ -326,6 +333,45 @@ $$;
 
 revoke all on function private.dismiss_task_agent_run(uuid, uuid) from public;
 grant execute on function private.dismiss_task_agent_run(uuid, uuid) to crm_app;
+
+create or replace function private.expire_stale_task_runs()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  with ended as (
+    update crm.ai_companion_jobs j
+    set status = 'cancelled', finished_at = now(),
+      end_reason = case when j.status = 'queued' then 'expired' else 'lost' end
+    where j.task_run
+      and j.finished_at is null
+      and (
+        (j.status = 'queued' and j.created_at < now() - interval '24 hours')
+        or (
+          j.status = 'running'
+          and j.updated_at < now() - interval '3 minutes'
+          and not exists (
+            select 1 from crm.assistant_messages wm, jsonb_array_elements(wm.actions) wcard
+            where wm.companion_job_id = j.id and wm.actions is not null
+              and wcard -> 'agent' ->> 'jobId' = j.id::text
+              and wcard ->> 'status' <> 'expired'
+              and coalesce(wcard -> 'agent' ->> 'delivered', 'false') <> 'true'
+          )
+        )
+      )
+    returning j.id
+  )
+  select count(*)::int into v_count from ended;
+  return v_count;
+end;
+$$;
+
+revoke all on function private.expire_stale_task_runs() from public;
+grant execute on function private.expire_stale_task_runs() to crm_app;
 
 alter table crm.chat_reactions add column if not exists via_agent text;
 alter table crm.chat_reactions add column if not exists via_agent_name text;

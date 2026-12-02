@@ -389,6 +389,11 @@ export async function handleCronRequest(
     console.error("Chat attachment sweep failed", error);
   }
   try {
+    await query("select private.expire_stale_task_runs()");
+  } catch (error) {
+    console.error("Task run sweep failed", error);
+  }
+  try {
     const { drainTaskDoneQueue } = await import("@/lib/crm/task-done");
     await drainTaskDoneQueue({ deadline: Math.min(Date.now() + 15_000, received + 58_000) });
   } catch (error) {

@@ -1,7 +1,7 @@
 import { AgentMark } from "@/components/assistant/agent-mark";
 import type { TaskRunBadge, TaskRunState } from "@/lib/assistant/task-run";
-import type { TaskAgentState } from "@/lib/crm/types";
-import { TASK_RUN_LABELS, taskRunLabel } from "@/lib/assistant/task-run-labels";
+import type { TaskWithAgent } from "@/lib/crm/types";
+import { agentStateLabel, taskRunLabel } from "@/lib/assistant/task-run-labels";
 import { cn } from "@/lib/utils";
 
 const TONE: Record<TaskRunState, string> = {
@@ -24,10 +24,10 @@ export function TaskRunChip({ badge, label, className }: { badge: TaskRunBadge; 
   );
 }
 
-export function TaskRunBadgeMark({ state, ownerName }: { state: TaskAgentState; ownerName: string | null }) {
+export function TaskRunBadgeMark({ agent, viewerId }: { agent: TaskWithAgent; viewerId: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5" title={ownerName ? `Orbit Agent for ${ownerName}` : "Orbit Agent"}>
-      <TaskRunChip badge={{ state, approvals: 0 }} label={TASK_RUN_LABELS[state]} />
+    <span className="inline-flex items-center gap-1.5" title={agent.forName ? `Orbit Agent for ${agent.forName}` : "Orbit Agent"}>
+      <TaskRunChip badge={{ state: agent.state, approvals: 0 }} label={agentStateLabel(agent, viewerId)} />
       <AgentMark size="xs" />
     </span>
   );

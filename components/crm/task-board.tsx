@@ -468,11 +468,11 @@ function BoardTaskCard({
         )}
         {agent && (
           <span className="ml-auto inline-flex">
-            <TaskRunBadgeMark state={agent.state} ownerName={owner?.name ?? null} />
+            <TaskRunBadgeMark agent={agent} viewerId={viewer.id} />
           </span>
         )}
         {owner && (
-          <span className={cn("inline-flex", !agent && "ml-auto")} title={agent ? `Orbit Agent for ${owner.name}` : `Assignee: ${owner.name}`}>
+          <span className={cn("inline-flex", !agent && "ml-auto")} title={agent ? `Orbit Agent for ${agent.forName ?? owner.name}` : `Assignee: ${owner.name}`}>
             <MemberAvatar member={owner} viewerId={viewer.id} size="xs" />
             <span className="sr-only">Assignee: {owner.name}</span>
           </span>

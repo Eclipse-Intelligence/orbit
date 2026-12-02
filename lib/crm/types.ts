@@ -482,7 +482,7 @@ export const TASK_AGENT_STATES = ["queued", "working", "needs_you", "failed", "o
 
 export type TaskAgentState = (typeof TASK_AGENT_STATES)[number];
 
-export type TaskWithAgent = { state: TaskAgentState; since: string | null };
+export type TaskWithAgent = { state: TaskAgentState; since: string | null; forUserId: string | null; forName: string | null };
 
 export type TaskChecklistItem = {
   id: string;

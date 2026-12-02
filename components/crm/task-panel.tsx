@@ -11,7 +11,7 @@ import type { AssignableMember } from "@/components/crm/assignee-picker";
 import { activateRow } from "@/components/shortcuts/keyboard-list";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
-import TaskAgent, { WithOrbitAgent, agentStateOf, useTaskRun } from "@/components/crm/task-agent";
+import TaskAgent, { WithOrbitAgent, agentOf, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
@@ -154,7 +154,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   const { error, setError } = details;
   const extras = useTaskExtras(task.id);
   const agentRun = useTaskRun(task, viewer.id);
-  const agentState = done ? null : agentStateOf(task, agentRun);
+  const agent = done ? null : agentOf(task, agentRun, viewer);
   const [openedAt] = useState(() => Date.now());
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [seenStatus, setSeenStatus] = useState(task.status);
@@ -391,7 +391,8 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     done={done}
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
-                    assigneeExtra={agentState ? <WithOrbitAgent state={agentState} /> : undefined}
+                    assigneeExtra={agent ? <WithOrbitAgent agent={agent} viewerId={viewer.id} /> : undefined}
+                    assigneeFor={agent && !task.ownerId ? agent.forName : null}
                     extra={
                       readOnly && isTagged ? (
                         <p role="note" className="caption-style text-soft flex items-start gap-2 rounded-xl bg-white/[0.04] px-3 py-2.5">

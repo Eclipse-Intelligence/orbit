@@ -32,7 +32,9 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { savePushSubscription } from "@/lib/push";
 import { createDoc } from "@/lib/docs/store";
 import { taskActivity } from "@/lib/crm/task-activity";
-import { seesTaskRun } from "@/lib/assistant/task-run-labels";
+import { agentStateLabel, seesTaskRun } from "@/lib/assistant/task-run-labels";
+import { deleteConversation } from "@/lib/assistant/chat";
+import { query } from "@/lib/db/pool";
 import { GET as getTaskRoute } from "@/app/api/v1/tasks/[id]/route";
 import { getTask } from "@/lib/crm/tasks";
 import { chatWorkSettled, createRoom, openDiscussion, postMessage, reactToMessage, listThread } from "@/lib/crm/chat";
@@ -410,6 +412,75 @@ describe("handing a task to Orbit Agent", () => {
     for (const person of [mark, sam]) {
       await assert.rejects(queryAsUser(person.userId, "insert into crm.chat_reactions (message_id, user_id, emoji, via_agent) values ($1, $2, '😀', 'assistant')", [said.message.id, person.userId]), /permission denied/);
     }
+  });
+
+  it("moves a run whose Mac went silent to Mac offline for everyone from the cron, whoever's run it is", async () => {
+    const created = await task(priya, "Silent Mac", { ownerId: mark.userId });
+    await addTaskParticipants(mark, created.id, [sam.userId]);
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    assert.equal((await getTask(sam, created.id)).withAgent?.state, "working");
+    await sql("alter table crm.ai_companion_jobs disable trigger ai_companion_jobs_set_updated_at");
+    await sql("update crm.ai_companion_jobs set updated_at = now() - interval '4 minutes' where id = $1", [work.job.id]);
+    await sql("alter table crm.ai_companion_jobs enable trigger ai_companion_jobs_set_updated_at");
+    const swept = await query<{ count: number }>("select private.expire_stale_task_runs() as count");
+    assert.ok(swept.rows[0].count >= 1);
+    assert.deepEqual([(await jobOf(created.id)).status, (await jobOf(created.id)).end_reason], ["cancelled", "lost"]);
+    assert.equal((await getTask(sam, created.id)).withAgent?.state, "offline");
+    await assert.rejects(queryAsUser(sam.userId, "select private.expire_stale_task_runs()"), /permission denied/);
+  });
+
+  it("names the owner instead of saying Needs you to anyone else, and says who an unassigned task's run is for", async () => {
+    const created = await task(priya, "Needs who", { ownerId: mark.userId });
+    await addTaskParticipants(mark, created.id, [sam.userId]);
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    await work.ask({ toolUseId: "who-card", toolName: "mcp__orbit__create_task", input: { title: "x" } });
+    const seen = (await getTask(sam, created.id)).withAgent!;
+    assert.deepEqual([seen.forUserId, seen.forName], [mark.userId, "Mark Ridgeon"]);
+    assert.equal(agentStateLabel(seen, sam.userId), "Needs Mark");
+    assert.equal(agentStateLabel(seen, mark.userId), "Needs you");
+    assert.equal(agentStateLabel({ ...seen, state: "working" }, sam.userId), "Working");
+    await stopTaskRun(mark, created.id);
+
+    const unassigned = await task(mark, "Nobody assigned");
+    await addTaskParticipants(mark, unassigned.id, [sam.userId]);
+    await handTaskToAgent(mark, unassigned.id);
+    const mine = (await getTask(sam, unassigned.id)).withAgent!;
+    assert.deepEqual([mine.forUserId, mine.forName], [mark.userId, "Mark Ridgeon"]);
+    const { pageContext } = await import("@/lib/assistant/page-context");
+    const block = await pageContext(sam, { path: "/tasks", search: "", selection: null, focus: null }, { taggedTaskIds: [unassigned.id] });
+    assert.match(block, /It is with Orbit Agent for "Mark Ridgeon"/);
+    await stopTaskRun(mark, unassigned.id);
+  });
+
+  it("clears the owner's ended state too when the task is completed or reassigned, so reopening shows nothing old", async () => {
+    const created = await task(mark, "Complete then reopen");
+    await handTaskToAgent(mark, created.id);
+    await stopTaskRun(mark, created.id);
+    assert.equal((await taskRunView(mark, created.id))?.state, "stopped");
+    await updateTask(mark, created.id, { completed: true }, { provenance: PROVENANCE });
+    await updateTask(mark, created.id, { completed: false }, { provenance: PROVENANCE });
+    assert.equal((await taskRunView(mark, created.id))?.state, "done");
+    assert.equal((await getTask(mark, created.id)).withAgent ?? null, null);
+
+    const back = await task(mark, "Reassign and back");
+    await handTaskToAgent(mark, back.id);
+    await updateTask(mark, back.id, { ownerId: sam.userId }, { provenance: PROVENANCE });
+    await updateTask(sam, back.id, { ownerId: mark.userId }, { provenance: PROVENANCE });
+    assert.equal((await taskRunView(mark, back.id))?.state, "done");
+    assert.equal((await getTask(mark, back.id)).withAgent ?? null, null);
+  });
+
+  it("never lets a task run's conversation be deleted from the chat dock", async () => {
+    const created = await task(mark, "Not deletable");
+    await handTaskToAgent(mark, created.id);
+    const job = await jobOf(created.id);
+    await assert.rejects(deleteConversation(mark, job.conversation_id), /Conversation not found/);
+    assert.equal((await sql("select 1 from crm.assistant_conversations where id = $1", [job.conversation_id])).length, 1);
+    await stopTaskRun(mark, created.id);
   });
 
   it("keeps Looks done's activity rule for every other kind", async () => {
