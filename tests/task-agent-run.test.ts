@@ -31,6 +31,8 @@ import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { savePushSubscription } from "@/lib/push";
 import { createDoc } from "@/lib/docs/store";
+import { taskActivity } from "@/lib/crm/task-activity";
+import { WITH_ORBIT_AGENT, seesTaskRun } from "@/lib/assistant/task-run-labels";
 import { createAgent, createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
 import { agentJob, claimJob, pairMac } from "./agent-helpers";
 
@@ -181,8 +183,11 @@ describe("handing a task to Orbit Agent", () => {
     const posted = await postTaskRunOutput(mark, created.id, view.output.id);
     assert.deepEqual(posted.notTagged, ["Ada Admin"]);
     const discussion = await readTaskDiscussion(sam, { taskId: created.id });
-    assert.equal(discussion.messages![0].author.id, mark.userId);
-    assert.match(discussion.messages![0].text ?? "", /Feedback is positive/);
+    const posted0 = discussion.messages![0] as { author: { id: string | null }; text: string | null; writtenBy?: { kind: string; name: string } };
+    assert.equal(posted0.author.id, mark.userId, "the owner is who asked");
+    assert.deepEqual(posted0.writtenBy, { kind: "assistant", name: "Orbit Agent" }, "it shows as Orbit Agent, never as the owner's own message");
+    assert.match(posted0.text ?? "", /Feedback is positive/);
+    assert.deepEqual(await sql("select via_agent, via_agent_name from crm.chat_messages where id = $1", [posted.message.id]), [{ via_agent: "assistant", via_agent_name: null }]);
     assert.equal((await sql("select 1 from crm.task_participants where task_id = $1 and user_id = $2", [created.id, ada.userId])).length, 0, "a mention in the output never tags anyone");
     assert.equal((await taskRunView(mark, created.id))?.output, null);
 
@@ -307,6 +312,27 @@ describe("handing a task to Orbit Agent", () => {
     await stopTaskRun(mark, created.id);
   });
 
+  it("records an approved change from a run as Orbit Agent, asked by the owner", async () => {
+    const created = await task(mark, "Approved write");
+    await handTaskToAgent(mark, created.id);
+    const work = await claimJob(auth);
+    await work.open();
+    await work.ask({ toolUseId: "write-1", toolName: "mcp__orbit__update_task", input: { taskId: created.id, priority: "high" } });
+    await answerTaskRunCard(mark, created.id, "write-1", { approve: true });
+    const activity = (await taskActivity(mark, created.id))[0];
+    assert.deepEqual([activity.kind, activity.who, activity.askedBy], ["assistant", "Orbit Agent", "Mark Ridgeon"]);
+    await stopTaskRun(mark, created.id);
+  });
+
+  it("decides who sees a run in one place, and only the owner passes it", async () => {
+    const shared = { ownerId: mark.userId, createdByUserId: priya.userId };
+    assert.equal(seesTaskRun(shared, mark.userId), true);
+    assert.equal(seesTaskRun(shared, priya.userId), false);
+    assert.equal(seesTaskRun(shared, sam.userId), false);
+    assert.equal(seesTaskRun({ ownerId: null, createdByUserId: priya.userId }, priya.userId), true);
+    assert.equal(WITH_ORBIT_AGENT, "With Orbit Agent");
+  });
+
   it("keeps Looks done's activity rule for every other kind", async () => {
     const created = await task(mark, "Rule check");
     await assert.rejects(sql("insert into crm.task_done_offers (task_id, activity_id, kind) values ($1, null, 'email')", [created.id]), /task_done_offers_activity_for_kind/);
@@ -327,6 +353,14 @@ describe("handing a task to Orbit Agent", () => {
     assert.deepEqual(ticked.decision, { behavior: "allow" });
     const items = await readTaskChecklist(mark, created.id);
     assert.equal(items[0].doneByAgent, true);
+    assert.deepEqual(await sql("select done_by_agent_kind from crm.task_checklist_items where id = $1", [item.id]), [{ done_by_agent_kind: "assistant" }]);
+    const tickAudit = await sql<{ source: string; actor_user_id: string }>(
+      "select source, actor_user_id from crm.audit_events where entity_id = $1 and event_type = 'task.checklist_changed' order by created_at desc limit 1",
+      [created.id],
+    );
+    assert.deepEqual(tickAudit, [{ source: "assistant", actor_user_id: mark.userId }]);
+    const activity = (await taskActivity(mark, created.id))[0];
+    assert.deepEqual([activity.kind, activity.who, activity.askedBy], ["assistant", "Orbit Agent", "Mark Ridgeon"]);
     const result = await work.tool("tick-1", "update_task_checklist", { taskId: created.id, action: "tick", itemId: item.id });
     assert.equal(result.isError, false);
     assert.doesNotMatch(result.content, /approved/);

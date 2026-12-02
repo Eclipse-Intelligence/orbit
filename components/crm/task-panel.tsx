@@ -11,7 +11,7 @@ import type { AssignableMember } from "@/components/crm/assignee-picker";
 import { activateRow } from "@/components/shortcuts/keyboard-list";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
-import TaskAgent from "@/components/crm/task-agent";
+import TaskAgent, { WithOrbitAgent, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
@@ -153,6 +153,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   useKeyboardFit(sheetRef, Boolean(sheet));
   const { error, setError } = details;
   const extras = useTaskExtras(task.id);
+  const agentRun = useTaskRun(task, viewer.id);
   const [openedAt] = useState(() => Date.now());
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [seenStatus, setSeenStatus] = useState(task.status);
@@ -354,7 +355,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     </div>
                   )}
                   {done && closedAfter && <ClosedAfter reason={closedAfter} />}
-                  {!outcome && <TaskAgent task={task} viewerId={viewer.id} done={done} />}
+                  {!outcome && <TaskAgent task={task} done={done} control={agentRun} />}
                   {looksDone && !done && !outcome && <LooksDoneCard task={task} offer={looksDone} handlers={looksDoneHandlers} canChange={canChange} />}
                   {outcome && outcomeHandlers ? (
                     <TaskOutcomeForm
@@ -388,6 +389,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     done={done}
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
+                    assigneeExtra={<WithOrbitAgent control={agentRun} />}
                     extra={
                       readOnly && isTagged ? (
                         <p role="note" className="caption-style text-soft flex items-start gap-2 rounded-xl bg-white/[0.04] px-3 py-2.5">

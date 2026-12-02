@@ -15,8 +15,16 @@ export const UPDATE_FOR_TASKS = "Update Orbit Agent on your Mac to hand it tasks
 
 export const MAC_NOT_RUNNING = "Orbit Agent on your Mac isn't running. It starts when your Mac is back.";
 
-export function runOwnerId(task: { ownerId: string | null; createdByUserId: string | null }) {
+export const WITH_ORBIT_AGENT = "With Orbit Agent";
+
+type RunTask = { ownerId: string | null; createdByUserId: string | null };
+
+export function runOwnerId(task: RunTask) {
   return task.ownerId ?? task.createdByUserId;
+}
+
+export function seesTaskRun(task: RunTask, viewerId: string) {
+  return runOwnerId(task) === viewerId;
 }
 
 export function taskRunLabel(badge: TaskRunBadge) {

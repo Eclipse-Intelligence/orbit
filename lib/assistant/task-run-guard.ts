@@ -5,12 +5,13 @@ import { withActor } from "@/lib/crm/context";
 import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
 import { query } from "@/lib/db/pool";
+import { ORBIT_AGENT_NAME } from "@/lib/authorship";
 import { pushToUser, type PushSender } from "@/lib/push";
 
 export const TASK_RUN_NO_COMPLETE = "Orbit Agent can't complete tasks. The user closes them.";
 export const TASK_RUN_OFFERED =
   "Orbit Agent can't complete tasks, so Orbit has offered the user to close this one. Don't ask again: finish with a short summary of what you did and anything left for them.";
-export const NEEDS_YOU_TITLE = "Orbit Agent needs you";
+export const NEEDS_YOU_TITLE = `${ORBIT_AGENT_NAME} needs you`;
 
 type Args = Record<string, unknown>;
 

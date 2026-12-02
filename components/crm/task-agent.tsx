@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { AgentCard } from "@/components/assistant/assistant-dock";
 import Markdown from "@/components/assistant/markdown";
-import { AgentMark } from "@/components/crm/task-checklist";
+import { AgentMark } from "@/components/assistant/agent-mark";
 import {
   answerTaskRunCardAction,
   closeFromAgentOfferAction,
@@ -19,7 +19,7 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunView } from "@/lib/assistant/task-run";
-import { MAC_NOT_RUNNING, UPDATE_FOR_TASKS, runOwnerId, taskRunActive, workingFor } from "@/lib/assistant/task-run-labels";
+import { MAC_NOT_RUNNING, UPDATE_FOR_TASKS, WITH_ORBIT_AGENT, seesTaskRun, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunChip } from "@/components/crm/task-run-chip";
 import type { Task } from "@/lib/crm/types";
 
@@ -27,7 +27,9 @@ const POLL_MS = 4_000;
 
 type Result = { run?: TaskRunView | null; error?: string };
 
-function useTaskRun(taskId: string, enabled: boolean) {
+export function useTaskRun(task: Task, viewerId: string) {
+  const taskId = task.id;
+  const enabled = seesTaskRun(task, viewerId);
   const [run, setRun] = useState<TaskRunView | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +71,21 @@ function useTaskRun(taskId: string, enabled: boolean) {
     },
     [apply],
   );
-  return { run, loaded, error, setError, act };
+  return { run, loaded, error, setError, act, enabled };
+}
+
+export type TaskRunControl = ReturnType<typeof useTaskRun>;
+
+export function WithOrbitAgent({ control }: { control: TaskRunControl }) {
+  const run = control.run;
+  if (!control.enabled || !run || !taskRunActive(run.state)) return null;
+  return (
+    <span className="caption-style text-soft inline-flex items-center gap-1.5">
+      <AgentMark size="sm" decorative />
+      {WITH_ORBIT_AGENT}
+      <span className="text-subtle">· {taskRunLabel(run)}</span>
+    </span>
+  );
 }
 
 function StateLine({ run, now }: { run: TaskRunView; now: number }) {
@@ -81,10 +97,9 @@ function StateLine({ run, now }: { run: TaskRunView; now: number }) {
   );
 }
 
-export default function TaskAgent({ task, viewerId, done }: { task: Task; viewerId: string; done: boolean }) {
+export default function TaskAgent({ task, done, control }: { task: Task; done: boolean; control: TaskRunControl }) {
   const router = useRouter();
-  const owner = runOwnerId(task) === viewerId;
-  const { run, loaded, error, setError, act } = useTaskRun(task.id, owner);
+  const { run, loaded, error, setError, act, enabled: owner } = control;
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const working = run?.state === "working";
@@ -132,7 +147,7 @@ export default function TaskAgent({ task, viewerId, done }: { task: Task; viewer
           )}
           {canHand && !retry && (
             <Button variant="secondary" size="sm" disabled={busy} onClick={hand} className="hit">
-              <AgentMark className="size-4 text-[8px]" />
+              <AgentMark size="xs" decorative />
               Hand to Orbit Agent
             </Button>
           )}

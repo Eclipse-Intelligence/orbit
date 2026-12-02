@@ -1,4 +1,4 @@
-import { AgentMark } from "@/components/crm/task-checklist";
+import { AgentMark } from "@/components/assistant/agent-mark";
 import type { TaskRunBadge, TaskRunState } from "@/lib/assistant/task-run";
 import { TASK_RUN_LABELS, taskRunLabel } from "@/lib/assistant/task-run-labels";
 import { cn } from "@/lib/utils";
@@ -28,7 +28,7 @@ export function TaskRunBadgeMark({ badge }: { badge: TaskRunBadge }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       {shown && <TaskRunChip badge={badge} label={badge.state === "needs_you" ? TASK_RUN_LABELS.needs_you : undefined} />}
-      <AgentMark className="size-4 text-[8px]" />
+      <AgentMark size="xs" />
     </span>
   );
 }

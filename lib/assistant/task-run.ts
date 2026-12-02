@@ -7,7 +7,8 @@ import { fenceText, messageFence } from "@/lib/assistant/untrusted";
 import { readTaskDiscussion, postTaskDiscussion } from "@/lib/chat/task-discussion";
 import { ORBIT_NOTICE_MODEL, answerExpiredLater, cancelConversationJobs, expireStaleJobs, insertCompanionJob } from "@/lib/companion/jobs";
 import { AGENT_START_COMMAND, listCompanions } from "@/lib/companion/pairing";
-import { UPDATE_FOR_TASKS } from "@/lib/assistant/task-run-labels";
+import { UPDATE_FOR_TASKS, runOwnerId, seesTaskRun } from "@/lib/assistant/task-run-labels";
+import { ASSISTANT_WRITER } from "@/lib/authorship";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound } from "@/lib/crm/errors";
 import { iso, isUuid } from "@/lib/crm/mutate";
@@ -47,7 +48,7 @@ export const TASK_RUN_REQUEST = [
 const OPEN_STATES = new Set(["queued", "running"]);
 
 export function taskRunOwner(task: Pick<Task, "ownerId" | "createdByUserId">) {
-  return task.ownerId ?? task.createdByUserId;
+  return runOwnerId(task);
 }
 
 async function ownTask(home: UserActor, taskId: string, options: { open?: boolean } = {}) {
@@ -176,6 +177,8 @@ export async function stopTaskRun(actor: UserActor, taskId: string) {
 
 type StateRow = {
   task_id: string;
+  owner_id: string | null;
+  created_by_user_id: string | null;
   task_run_state: string | null;
   task_run_at: Date | null;
   approvals: number;
@@ -199,7 +202,7 @@ function stateOf(row: Pick<StateRow, "task_run_state" | "approvals" | "offer_id"
   }
 }
 
-const STATE_SQL = `select c.task_id, c.task_run_state, c.task_run_at,
+const STATE_SQL = `select c.task_id, t.owner_id, t.created_by_user_id, c.task_run_state, c.task_run_at,
     (select count(*)::int from crm.assistant_messages m, jsonb_array_elements(m.actions) card
       where m.conversation_id = c.id and m.companion_job_id = c.task_run_job_id and m.actions is not null
         and card ->> 'status' = 'pending' and card -> 'agent' ->> 'jobId' = c.task_run_job_id::text) as approvals,
@@ -207,8 +210,11 @@ const STATE_SQL = `select c.task_id, c.task_run_state, c.task_run_at,
   from crm.assistant_conversations c
   join crm.tasks t on t.id = c.task_id and t.workspace_id = c.workspace_id
   where c.user_id = $1 and c.workspace_id = $2 and c.task_id = any($3::uuid[])
-    and coalesce(t.owner_id, t.created_by_user_id) = c.user_id
     and c.task_run_state is not null`;
+
+function seen(row: StateRow, viewerId: string) {
+  return seesTaskRun({ ownerId: row.owner_id, createdByUserId: row.created_by_user_id }, viewerId);
+}
 
 export async function taskRunBadges(actor: UserActor, taskIds: string[]): Promise<Record<string, TaskRunBadge>> {
   const wanted = [...new Set(taskIds.filter(isUuid).map((id) => id.toLowerCase()))];
@@ -216,6 +222,7 @@ export async function taskRunBadges(actor: UserActor, taskIds: string[]): Promis
   const rows = await withActor(actor, (db) => db.query<StateRow>(STATE_SQL, [actor.userId, actor.workspaceId, wanted]));
   const badges: Record<string, TaskRunBadge> = {};
   for (const row of rows.rows) {
+    if (!seen(row, actor.userId)) continue;
     const state = stateOf(row);
     if (state) badges[row.task_id] = { state, approvals: row.approvals };
   }
@@ -225,13 +232,13 @@ export async function taskRunBadges(actor: UserActor, taskIds: string[]): Promis
 export async function taskRunView(actor: UserActor, taskId: string): Promise<TaskRunView | null> {
   const home = await homeFor(actor, taskId);
   const task = await withActor(home, (db) => readTaskInDb(db, home, taskId));
-  if (!task || taskRunOwner(task) !== home.userId) return null;
+  if (!task || !seesTaskRun(task, home.userId)) return null;
   await expireStaleJobs(home).catch(() => undefined);
   const found = await withActor(home, async (db) => {
     const conversation = await runConversation(db, home, taskId);
     if (!conversation) return null;
     const state = (await db.query<StateRow>(STATE_SQL, [home.userId, home.workspaceId, [taskId]])).rows[0] ?? null;
-    if (!state) return null;
+    if (!state || !seen(state, home.userId)) return null;
     const cards = await db.query<{ actions: AssistantAction[] }>(
       `select actions from crm.assistant_messages
        where conversation_id = $1 and companion_job_id = $2 and actions is not null order by seq`,
@@ -285,7 +292,7 @@ export async function postTaskRunOutput(actor: UserActor, taskId: string, messag
   const home = await homeFor(actor, taskId);
   await ownTask(home, taskId);
   const output = await runOutput(home, taskId, messageId);
-  const posted = await postTaskDiscussion(home, { taskId, text: output.text.trim(), key: `task-run-${messageId}` }, { mentions: "plain" });
+  const posted = await postTaskDiscussion(home, { taskId, text: output.text.trim(), key: `task-run-${messageId}` }, { mentions: "plain", writer: ASSISTANT_WRITER });
   await markOutputSeen(home, output.conversationId, messageId);
   return posted;
 }
