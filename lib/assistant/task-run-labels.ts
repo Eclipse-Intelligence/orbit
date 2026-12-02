@@ -1,4 +1,4 @@
-import type { TaskRunBadge, TaskRunState } from "@/lib/assistant/task-run";
+import type { RunVia, TaskRunBadge, TaskRunOutcome, TaskRunState } from "@/lib/assistant/task-run";
 import type { TaskAgentState, TaskWithAgent } from "@/lib/crm/types";
 
 export const TASK_RUN_LABELS: Record<TaskRunState, string> = {
@@ -10,6 +10,23 @@ export const TASK_RUN_LABELS: Record<TaskRunState, string> = {
   stopped: "Stopped",
   done: "Finished",
   looks_done: "Looks done",
+};
+
+export const RUN_OUTCOME_LABELS: Record<TaskRunOutcome, string> = {
+  done: "Finished",
+  failed: "Couldn't finish",
+  stopped: "Stopped",
+  expired: "Mac didn't pick it up",
+  lost: "Mac stopped answering",
+};
+
+export const RUN_VIA_LABELS: Record<RunVia, string> = {
+  panel: "Handed over",
+  discussion: "Mentioned in the discussion",
+  assistant: "Asked in the assistant",
+  mcp: "Asked over MCP",
+  repeats: "Repeats",
+  carried_on: "Carried on",
 };
 
 export const UPDATE_FOR_TASKS = "Update Orbit Agent on your Mac to hand it tasks.";
