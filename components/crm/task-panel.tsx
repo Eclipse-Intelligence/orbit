@@ -428,7 +428,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
                     assigneeExtra={agent && agentHasIt ? <AgentAssignee agent={agent} control={agentRun} viewerId={viewer.id} /> : undefined}
-                    assigneeAfter={outcome ? undefined : <AgentAssigneeTrail task={task} done={done} agent={agent} control={agentRun} viewerId={viewer.id} />}
+                    assigneeAfter={outcome ? undefined : <AgentAssigneeTrail task={task} done={done} agent={agent} control={agentRun} viewerId={viewer.id} stateShown={Boolean(agent && agentHasIt)} />}
                     assigneeFor={agent && agentHasIt && !task.ownerId ? (agent.forUserId === viewer.id ? "you" : agent.forName) : null}
                     extra={
                       readOnly && isTagged ? (

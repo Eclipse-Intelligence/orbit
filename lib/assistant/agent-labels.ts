@@ -32,7 +32,7 @@ const LABELS: Record<string, string> = {
 };
 
 const DETAIL_KEYS: Record<string, string> = {
-  Bash: "command",
+  Bash: "description",
   Read: "file_path",
   Write: "file_path",
   Edit: "file_path",

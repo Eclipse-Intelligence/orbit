@@ -102,6 +102,7 @@ export const EMAIL_POLICY: Record<string, EmailRule> = {
   verify_email: SPENDS,
   eclipse_action: SPENDS,
   mcp_action: ACTS_ELSEWHERE,
+  hand_task_to_orbit_agent: ACTS_ELSEWHERE,
   run_learning: SPENDS,
   reminders: "confirm",
 
