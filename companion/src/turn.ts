@@ -57,6 +57,13 @@ export type SessionEnding = CompanionEnding & { reply: string | null };
 
 const SERVER = "orbit";
 const PREFIX = `mcp__${SERVER}__`;
+export const READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "LS", "NotebookRead", "WebFetch", "WebSearch", "TodoWrite", "BashOutput", "ToolSearch"];
+export const READ_ONLY_COMMANDS = ["cat", "head", "tail", "grep", "jq", "ls", "wc", "stat", "pwd"].map((command) => `Bash(${command}:*)`);
+
+export function readsFreely(toolName: string, webSearch: boolean) {
+  if (toolName === "WebSearch") return webSearch;
+  return READ_ONLY_TOOLS.includes(toolName);
+}
 const STEER_EVERY_MS = 3_000;
 const RETRY_MS = 2_000;
 const TOOL_USE_KEY = "claudecode/toolUseId";
@@ -300,6 +307,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     const definition = ours ? definitions.get(toolName) : undefined;
     const problem = definition ? inputProblem(definition, toolInput) : null;
     if (problem) return { behavior: "deny", message: problem, toolUseID: options.toolUseID };
+    if (!options.mcpServer && readsFreely(toolName, request.webSearch)) return { behavior: "allow", updatedInput: toolInput, toolUseID: options.toolUseID };
     try {
       await outbox.flush();
       const permission: CompanionPermission = {
@@ -351,7 +359,12 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     cwd: deps.folder,
     ...(sessionFound && job.sessionId ? { resume: job.sessionId } : {}),
     mcpServers: { [SERVER]: orbit },
-    allowedTools: [...request.tools.filter((tool) => !tool.write).map((tool) => `${PREFIX}${tool.name}`), ...permissionRules(granted)],
+    allowedTools: [
+      ...request.tools.filter((tool) => !tool.write).map((tool) => `${PREFIX}${tool.name}`),
+      ...READ_ONLY_TOOLS.filter((tool) => readsFreely(tool, request.webSearch)),
+      ...READ_ONLY_COMMANDS,
+      ...permissionRules(granted),
+    ],
     disallowedTools: web,
     permissionMode: granted.some((entry) => entry.type === "setMode") ? "acceptEdits" : "default",
     additionalDirectories: granted.flatMap((entry) => (entry.type === "addDirectories" ? entry.directories : [])),

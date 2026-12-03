@@ -352,7 +352,11 @@ async function settleStuckActions(actor: UserActor, rows: MessageRow[]) {
   }
 }
 
-export type Working = { where: "mac" | "orbit"; steps: number; current: string | null; since: string };
+export type WorkingStep = { id: string; label: string; status: "running" | "done" };
+
+export type Working = { where: "mac" | "orbit"; steps: number; current: string | null; since: string; recent?: WorkingStep[] };
+
+const RECENT_STEPS = 50;
 
 type JobProgress = { status: string; created_at: Date; claimed_at: Date | null; events: { id: string; label: string; status: string }[] };
 
@@ -366,7 +370,10 @@ function workingState(all: MessageRow[], conversation: ConversationRow, job: Job
     if (conversation.stopped_at && new Date(conversation.stopped_at).getTime() >= new Date(job.created_at).getTime()) return null;
     const done = new Set(job.events.filter((event) => event.status === "done").map((event) => event.id));
     const running = [...job.events].reverse().find((event) => event.status === "running" && !done.has(event.id));
-    return { where: "mac", steps: done.size, current: running?.label ?? null, since: new Date(job.claimed_at ?? job.created_at).toISOString() };
+    const latest = new Map<string, WorkingStep>();
+    for (const event of job.events) if (!latest.has(event.id)) latest.set(event.id, { id: event.id, label: event.label, status: done.has(event.id) ? "done" : "running" });
+    const recent = [...latest.values()].slice(-RECENT_STEPS);
+    return { where: "mac", steps: done.size, current: running?.label ?? null, since: new Date(job.claimed_at ?? job.created_at).toISOString(), recent };
   }
   if (!conversation.turn_until || new Date(conversation.turn_until).getTime() <= Date.now()) return null;
   const since = anchorOf(rows)?.created_at ?? conversation.updated_at;

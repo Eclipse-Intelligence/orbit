@@ -602,7 +602,7 @@ function ToolTrail({ tools }: { tools: DisplayMessage["tools"] }) {
   );
 }
 
-function LiveSteps({ tools, thinking }: { tools: LiveTool[]; thinking: boolean }) {
+function LiveSteps({ tools, thinking, count = tools.length }: { tools: LiveTool[]; thinking: boolean; count?: number }) {
   const list = useRef<HTMLOListElement>(null);
   const rows = tools.length + (thinking ? 1 : 0);
 
@@ -616,7 +616,7 @@ function LiveSteps({ tools, thinking }: { tools: LiveTool[]; thinking: boolean }
   return (
     <div className="rounded-xl border border-dashed border-white/15 px-3 py-2" aria-live="polite">
       <span className="text-subtle font-mono text-[10.5px] leading-4 tracking-[0.08em] uppercase">
-        Working{tools.length > 0 ? ` · ${tools.length}` : ""}
+        Working{count > 0 ? ` · ${count}` : ""}
       </span>
       <ol
         ref={list}
@@ -1579,7 +1579,8 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     (group) => group.models.length > 0,
   );
   const noAgent = connected !== null && connected.length === 0;
-  const statusLine = error ? null : (notice ?? (working && !busy ? workingText(working) : null));
+  const following = !busy && working?.where === "mac" ? working : null;
+  const statusLine = error ? null : (notice ?? (working && !busy && !following ? workingText(working) : null));
   const signedOut = !noAgent && connected !== null && chatSource !== null && !connected.includes(chatSource) ? signInLine(chatSource) : null;
   const position = {
     "--assistant-lift": `${lift}px`,
@@ -1723,7 +1724,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
             <div className="flex flex-col gap-5">
               {shownItems(
                 messages.filter((message) => !message.waiting),
-                busy,
+                busy || Boolean(following && !error),
               ).map((item) =>
                 "message" in item ? (
                   <Message key={item.key} message={item.message} onAnswer={answerCard} />
@@ -1745,6 +1746,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                   )}
                 </div>
               )}
+              {following && !error && <LiveSteps tools={following.recent ?? []} count={following.steps} thinking={!following.current} />}
               {busy && (live.length > 0 || !streamed) && <LiveSteps tools={live} thinking={live.every((tool) => tool.status === "done") && !streamed} />}
               {busy && streamed && (
                 <div className="flex flex-col gap-2">
