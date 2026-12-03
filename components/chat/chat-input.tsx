@@ -109,6 +109,12 @@ export function docLabel(mentions: Mention[], id: string) {
   return label;
 }
 
+export function rememberMentions(earlier: Mention[], later: Mention[]) {
+  let kept = earlier;
+  for (const mention of later) kept = [...kept.filter((other) => other.name !== mention.name), mention];
+  return kept.slice(-100);
+}
+
 function composing(event: KeyboardEvent) {
   return event.isComposing || event.keyCode === 229;
 }
@@ -174,6 +180,7 @@ export default function ChatInput({
   const echoes = useRef<string[]>([]);
   const known = useRef(mentions);
   const picked = useRef<Mention[]>([]);
+  const remembered = useRef<Mention[]>(mentions);
   const initial = useRef({ value, placeholder, ariaLabel, id, autoFocus, enterKeyHint });
   const settings = useRef(new Compartment());
   const labels = useRef(new Compartment());
@@ -213,7 +220,7 @@ export default function ChatInput({
     if (!view || !open) return;
     const text = view.state.doc.toString();
     const rest = text.slice(open.end);
-    const name = option.kind === "doc" ? docLabel(known.current, option.id) : option.name;
+    const name = option.kind === "doc" ? docLabel([...known.current, ...remembered.current], option.id) : option.name;
     const { inserted, after } = pickedMention(name, rest);
     if (option === ROOM_OPTION) picked.current = [...picked.current.slice(-20), ROOM_OPTION];
     else {
@@ -225,6 +232,7 @@ export default function ChatInput({
       };
       picked.current = [...picked.current.slice(-20), chosen];
       known.current = [...known.current.filter((mention) => mention.id !== option.id), chosen];
+      remembered.current = rememberMentions(remembered.current, [chosen]);
     }
     setOpen(null);
     clear();
@@ -243,6 +251,7 @@ export default function ChatInput({
 
   useLayoutEffect(() => {
     known.current = mentions;
+    remembered.current = rememberMentions(remembered.current, mentions);
     latest.current = {
       onChange,
       onSubmit,
@@ -348,7 +357,7 @@ export default function ChatInput({
               if (markdown !== emitted.current) {
                 emitted.current = markdown;
                 echoes.current = [...echoes.current.slice(-50), markdown];
-                latest.current.onChange(markdown, liveMentions(markdown, known.current));
+                latest.current.onChange(markdown, liveMentions(markdown, rememberMentions(remembered.current, known.current)));
               }
             }
           }
