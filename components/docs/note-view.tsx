@@ -773,7 +773,7 @@ export default function NoteView({
               !roomy && "bg-background absolute inset-y-0 right-0 z-10 max-w-[calc(100%-2rem)] shadow-[-24px_0_48px_rgba(0,0,0,0.45)]",
             )}
           >
-            <DocDiscussionPanel discussion={discussion} title={title} onClose={() => setDiscussing(false)} />
+            <DocDiscussionPanel key={pageId} discussion={discussion} title={title} onClose={() => setDiscussing(false)} />
           </aside>
         )}
       </div>

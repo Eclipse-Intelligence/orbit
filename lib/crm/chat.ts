@@ -51,6 +51,7 @@ import {
 } from "@/lib/chat/types";
 import { discussionHref, readSubject, taskPanelHref } from "@/lib/chat/discussions";
 import { filesTitle } from "@/lib/chat/files";
+import { checkDocMentionsInDb } from "@/lib/crm/chat-docs";
 import { checkUploads, cleanAttachmentIds, removeChatAttachments } from "@/lib/crm/chat-attachments";
 import { hideLinkPreview, previewsOf, refreshLinkPreviews, type PreviewChange, type PreviewTransport, type StoredPreview } from "@/lib/crm/chat-link-previews";
 import { chatEmoji } from "@/lib/chat/emoji";
@@ -67,7 +68,7 @@ import { cleanFormat, formatMentions, usesRoomMention, type ChatFormat } from "@
 import { previewUrls } from "@/lib/chat/links";
 import { siteOrigin } from "@/lib/site-url";
 import { query, type Db } from "@/lib/db/pool";
-import { peopleMentioned, ROOM_MENTION_MAX_MEMBERS, ROOM_SENTINEL } from "@/lib/mentions";
+import { docMentionIds, peopleMentioned, ROOM_MENTION_MAX_MEMBERS, ROOM_SENTINEL, safeDocMentions } from "@/lib/mentions";
 import { publishLiveBatch, type LiveMessage } from "@/lib/docs/live/broadcast";
 import { personTopic } from "@/lib/docs/live/protocol";
 import { sharedThreadHref } from "@/lib/mail/share-types";
@@ -376,7 +377,7 @@ function pageSize(limit: unknown, fallback = CHAT_PAGE_SIZE) {
 }
 
 function cleanBody(body: unknown, options: { allowEmpty?: boolean } = {}) {
-  const text = typeof body === "string" ? body.replace(NUL, "").replace(/\r\n?/g, "\n").trim() : "";
+  const text = typeof body === "string" ? safeDocMentions(body.replace(NUL, "").replace(/\r\n?/g, "\n").trim()) : "";
   if (!text && !options.allowEmpty) throw new CrmError("invalid_input", "Write a message first.", 400, { field: "body" });
   if (text.length > CHAT_BODY_MAX) throw new CrmError("invalid_input", "Keep messages to 10,000 characters.", 400, { field: "body" });
   return text;
@@ -1357,6 +1358,7 @@ export async function checkScheduledPost(
     }
     await assertReachable(db, conversation);
     await checkRoomMention(db, conversation, parentId, body, format, true);
+    await checkDocMentionsInDb(db, actor, conversation, body);
   });
   return { conversationId, parentId, body, format };
 }
@@ -1424,6 +1426,7 @@ export async function postMessage(
       taskId = conversation.kind === "task" ? (conversation.task_id ?? null) : null;
       if (quotedId) await checkQuotable(db, conversation, quotedId);
       await checkRoomMention(db, conversation, parentId, body, format, roomMention);
+      await checkDocMentionsInDb(db, actor, conversation, body);
       const tagged = await tagFromDiscussion(db, actor, conversation, peopleMentioned(mentions), writer);
       await assertReachable(db, conversation);
       const via = options.viaWorkflowId ?? null;
@@ -1534,6 +1537,7 @@ export async function editMessage(
       const format = asked ?? current.format;
       const usesRoom = await checkRoomMention(db, conversation, current.parentId, text, format, options.roomMention === true);
       const mentions = memberMentions(text, format, usesRoom);
+      await checkDocMentionsInDb(db, actor, conversation, text, docMentionIds(current.body));
       const before = new Set(current.mentions);
       const tagged = await tagFromDiscussion(
         db,

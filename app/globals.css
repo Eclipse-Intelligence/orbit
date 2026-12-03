@@ -1252,15 +1252,13 @@ html[data-sidebar-resizing] * {
   color: var(--foreground);
 }
 
-.note-surface .note-editor .note-mention {
+.mention-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transform: translateY(-1px);
   vertical-align: middle;
   border-radius: 5px;
   padding: 0 5px;
-  font-size: 15px;
   line-height: 1.45;
   max-width: 100%;
   white-space: nowrap;
@@ -1268,8 +1266,110 @@ html[data-sidebar-resizing] * {
   color: var(--tag-purple-text);
   background: var(--tag-purple-bg);
   box-shadow: inset 0 0 0 1px var(--tag-purple-border);
-  cursor: pointer;
   transition: background-color 150ms var(--ease-power3-out);
+}
+
+a.mention-chip {
+  text-decoration: none;
+}
+
+a.mention-chip:hover {
+  background: #2b2650;
+}
+
+.mention-chip.is-me {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--primary) 34%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 60%, transparent);
+}
+
+.mention-chip.is-unavailable {
+  color: var(--subtle);
+  background: rgb(255 255 255 / 0.05);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+}
+
+.mention-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mention-chip-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.8;
+  background: currentColor;
+  -webkit-mask: url("/assets/images/companies/sidebar/building.svg") center / contain no-repeat;
+  mask: url("/assets/images/companies/sidebar/building.svg") center / contain no-repeat;
+}
+
+.mention-chip-opportunity .mention-chip-icon {
+  -webkit-mask-image: url("/assets/images/companies/sidebar/clipboard.svg");
+  mask-image: url("/assets/images/companies/sidebar/clipboard.svg");
+}
+
+.mention-chip-task .mention-chip-icon {
+  -webkit-mask-image: url("/assets/images/companies/sidebar/target-05.svg");
+  mask-image: url("/assets/images/companies/sidebar/target-05.svg");
+}
+
+.mention-chip-proposal .mention-chip-icon {
+  -webkit-mask-image: url("/assets/images/companies/sidebar/file-signature.svg");
+  mask-image: url("/assets/images/companies/sidebar/file-signature.svg");
+}
+
+.mention-chip-doc .mention-chip-icon {
+  -webkit-mask-image: url("/assets/images/docs/doc.svg");
+  mask-image: url("/assets/images/docs/doc.svg");
+}
+
+.mention-chip-initials,
+.mention-chip-agent {
+  display: inline-flex;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+.mention-chip-initials {
+  background: #4b437b;
+  color: #fff;
+  font-size: 7.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.mention-chip.is-me .mention-chip-initials {
+  background: var(--primary);
+}
+
+.mention-chip-agent {
+  background: var(--foreground);
+}
+
+.mention-chip-agent::before {
+  content: "";
+  width: 68%;
+  height: 68%;
+  background: var(--background);
+  -webkit-mask: url("/assets/images/assistant/orbit-agent.svg") center / contain no-repeat;
+  mask: url("/assets/images/assistant/orbit-agent.svg") center / contain no-repeat;
+}
+
+.chat-input .mention-chip,
+.chat-body .mention-chip {
+  transform: translateY(-1px);
+}
+
+.note-surface .note-editor .note-mention {
+  transform: translateY(-1px);
+  font-size: 15px;
+  cursor: pointer;
 }
 
 .note-surface .note-editor.note-public .note-mention {
@@ -1280,54 +1380,8 @@ html[data-sidebar-resizing] * {
   background: var(--tag-purple-bg);
 }
 
-.note-surface .note-editor .note-mention-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .note-surface .note-editor .note-mention:hover {
   background: #2b2650;
-}
-
-.note-surface .note-editor .note-mention-icon {
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  opacity: 0.8;
-  background: currentColor;
-  -webkit-mask: url("/assets/images/companies/sidebar/building.svg") center / contain no-repeat;
-  mask: url("/assets/images/companies/sidebar/building.svg") center / contain no-repeat;
-}
-
-.note-surface .note-editor .note-mention-opportunity .note-mention-icon {
-  -webkit-mask-image: url("/assets/images/companies/sidebar/clipboard.svg");
-  mask-image: url("/assets/images/companies/sidebar/clipboard.svg");
-}
-
-.note-surface .note-editor .note-mention-task .note-mention-icon {
-  -webkit-mask-image: url("/assets/images/companies/sidebar/target-05.svg");
-  mask-image: url("/assets/images/companies/sidebar/target-05.svg");
-}
-
-.note-surface .note-editor .note-mention-proposal .note-mention-icon {
-  -webkit-mask-image: url("/assets/images/companies/sidebar/file-signature.svg");
-  mask-image: url("/assets/images/companies/sidebar/file-signature.svg");
-}
-
-.note-surface .note-editor .note-mention-initials {
-  display: inline-flex;
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  background: #4b437b;
-  color: #fff;
-  font-size: 7.5px;
-  font-weight: 600;
-  line-height: 1;
 }
 
 .note-surface .note-editor-daily .cm-content {

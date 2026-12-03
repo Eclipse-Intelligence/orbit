@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import MentionChip from "@/components/_ui/mention-chip";
 import { staticLines, type StaticLine, type StaticSegment } from "@/lib/docs/editor/static";
 import type { WidgetSpec } from "@/lib/docs/editor/plan";
 import { alignClass, type TableCell, type TableView } from "@/lib/docs/editor/tables";
@@ -20,24 +21,7 @@ function Widget({ spec }: { spec: WidgetSpec }) {
     );
   }
   if (spec.kind === "mention") {
-    const letters = spec.name
-      .split(/\s+/)
-      .map((part) => part[0] ?? "")
-      .join("")
-      .slice(0, 2)
-      .toUpperCase();
-    return (
-      <span className={`note-mention note-mention-${spec.mentionKind}`}>
-        {spec.mentionKind === "contact" || spec.mentionKind === "member" ? (
-          <span aria-hidden className="note-mention-initials">
-            {letters}
-          </span>
-        ) : (
-          <span aria-hidden className="note-mention-icon" />
-        )}
-        <span className="note-mention-name">{spec.name}</span>
-      </span>
-    );
+    return <MentionChip spec={{ kind: spec.mentionKind, name: spec.name }} extra={`note-mention note-mention-${spec.mentionKind}`} part={(part) => `note-mention-${part}`} />;
   }
   if (spec.kind === "fence") {
     return (

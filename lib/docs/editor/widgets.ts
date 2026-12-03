@@ -1,4 +1,5 @@
 import { WidgetType } from "@codemirror/view";
+import { chipTitle, mentionChipElement } from "@/lib/mention-chip";
 import type { MentionKind } from "@/lib/mentions";
 
 function span(className: string, text?: string) {
@@ -82,8 +83,6 @@ export class CheckboxWidget extends WidgetType {
   }
 }
 
-const KIND_LABELS: Record<MentionKind, string> = { contact: "Person", company: "Company", task: "Task", opportunity: "Opportunity", proposal: "Proposal", member: "Teammate" };
-
 export class MentionWidget extends WidgetType {
   constructor(
     readonly name: string,
@@ -96,26 +95,10 @@ export class MentionWidget extends WidgetType {
     return other.name === this.name && other.kind === this.kind && other.id === this.id;
   }
   toDOM() {
-    const chip = span(`note-mention note-mention-${this.kind}`);
+    const chip = mentionChipElement({ kind: this.kind, name: this.name }, { extra: `note-mention note-mention-${this.kind}`, part: (part) => `note-mention-${part}` });
     chip.setAttribute("data-mention-kind", this.kind);
     chip.setAttribute("data-mention-id", this.id);
-    chip.setAttribute("title", `${this.name}, ${KIND_LABELS[this.kind].toLowerCase()}`);
-    if (this.kind === "contact" || this.kind === "member") {
-      const letters = this.name
-        .split(/\s+/)
-        .map((part) => part[0] ?? "")
-        .join("")
-        .slice(0, 2)
-        .toUpperCase();
-      const badge = span("note-mention-initials", letters);
-      badge.setAttribute("aria-hidden", "true");
-      chip.append(badge);
-    } else {
-      const icon = span("note-mention-icon");
-      icon.setAttribute("aria-hidden", "true");
-      chip.append(icon);
-    }
-    chip.append(span("note-mention-name", this.name));
+    chip.setAttribute("title", chipTitle({ kind: this.kind, name: this.name }));
     return chip;
   }
   ignoreEvent() {

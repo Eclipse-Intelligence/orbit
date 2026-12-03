@@ -32,7 +32,7 @@ function PinRow({ pin, canUnpin, onOpen }: { pin: ChatPin; canUnpin: boolean; on
           <>
             {message.body && (
               <div className="max-h-[11.5em] overflow-hidden">
-                <MessageBody body={message.body} format={message.format} viewerId={viewer.id} names={memberNames} everyone={message.everyone} />
+                <MessageBody body={message.body} format={message.format} viewerId={viewer.id} names={memberNames} everyone={message.everyone} conversationId={message.conversationId} />
               </div>
             )}
             {message.quotedId && <QuotedMessage id={message.quotedId} />}

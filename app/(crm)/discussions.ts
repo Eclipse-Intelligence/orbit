@@ -7,8 +7,10 @@ import type { ChatResult, ChatSubject } from "@/lib/chat/types";
 import { clickupToken } from "@/lib/clickup";
 import { actionError } from "@/lib/companies";
 import { openDiscussion } from "@/lib/crm/chat";
+import { discussionDocPicks, docMentionTitles } from "@/lib/crm/chat-docs";
 import { pushClickUpTask } from "@/lib/crm/clickup";
 import { CrmError } from "@/lib/crm/errors";
+import type { TagOption } from "@/lib/crm/mention-search";
 import { isUuid } from "@/lib/crm/mutate";
 import { TASKS_PATH } from "@/lib/crm/task-views";
 import { getTask, listTaskParticipants, removeTaskParticipant, updateTask } from "@/lib/crm/tasks";
@@ -146,5 +148,28 @@ export async function taskTaggedAction(taskId: string): Promise<{ tagged?: strin
     return { tagged: (await listTaskParticipants(actor, [taskId]))[taskId] ?? [] };
   } catch (error) {
     return { error: actionError(error).error };
+  }
+}
+
+export async function docMentionTitlesAction(conversationId: string, ids: string[]): Promise<{ titles?: Record<string, string | null> }> {
+  const actor = await getUserActor();
+  if (!actor) return {};
+  try {
+    return { titles: await docMentionTitles(actor, conversationId, ids) };
+  } catch (error) {
+    if (!(error instanceof CrmError)) console.error("Reading doc references failed", error);
+    return {};
+  }
+}
+
+export async function searchDiscussionDocsAction(subject: ChatSubject, query: string): Promise<TagOption[]> {
+  const actor = await getUserActor();
+  if (!actor || (subject?.kind !== "task" && subject?.kind !== "doc") || typeof subject.id !== "string") return [];
+  try {
+    const docs = await discussionDocPicks(actor, { kind: subject.kind, id: subject.id }, typeof query === "string" ? query : "");
+    return docs.map((doc) => ({ kind: "doc", id: doc.id, name: doc.title?.trim() || "Untitled", detail: [doc.shared ? "Shared" : "Private", doc.folderPath].filter(Boolean).join(" · ") }));
+  } catch (error) {
+    if (!(error instanceof CrmError)) console.error("Searching docs for a discussion failed", error);
+    return [];
   }
 }

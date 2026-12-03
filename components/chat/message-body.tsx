@@ -1,35 +1,40 @@
-import Link from "next/link";
+"use client";
+
 import { Fragment, type ReactNode } from "react";
 import LinkedText from "@/components/_ui/linked-text";
-import { recordHref } from "@/lib/docs/routes";
+import MentionChip from "@/components/_ui/mention-chip";
+import { useDocTitle } from "@/components/chat/doc-titles";
+import { pageHref, recordHref } from "@/lib/docs/routes";
+import { chipTitle, DOC_UNAVAILABLE } from "@/lib/mention-chip";
 import { parseMarkdown, type Block, type ChatFormat, type Inline } from "@/lib/chat/markdown";
-import { plainMentions, roomMentionRanges, splitMentions, type Mention } from "@/lib/mentions";
+import { DOC_MENTION_NAME, plainMentions, roomMentionRanges, splitMentions, type Mention } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
 import { isAgentMentionId } from "@/lib/assistant/agent-mention";
 import { ORBIT_AGENT_NAME } from "@/lib/authorship";
 
-const MENTION = "rounded-[4px] bg-[var(--tag-purple-bg)] text-[var(--tag-purple-text)] shadow-[0_0_0_2px_var(--tag-purple-bg)]";
-const MENTION_ME =
+const ROOM_ME =
   "rounded-[4px] bg-[color-mix(in_srgb,var(--primary)_34%,transparent)] text-foreground shadow-[0_0_0_2px_color-mix(in_srgb,var(--primary)_34%,transparent)]";
-const RECORD = "text-foreground underline decoration-violet/70 underline-offset-[3px] hover:decoration-violet";
 const LINK = "text-soft underline decoration-white/35 underline-offset-[3px] [overflow-wrap:anywhere] hover:text-foreground hover:decoration-current";
-const BODY = "text-foreground text-[14px] leading-[22px] whitespace-pre-wrap [overflow-wrap:anywhere]";
+const BODY = "chat-body text-foreground text-[14px] leading-[22px] whitespace-pre-wrap [overflow-wrap:anywhere]";
 
-type Viewer = { viewerId: string; names?: Map<string, string>; everyone?: boolean };
+type Viewer = { viewerId: string; names?: Map<string, string>; everyone?: boolean; conversationId?: string | null };
 
-function MentionChip({ mention, viewer }: { mention: Mention; viewer: Viewer }) {
+function DocMention({ id, viewer }: { id: string; viewer: Viewer }) {
+  const found = useDocTitle(viewer.viewerId, viewer.conversationId, id);
+  if (found.state === "readable") return <MentionChip spec={{ kind: "doc", name: found.title }} href={pageHref(id)} title={chipTitle({ kind: "doc", name: found.title })} />;
+  if (found.state === "unavailable") return <MentionChip spec={{ kind: "doc", name: DOC_UNAVAILABLE, unavailable: true }} title="You can't open this doc" />;
+  return <MentionChip spec={{ kind: "doc", name: DOC_MENTION_NAME }} />;
+}
+
+function Tag({ mention, viewer }: { mention: Mention; viewer: Viewer }) {
+  if (mention.kind === "doc") return <DocMention id={mention.id} viewer={viewer} />;
   if (mention.kind === "member") {
-    return (
-      <span className={mention.id.toLowerCase() === viewer.viewerId.toLowerCase() ? MENTION_ME : MENTION}>
-        @{isAgentMentionId(mention.id) ? ORBIT_AGENT_NAME : (viewer.names?.get(mention.id.toLowerCase()) ?? mention.name)}
-      </span>
-    );
+    const agent = isAgentMentionId(mention.id);
+    const name = agent ? ORBIT_AGENT_NAME : (viewer.names?.get(mention.id.toLowerCase()) ?? mention.name);
+    const me = !agent && mention.id.toLowerCase() === viewer.viewerId.toLowerCase();
+    return <MentionChip spec={{ kind: "member", name, agent, me }} title={me ? `${name}, you` : chipTitle({ kind: "member", name, agent })} />;
   }
-  return (
-    <Link href={recordHref(mention.kind, mention.id)} className={RECORD}>
-      {mention.name}
-    </Link>
-  );
+  return <MentionChip spec={{ kind: mention.kind, name: mention.name }} href={recordHref(mention.kind, mention.id)} title={chipTitle({ kind: mention.kind, name: mention.name })} />;
 }
 
 function RoomText({ text, everyone }: { text: string; everyone?: boolean }) {
@@ -40,7 +45,7 @@ function RoomText({ text, everyone }: { text: string; everyone?: boolean }) {
   for (const range of ranges) {
     if (range.start > cursor) pieces.push(<LinkedText key={`t${cursor}`} text={text.slice(cursor, range.start)} />);
     pieces.push(
-      <span key={`r${range.start}`} className={MENTION_ME}>
+      <span key={`r${range.start}`} className={ROOM_ME}>
         {text.slice(range.start, range.end)}
       </span>,
     );
@@ -65,7 +70,7 @@ function renderInline(nodes: Inline[], viewer: Viewer, inLink = false): ReactNod
       case "text":
         return inLink ? <Fragment key={index}>{node.text}</Fragment> : <RoomText key={index} text={node.text} everyone={viewer.everyone} />;
       case "mention":
-        return <MentionChip key={index} mention={node.mention} viewer={viewer} />;
+        return <Tag key={index} mention={node.mention} viewer={viewer} />;
       case "code":
         return (
           <code key={index} className="bg-surface-raised rounded-[4px] px-1 py-px font-mono text-[12.5px]">
@@ -135,6 +140,7 @@ export default function MessageBody({
   viewerId,
   names,
   everyone,
+  conversationId,
   className,
 }: {
   body: string;
@@ -142,15 +148,16 @@ export default function MessageBody({
   viewerId: string;
   names?: Map<string, string>;
   everyone?: boolean;
+  conversationId?: string | null;
   className?: string;
 }) {
-  const viewer = { viewerId, names, everyone };
+  const viewer = { viewerId, names, everyone, conversationId };
   if (format === "markdown") {
     return <div className={cn(BODY, "flex flex-col gap-1", className)}>{parseMarkdown(body).map((block, index) => renderBlock(block, index, viewer))}</div>;
   }
   return (
     <div className={cn(BODY, className)}>
-      {splitMentions(body).map((piece, index) => ("mention" in piece ? <MentionChip key={index} mention={piece.mention} viewer={viewer} /> : <RoomText key={index} text={piece.text} everyone={viewer.everyone} />))}
+      {splitMentions(body).map((piece, index) => ("mention" in piece ? <Tag key={index} mention={piece.mention} viewer={viewer} /> : <RoomText key={index} text={piece.text} everyone={viewer.everyone} />))}
     </div>
   );
 }

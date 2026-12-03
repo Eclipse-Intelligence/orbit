@@ -107,7 +107,7 @@ function PhoneSheetBody({ discussion, title, onClose }: { discussion: Discussion
       }}
     >
       <SheetTitle className="sr-only">Discussion</SheetTitle>
-      <DocDiscussionPanel discussion={discussion} title={title} phone onClose={onClose} />
+      <DocDiscussionPanel key={`${discussion.subject.kind}:${discussion.subject.id}`} discussion={discussion} title={title} phone onClose={onClose} />
     </SheetContent>
   );
 }

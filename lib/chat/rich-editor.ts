@@ -15,7 +15,7 @@ import {
   type Text,
   type TransactionSpec,
 } from "@codemirror/state";
-import { Decoration, EditorView, keymap, placeholder, type DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, keymap, placeholder, WidgetType, type DecorationSet } from "@codemirror/view";
 import type { FormatKind } from "@/lib/chat/markdown";
 import {
   carriedAt,
@@ -33,8 +33,10 @@ import {
   type RichDoc,
   type RichLine,
 } from "@/lib/chat/rich-text";
+import { chipRangesIn } from "@/lib/chat/compose";
 import { minimalChange } from "@/lib/mail/body-editor";
-import { roomMentionRanges } from "@/lib/mentions";
+import { chipTitle, mentionChipElement, type ChipSpec } from "@/lib/mention-chip";
+import { roomMentionRanges, type TagKind } from "@/lib/mentions";
 
 export type Pending = { at: number; add: InlineKind[]; remove: InlineKind[] };
 
@@ -55,12 +57,33 @@ export const setPending = StateEffect.define<Pending | null>();
 
 export const fromProps = Annotation.define<boolean>();
 
-export const mentionLabels = Facet.define<{ names: string[]; room: boolean }, { names: string[]; room: boolean }>({
+export type LabelTag = { name: string; kind: TagKind; shown?: string; agent?: boolean; me?: boolean; unavailable?: boolean };
+
+export const mentionLabels = Facet.define<{ tags: LabelTag[]; room: boolean }, { tags: LabelTag[]; room: boolean }>({
   combine: (values) => ({
-    names: values.flatMap((value) => value.names),
+    tags: values.flatMap((value) => value.tags),
     room: values.some((value) => value.room),
   }),
 });
+
+class TagWidget extends WidgetType {
+  constructor(readonly spec: ChipSpec) {
+    super();
+  }
+  eq(other: TagWidget) {
+    const left = this.spec;
+    const right = other.spec;
+    return left.kind === right.kind && left.name === right.name && Boolean(left.agent) === Boolean(right.agent) && Boolean(left.me) === Boolean(right.me) && Boolean(left.unavailable) === Boolean(right.unavailable);
+  }
+  toDOM() {
+    const chip = mentionChipElement(this.spec);
+    chip.setAttribute("title", chipTitle(this.spec));
+    return chip;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
 
 const APP_KEYS = new Set(["Enter", "Shift-Enter", "Mod-Enter", "Escape", "Mod-i", "Mod-[", "Mod-]", "Mod-Alt-\\", "Shift-Mod-k", "Shift-Mod-\\", "Alt-A", "Mod-/"]);
 
@@ -413,6 +436,36 @@ const mentionMark = Decoration.mark({ class: "chat-mention" });
 const urlMark = Decoration.mark({ class: "chat-link" });
 const URL = /(^|[^\w/])(https?:\/\/[^\s<>"]+)/gi;
 
+function tagDecoration(tag: LabelTag) {
+  return Decoration.replace({ widget: new TagWidget({ kind: tag.kind, name: tag.shown ?? tag.name, agent: tag.agent, me: tag.me, unavailable: tag.unavailable }) });
+}
+
+function inlineCode(meta: RichMeta, from: number, to: number) {
+  return meta.spans.some((span) => span.kind === "code" && span.from < to && span.to > from);
+}
+
+export function lineTagRanges(state: EditorState, index: number) {
+  const meta = state.field(richField);
+  if ((meta.lines[index - 1]?.kind ?? "text") === "code") return [];
+  const line = state.doc.line(index);
+  const tags = state.facet(mentionLabels).tags;
+  return chipRangesIn(line.text, tags)
+    .map((found) => ({ from: line.from + found.from, to: line.from + found.to, tag: found.tag }))
+    .filter((found) => !inlineCode(meta, found.from, found.to));
+}
+
+const atomicMemo = new WeakMap<EditorState, DecorationSet>();
+
+export function tagAtomicRanges(state: EditorState): DecorationSet {
+  const cached = atomicMemo.get(state);
+  if (cached) return cached;
+  const ranges: Range<Decoration>[] = [];
+  for (let index = 1; index <= state.doc.lines; index += 1) for (const found of lineTagRanges(state, index)) ranges.push(mentionMark.range(found.from, found.to));
+  const set = Decoration.set(ranges, true);
+  atomicMemo.set(state, set);
+  return set;
+}
+
 export function richDecorations(state: EditorState): DecorationSet {
   const meta = state.field(richField);
   const labels = state.facet(mentionLabels);
@@ -451,10 +504,7 @@ export function richDecorations(state: EditorState): DecorationSet {
       const from = line.from + (match.index ?? 0) + match[1].length;
       ranges.push(urlMark.range(from, from + match[2].replace(/[.,;:!?)\]*~]+$/, "").length));
     }
-    for (const name of labels.names) {
-      const label = `@${name}`;
-      for (let at = line.text.indexOf(label); at >= 0; at = line.text.indexOf(label, at + label.length)) ranges.push(mentionMark.range(line.from + at, line.from + at + label.length));
-    }
+    for (const found of lineTagRanges(state, index)) ranges.push(tagDecoration(found.tag).range(found.from, found.to));
     if (labels.room) for (const range of roomMentionRanges(line.text)) ranges.push(mentionMark.range(line.from + range.start, line.from + range.end));
   }
   for (const span of meta.spans) if (span.to > span.from) ranges.push(inlineMarks[span.kind].range(span.from, span.to));
@@ -484,6 +534,7 @@ export function chatEditorExtensions(): Extension[] {
     richField,
     undoFormats,
     decorations,
+    EditorView.atomicRanges.of((view) => tagAtomicRanges(view.state)),
     markdownShortcuts,
     historySlot.of(history()),
     EditorView.lineWrapping,

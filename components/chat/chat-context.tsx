@@ -8,7 +8,7 @@ import type { ChatTimelineActions } from "@/components/chat/use-chat-actions";
 import type { ChatScheduleActions } from "@/components/chat/use-scheduled";
 import type { ChatPinActions } from "@/components/chat/use-pins";
 import type { ChatSavedActions } from "@/components/chat/use-saved";
-import { chatLabel, type ChatAttachment, type ChatConversation, type ChatMessage, type ChatPerson } from "@/lib/chat/types";
+import { chatLabel, type ChatAttachment, type ChatConversation, type ChatMessage, type ChatPerson, type ChatSubject } from "@/lib/chat/types";
 import type { Mention } from "@/lib/mentions";
 import { personParticipant } from "@/lib/docs/participants";
 import { cn } from "@/lib/utils";
@@ -43,6 +43,7 @@ export type ChatContextValue = ChatTimelineActions & {
   schedule?: ChatScheduleActions;
   pins: ChatPinActions;
   discussion?: boolean;
+  subject?: ChatSubject;
 };
 
 export const ChatContext = createContext<ChatContextValue | null>(null);

@@ -8,7 +8,8 @@ import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
 import { actorWriter, type Writer } from "@/lib/authorship";
 import { TASK_LOOKUP_FAILED, taskActorOrError } from "@/lib/crm/workspaces";
-import { ROOM_SENTINEL } from "@/lib/mentions";
+import { docMentionIds, ROOM_SENTINEL } from "@/lib/mentions";
+import { describeDocMentionsInDb } from "@/lib/crm/chat-docs";
 import { isAgentMentionId } from "@/lib/assistant/agent-mention";
 
 export type TaskMentionMode = "tag" | "plain";
@@ -121,6 +122,15 @@ export async function taskDiscussionTags(actor: UserActor, input: { taskId: unkn
   return profileNames(home, newcomers(home, body, audience.people));
 }
 
+type ReadMessage = ReturnType<typeof chatMessage>;
+
+async function withDocsNamed(home: UserActor, messages: ReadMessage[]): Promise<ReadMessage[]> {
+  const texts = messages.map((message) => message.text ?? "");
+  if (!texts.some((text) => docMentionIds(text).length > 0)) return messages;
+  const described = await withActor(home, (db) => describeDocMentionsInDb(db, home, home.workspaceId, texts));
+  return messages.map((message, index) => (message.text === null ? message : { ...message, text: described[index] }));
+}
+
 export async function readTaskDiscussion(actor: UserActor, input: TaskDiscussionReadInput) {
   const taskId = taskIdOf(input.taskId);
   const home = await taskHome(actor, taskId);
@@ -130,12 +140,13 @@ export async function readTaskDiscussion(actor: UserActor, input: TaskDiscussion
     const audience = await taskAudience(home, taskId);
     const thread = await lookup(() => listThread(home, input.threadId!.trim(), { before: input.before, limit }), NO_THREAD);
     if (!found.conversationId || thread.root.conversationId !== found.conversationId) throw NO_THREAD();
+    const [root, ...replies] = await withDocsNamed(home, [chatMessage(thread.root), ...thread.replies.map(chatMessage)]);
     return {
       task: { id: taskId, title: audience.title },
       people: audience.people,
       conversationId: found.conversationId,
-      root: chatMessage(thread.root),
-      replies: thread.replies.map(chatMessage),
+      root,
+      replies,
       hasOlder: thread.hasOlder,
     };
   }
@@ -146,7 +157,7 @@ export async function readTaskDiscussion(actor: UserActor, input: TaskDiscussion
     people: audience.people,
     conversationId: found.conversationId,
     count: found.count,
-    messages: (found.page?.messages ?? []).map(chatMessage),
+    messages: await withDocsNamed(home, (found.page?.messages ?? []).map(chatMessage)),
     hasOlder: found.page?.hasOlder ?? false,
   };
 }

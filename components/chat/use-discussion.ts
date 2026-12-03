@@ -391,8 +391,9 @@ export function useDiscussion(kind: ChatSubjectKind, id: string, person: ChatPer
       saved,
       pins: NO_PINS,
       discussion: true,
+      subject,
     }),
-    [actions, viewer, now, state.failed, editing, closeThread, openThread, copyLink, messageLink, send, emoji, saved],
+    [actions, viewer, now, state.failed, editing, closeThread, openThread, copyLink, messageLink, send, emoji, saved, subject],
   );
 
   const loaded = timeline?.status === "ready" && !timeline.hasOlder;

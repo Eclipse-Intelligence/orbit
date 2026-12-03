@@ -1,5 +1,6 @@
 "use client";
 
+import { useFreshDocTitles } from "@/components/chat/doc-titles";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import Button from "@/components/_ui/button";
 import { Input } from "@/components/_ui/input";
@@ -231,6 +232,7 @@ export function ComposerBox({
   roomMention,
   agentMention,
   historyKey,
+  conversationId,
 }: {
   id: string;
   inputRef: RefObject<ChatInputHandle | null>;
@@ -258,8 +260,10 @@ export function ComposerBox({
   roomMention?: boolean;
   agentMention?: boolean;
   historyKey?: string;
+  conversationId?: string;
 }) {
-  const { viewer, emoji: emojiPrefs } = useChat();
+  const { viewer, emoji: emojiPrefs, subject } = useChat();
+  const docSubject = subject && (subject.kind === "task" || subject.kind === "doc") ? subject : null;
   const [shown, setShown] = useFormatBar(viewer.id, scope);
   const [focused, setFocused] = useState(false);
   const [phoneTools, setPhoneTools] = useState(false);
@@ -464,6 +468,9 @@ export function ComposerBox({
               autoFocus={autoFocus}
               roomMention={roomMention}
               agentMention={agentMention}
+              viewerId={viewer.id}
+              docSubject={docSubject}
+              docConversationId={conversationId}
               historyKey={historyKey}
               onChange={onChange}
               onSubmit={onSubmit}
@@ -502,7 +509,7 @@ export function ComposerBox({
                 <SmileIcon aria-hidden className="size-3.5 pointer-coarse:size-[18px]" />
               </Button>
             </EmojiPopover>
-            <Button variant="ghost" size="none" aria-label="Mention someone" title="Mention someone" onMouseDown={(event) => event.preventDefault()} onClick={mention} className={iconButton}>
+            <Button variant="ghost" size="none" aria-label={docSubject ? "Mention someone or a doc" : "Mention someone"} title={docSubject ? "Mention someone or a doc" : "Mention someone"} onMouseDown={(event) => event.preventDefault()} onClick={mention} className={iconButton}>
               <AtIcon aria-hidden className="size-3.5 pointer-coarse:size-[18px]" />
             </Button>
             <span aria-hidden className="bg-line-strong mx-1 h-4 w-px shrink-0 max-md:hidden" />
@@ -584,6 +591,7 @@ export default function Composer({
   const { viewer } = useChat();
   const input = useRef<ChatInputHandle>(null);
   const key = draftKey(viewer.id, conversationId, parentId);
+  useFreshDocTitles(viewer.id, parentId ? null : conversationId);
   const [value, setValue] = useState("");
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
@@ -746,6 +754,7 @@ export default function Composer({
         roomMention={roomMention}
         agentMention={agentMention}
         historyKey={key}
+        conversationId={conversationId}
         actions={sendButton(false)}
         phoneAction={sendButton(true)}
         phoneLater={onSchedule ? <SendLaterMenu disabled={blocked} phone onPick={schedule} /> : undefined}
