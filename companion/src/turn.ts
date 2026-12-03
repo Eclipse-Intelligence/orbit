@@ -1,6 +1,7 @@
 import type { CanUseTool, Options, PermissionResult, PermissionUpdate, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
 import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, STOPPED_IN_ORBIT, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock, holding, stopIfStopped, type WorkClock } from "./check-in";
+import { readOnlyCommand } from "./read-only";
 import { imageBlock, type ConvertImage, type ImageBlock, type TextBlock } from "./images";
 import { createOutbox, type Outbox } from "./outbox";
 import type {
@@ -307,7 +308,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     const definition = ours ? definitions.get(toolName) : undefined;
     const problem = definition ? inputProblem(definition, toolInput) : null;
     if (problem) return { behavior: "deny", message: problem, toolUseID: options.toolUseID };
-    if (!options.mcpServer && readsFreely(toolName, request.webSearch)) return { behavior: "allow", updatedInput: toolInput, toolUseID: options.toolUseID };
+    if (!options.mcpServer && (readsFreely(toolName, request.webSearch) || (toolName === "Bash" && readOnlyCommand(toolInput.command)))) return { behavior: "allow", updatedInput: toolInput, toolUseID: options.toolUseID };
     try {
       await outbox.flush();
       const permission: CompanionPermission = {

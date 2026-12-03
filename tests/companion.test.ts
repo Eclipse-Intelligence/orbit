@@ -297,7 +297,7 @@ describe("Orbit Agent turns", () => {
     assert.deepEqual(
       steps.map((event) => [event.label, event.status]),
       [
-        ["Running a command: ls -la", "running"],
+        ["Running a command: List files", "running"],
         ["Running a command", "done"],
         ["Searching the web: Acme news", "running"],
         ["Searching the web", "done"],
@@ -306,7 +306,7 @@ describe("Orbit Agent turns", () => {
     const saved = await getConversation(owner, conversationOf(events));
     assert.deepEqual(
       saved.messages.flatMap((message) => message.tools.map((tool) => tool.label)),
-      ["Running a command: ls -la", "Searching the web: Acme news"],
+      ["Running a command: List files", "Searching the web: Acme news"],
     );
     assert.deepEqual(saved.messages.at(-1)!.sources, [{ url: "https://acme.test/news", title: "Acme news" }]);
     const result = await getAdminPool().query<{ content: string }>("select content from crm.assistant_messages where agent_key = 'result:toolu_bash'");
@@ -848,7 +848,7 @@ describe("Orbit Agent job lifecycle", () => {
     await work.post({ kind: "step", key: "p2", text: "", calls: [{ id: "p2", name: "Bash", input: { command: "ls" } }] });
     const working = (await getConversation(owner, progress)).working!;
     assert.equal(working.steps, 1);
-    assert.equal(working.current, "Running a command: ls");
+    assert.equal(working.current, "Running a command");
     await work.post({ kind: "result", key: "p2", name: "Bash", content: "a.md" }, { kind: "step", key: "p3", text: "All done." });
     await work.complete();
     const finished = await getConversation(owner, progress);
@@ -1273,7 +1273,7 @@ describe("Orbit Agent session runner", () => {
       decided = await canUseTool("mcp__orbit__create_task", { title: "Call" }, { signal: new AbortController().signal, toolUseID: "t5", mcpServer: { name: "orbit", source: "sdk" } });
       const result = await tools.get("create_task")!({ title: "Call" }, { _meta: { "claudecode/toolUseId": "t5" } });
       yield frame({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t5", content: result.content }] } });
-      const bash = await canUseTool("Bash", { command: "ls" }, { signal: new AbortController().signal, toolUseID: "t6", suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }] });
+      const bash = await canUseTool("Bash", { command: "npm test" }, { signal: new AbortController().signal, toolUseID: "t6", suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm test" }], behavior: "allow", destination: "session" }] });
       assert.deepEqual(bash, { behavior: "deny", message: "No.", toolUseID: "t6" });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {} });
     });
@@ -1293,7 +1293,7 @@ describe("Orbit Agent session runner", () => {
     await runSession(job(), { sdk, sessionExists, api, folder, env: {} });
     assert.deepEqual(decided, { behavior: "allow", updatedInput: { title: "Call" }, toolUseID: "t5" });
     assert.equal((permissions[0] as { orbit: boolean }).orbit, true);
-    assert.deepEqual((permissions[1] as { granted: unknown }).granted, [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow" }]);
+    assert.deepEqual((permissions[1] as { granted: unknown }).granted, [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm test" }], behavior: "allow" }]);
     assert.deepEqual(api.tools, [{ id: "t5", name: "create_task", arguments: JSON.stringify({ title: "Call" }) }]);
   });
 
@@ -1304,6 +1304,7 @@ describe("Orbit Agent session runner", () => {
       ["Grep", { pattern: "salary", path: "/tmp" }],
       ["Glob", { pattern: "**/*.txt" }],
       ["WebFetch", { url: "https://acme.test", prompt: "Summarise" }],
+      ["Bash", { command: "curl -sL https://acme.test | grep -i '<title' | head -5", description: "Read the title" }],
     ];
     const asks: [string, Record<string, unknown>, Record<string, unknown>][] = [
       ["Bash", { command: "python3 -I -c 'print(1)'" }, {}],

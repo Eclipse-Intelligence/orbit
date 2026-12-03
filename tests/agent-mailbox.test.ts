@@ -1187,7 +1187,7 @@ describe("email jobs on Orbit Agent", () => {
     assert.deepEqual(await work.ask({ toolUseId: "t_mail_bash", toolName: "Bash", input: { command: "ls -la" } }), { decision: null });
     await until(replied(email.messageId), "the reply about the command");
     const first = String(services.repliesTo(email.messageId)[0].body?.text);
-    assert.match(first, /Needs your OK:\n- Running a command: ls -la\n  - Command: ls -la/);
+    assert.match(first, /Needs your OK:\n- Running a command\n  - Command: ls -la/);
     assert.ok(first.includes(CONFIRM_PROMPT));
 
     process.env.LLM_API_KEY = "test-llm-key";

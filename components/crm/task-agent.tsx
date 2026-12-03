@@ -171,20 +171,22 @@ export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAge
         <AgentMark size="xs" decorative />
         <span className="truncate">{ORBIT_AGENT_FOR}</span>
       </span>
-      <span role="status">
-        <TaskRunText state={agent.state} label={stateLabel(agent, control, viewerId, now)} />
+      <span className="inline-flex min-w-0 items-center gap-1.5 [@media(pointer:coarse)]:gap-3">
+        <span role="status" className="min-w-0">
+          <TaskRunText state={agent.state} label={stateLabel(agent, control, viewerId, now)} />
+        </span>
+        {control.enabled && control.run && taskRunActive(control.run.state) && (
+          <Button variant="ghost" size="none" disabled={control.busy} onClick={control.stop} aria-label="Stop" title="Stop" className="hit size-7 shrink-0">
+            <StopIcon aria-hidden className="size-3.5" />
+          </Button>
+        )}
       </span>
-      {control.enabled && control.run && taskRunActive(control.run.state) && (
-        <Button variant="ghost" size="none" disabled={control.busy} onClick={control.stop} aria-label="Stop" title="Stop" className="hit size-7">
-          <StopIcon aria-hidden className="size-3.5" />
-        </Button>
-      )}
       {step && <RunLine text={`${step}…`} />}
     </span>
   );
 }
 
-export function AgentAssigneeTrail({ task, done, agent, control, viewerId }: { task: Task; done: boolean; agent: TaskWithAgent | null; control: TaskRunControl; viewerId: string }) {
+export function AgentAssigneeTrail({ task, done, agent, control, viewerId, stateShown = false }: { task: Task; done: boolean; agent: TaskWithAgent | null; control: TaskRunControl; viewerId: string; stateShown?: boolean }) {
   const canHand = handable(task, done, control);
   const ended = !done && control.enabled && agent && (agent.state === "failed" || agent.state === "offline" || agent.state === "stopped");
   const reason = ended && control.run && control.run.state === agent.state ? control.run.reason : null;
@@ -192,7 +194,7 @@ export function AgentAssigneeTrail({ task, done, agent, control, viewerId }: { t
   return (
     <span className={TRAIL}>
       {canHand && <HandButton control={control} />}
-      {agent && (
+      {agent && !stateShown && (
         <span role="status" className="inline-flex items-center gap-1.5">
           {agent.state === "failed" ? (
             <TaskRunText state="failed" label="Orbit Agent couldn't finish" />
