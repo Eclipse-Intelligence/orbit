@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { chipClasses, chipMark, mentionInitials, type ChipSpec } from "@/lib/mention-chip";
+import { chipClasses, chipMark, ME_SUFFIX, mentionInitials, type ChipSpec } from "@/lib/mention-chip";
 
 export default function MentionChip({
   spec,
@@ -29,6 +29,7 @@ export default function MentionChip({
         <span aria-hidden className={`${classes.icon}${more("icon")}`} />
       )}
       <span className={`${classes.name}${more("name")}`}>{spec.name}</span>
+      {spec.me && <span className="sr-only">{ME_SUFFIX}</span>}
     </>
   );
   if (href) {

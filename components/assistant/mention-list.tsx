@@ -61,18 +61,25 @@ export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[
     if (!open) return;
     let live = true;
     const timer = window.setTimeout(() => {
-      const docs = docSubject ? searchDiscussionDocsAction(docSubject, open.query).catch((): TagOption[] => []) : Promise.resolve<TagOption[]>([]);
-      void Promise.all([searchMentionsAction(open.query), docs])
-        .then(([records, docOptions]) => {
+      let records: TagOption[] = [];
+      let docOptions: TagOption[] = [];
+      const show = () => setFound({ query: open.query, options: [...records, ...docOptions] });
+      void searchMentionsAction(open.query)
+        .then((found) => {
           if (!live) return;
-          const options: TagOption[] = kinds ? records.filter((option) => kinds.includes(option.kind)) : [...records, ...docOptions];
-          setFound({
-            query: open.query,
-            options,
-          });
+          records = kinds ? found.filter((option) => kinds.includes(option.kind)) : found;
+          show();
           setHighlight(0);
         })
         .catch(() => undefined);
+      if (docSubject && !kinds)
+        void searchDiscussionDocsAction(docSubject, open.query)
+          .then((found) => {
+            if (!live || found.length === 0) return;
+            docOptions = found;
+            show();
+          })
+          .catch(() => undefined);
     }, 120);
     return () => {
       live = false;

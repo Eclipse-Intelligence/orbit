@@ -12,6 +12,8 @@ export type ChipSpec = {
 
 export const DOC_UNAVAILABLE = "Doc unavailable";
 
+export const ME_SUFFIX = " (you)";
+
 const KIND_LABELS: Record<TagKind, string> = { contact: "person", company: "company", task: "task", opportunity: "opportunity", proposal: "proposal", member: "teammate", doc: "doc" };
 
 export function mentionInitials(name: string) {
@@ -68,5 +70,6 @@ export function mentionChipElement(spec: ChipSpec, options: { extra?: string; pa
     chip.append(icon);
   }
   chip.append(span(`${classes.name}${more("name")}`, spec.name));
+  if (spec.me) chip.append(span("sr-only", ME_SUFFIX));
   return chip;
 }
