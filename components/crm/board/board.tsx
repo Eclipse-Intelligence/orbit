@@ -115,6 +115,7 @@ export function BoardColumn({
   dragging,
   dropTarget,
   onReorderStart,
+  className,
   children,
 }: {
   id: string;
@@ -122,6 +123,7 @@ export function BoardColumn({
   dragging: boolean;
   dropTarget: boolean;
   onReorderStart?: (event: ReactPointerEvent<HTMLElement>) => void;
+  className?: string;
   children: ReactNode;
 }) {
   return (
@@ -136,11 +138,12 @@ export function BoardColumn({
         onReorderStart(event);
       }}
       className={cn(
-        "group/column border-sidebar-border bg-sidebar-accent flex max-h-full min-h-0 flex-col gap-1.5 rounded-xl border p-1.5 select-none [-webkit-touch-callout:none]",
+        "border-sidebar-border bg-sidebar-accent flex max-h-full min-h-0 flex-col gap-1.5 rounded-xl border p-1.5 select-none [-webkit-touch-callout:none]",
         onReorderStart ? "cursor-grab" : "cursor-default",
         collapsed ? "w-40" : "w-64",
         dragging && "cursor-grabbing opacity-70 ring-1 ring-white/15",
         dropTarget && "ring-1 ring-white/25",
+        className,
       )}
     >
       {children}
@@ -157,6 +160,7 @@ export function BoardColumnHeader({
   extra,
   naming,
   maxLength,
+  selectOnFocus = false,
   onStartNaming,
   onStopNaming,
   onRename,
@@ -170,6 +174,7 @@ export function BoardColumnHeader({
   extra?: (pushRight: boolean) => ReactNode;
   naming: boolean;
   maxLength?: number;
+  selectOnFocus?: boolean;
   onStartNaming?: () => void;
   onStopNaming: () => void;
   onRename: (value: string) => void;
@@ -186,6 +191,7 @@ export function BoardColumnHeader({
           defaultValue={name}
           maxLength={maxLength}
           className="h-8"
+          onFocus={selectOnFocus ? (event) => event.currentTarget.select() : undefined}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
             if (event.key === "Escape") onStopNaming();
@@ -332,6 +338,8 @@ export function BoardMoveSheet({
   open,
   onClose,
   onPick,
+  scrollList = false,
+  truncateNames = false,
 }: {
   title: string;
   description: string;
@@ -340,6 +348,8 @@ export function BoardMoveSheet({
   open: boolean;
   onClose: () => void;
   onPick: (id: string) => void;
+  scrollList?: boolean;
+  truncateNames?: boolean;
 }) {
   return (
     <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
@@ -349,7 +359,7 @@ export function BoardMoveSheet({
           <SheetDescription className="sr-only">{description}</SheetDescription>
           <SheetCloseButton />
         </SheetHeader>
-        <div className="flex max-h-[70dvh] flex-col gap-0.5 overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className={cn("flex flex-col gap-0.5 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]", scrollList && "max-h-[70dvh] overflow-y-auto")}>
           {columns.map((column) => {
             const current = currentId === column.id;
             return (
@@ -365,7 +375,7 @@ export function BoardMoveSheet({
                 }}
                 className="hit h-11 items-center justify-between"
               >
-                <span className="truncate">{column.name}</span>
+                <span className={truncateNames ? "truncate" : undefined}>{column.name}</span>
                 {current && <span className="caption-style text-subtle">Current</span>}
               </Button>
             );

@@ -130,9 +130,10 @@ export default function TaskBoard({
       const task = tasks.find((item) => item.id === id);
       if (task) moveTo(task, target);
     },
+    holdTouchTarget: true,
   });
   const reordering = reorder.active;
-  if (seenColumns !== givenColumns && reorder.dragId === null) {
+  if (seenColumns !== givenColumns && reorder.dragId === null && !busy) {
     setSeenColumns(givenColumns);
     setColumns(givenColumns);
   }
@@ -358,6 +359,7 @@ export default function TaskBoard({
               id={slot.id}
               dragging={reorder.dragId === slot.id}
               dropTarget={cardDrag.target === slot.id}
+              className="group/column"
               onReorderStart={movable ? (event) => reorder.begin(event, slot.id) : undefined}
             >
               <BoardColumnHeader
@@ -367,6 +369,7 @@ export default function TaskBoard({
                 summary={column ? undefined : DONE_SUMMARY}
                 naming={column !== null && namingId === column.id}
                 maxLength={60}
+                selectOnFocus
                 onStartNaming={column ? () => setNamingId(column.id) : undefined}
                 onStopNaming={() => setNamingId(null)}
                 onRename={(value) => {
@@ -410,6 +413,8 @@ export default function TaskBoard({
         onPick={(id) => {
           if (moving) moveTo(moving, id);
         }}
+        scrollList
+        truncateNames
       />
       <ConfirmDialog
         open={removing !== null}

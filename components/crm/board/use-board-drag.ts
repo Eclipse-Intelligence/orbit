@@ -137,11 +137,13 @@ export function useCardDrag({
   canStart,
   onTap,
   onDrop,
+  holdTouchTarget = false,
 }: {
   boardRef: RefObject<HTMLDivElement | null>;
   canStart: () => boolean;
   onTap: (cardId: string) => void;
   onDrop: (cardId: string, columnId: string) => void;
+  holdTouchTarget?: boolean;
 }) {
   const [cardId, setCardId] = useState<string | null>(null);
   const [target, setTarget] = useState<string | null>(null);
@@ -175,19 +177,23 @@ export function useCardDrag({
       if (column) onDrop(id, column);
     }
 
-    startPointerGesture(event, {
-      start() {
-        activeRef.current = true;
-        setCardId(id);
-        frame = window.requestAnimationFrame(tick);
+    startPointerGesture(
+      event,
+      {
+        start() {
+          activeRef.current = true;
+          setCardId(id);
+          frame = window.requestAnimationFrame(tick);
+        },
+        move(clientX, clientY) {
+          lastX = clientX;
+          lastY = clientY;
+          setTarget(columnAtPoint(boardRef.current, clientX, clientY));
+        },
+        end: finish,
       },
-      move(clientX, clientY) {
-        lastX = clientX;
-        lastY = clientY;
-        setTarget(columnAtPoint(boardRef.current, clientX, clientY));
-      },
-      end: finish,
-    });
+      holdTouchTarget ? { touchTarget: event.target } : undefined,
+    );
   }
 
   return { cardId, target: cardId ? target : null, active, begin };
