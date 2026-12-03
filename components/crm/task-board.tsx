@@ -1,14 +1,22 @@
 "use client";
 
-import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import ConfirmDialog from "@/components/_ui/confirm-dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/_ui/dropdown-menu";
-import FilterChip from "@/components/_ui/filter-chip";
-import { Input } from "@/components/_ui/input";
-import { Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { MemberAvatar, type AssignableMember } from "@/components/crm/assignee-picker";
+import {
+  BOARD_COLUMN_LIMIT,
+  BoardCanvas,
+  BoardCardList,
+  BoardColumn,
+  BoardColumnHeader,
+  BoardMoveSheet,
+  BoardPhone,
+  boardCardKeys,
+  pressBoardCard,
+} from "@/components/crm/board/board";
+import { useCardDrag, useColumnReorder } from "@/components/crm/board/use-board-drag";
 import { canChangeTaskAs } from "@/components/crm/task-fields";
 import { TagChip } from "@/components/crm/tags";
 import { TaskRunBadgeMark } from "@/components/crm/task-run-chip";
@@ -25,12 +33,11 @@ import {
 import { DONE_COLUMN } from "@/lib/crm/task-status";
 import { taskDueLabel, taskDueState } from "@/lib/crm/task-views";
 import type { Task, TaskBoardColumn } from "@/lib/crm/types";
-import { startPointerGesture, type GestureResult } from "@/lib/pointer-gesture";
+import { startPointerGesture } from "@/lib/pointer-gesture";
 import { cn } from "@/lib/utils";
 import TaskIcon from "@/public/assets/images/docs/check-square.svg";
 import UsersIcon from "@/public/assets/images/companies/sidebar/users.svg";
-import MoreIcon from "@/public/assets/images/_common/more.svg";
-import PlusIcon from "@/public/assets/images/_common/plus.svg";
+import TrashIcon from "@/public/assets/images/mail/trash.svg";
 
 const DUE_CHIP = {
   overdue: "bg-danger/12 text-danger",
@@ -39,7 +46,7 @@ const DUE_CHIP = {
   none: "",
 } as const;
 
-const COLUMN_LIMIT = 20;
+const DONE_SUMMARY = "Last 14 days";
 
 export type TaskBoardHandlers = {
   open: (task: Task) => void;
@@ -96,29 +103,54 @@ export default function TaskBoard({
   const router = useRouter();
   const [columns, setColumns] = useState(givenColumns);
   const [seenColumns, setSeenColumns] = useState(givenColumns);
-  if (seenColumns !== givenColumns) {
-    setSeenColumns(givenColumns);
-    setColumns(givenColumns);
-  }
   const [pending, setPending] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [dropColumn, setDropColumn] = useState<string | null>(null);
   const [phoneColumn, setPhoneColumn] = useState<string | null>(null);
   const [moving, setMoving] = useState<Task | null>(null);
   const [namingId, setNamingId] = useState<string | null>(null);
   const [removing, setRemoving] = useState<TaskBoardColumn | null>(null);
   const [busy, setBusy] = useState(false);
-  const dragging = useRef(false);
   const boardRef = useRef<HTMLDivElement>(null);
+  const columnsRef = useRef(givenColumns);
+  const reorder = useColumnReorder({
+    boardRef,
+    orderedRef: columnsRef,
+    first: 1,
+    canStart: () => !namingId && !cardDrag.active(),
+    onDrop: commitOrder,
+  });
+  const cardDrag = useCardDrag({
+    boardRef,
+    canStart: () => !reorder.active(),
+    onTap: (id) => {
+      const task = tasks.find((item) => item.id === id);
+      if (task) handlers.open(task);
+    },
+    onDrop: (id, target) => {
+      const task = tasks.find((item) => item.id === id);
+      if (task) moveTo(task, target);
+    },
+    holdTouchTarget: true,
+  });
+  const reordering = reorder.active;
+  if (seenColumns !== givenColumns && reorder.dragId === null && !busy) {
+    setSeenColumns(givenColumns);
+    setColumns(givenColumns);
+  }
 
+  useEffect(() => {
+    if (!reordering()) columnsRef.current = columns;
+  }, [columns, reordering]);
+
+  const shownColumns = reorder.preview ?? columns;
   const todo = columns.find((column) => column.kind === "todo") ?? columns[0];
   const todoId = todo?.id ?? "";
-  const slots: BoardSlot[] = [...columns.map((column) => ({ id: column.id, name: column.name, column })), { id: DONE_COLUMN, name: "Done", column: null }];
+  const slots: BoardSlot[] = [...shownColumns.map((column) => ({ id: column.id, name: column.name, column })), { id: DONE_COLUMN, name: "Done", column: null }];
   const known = new Set(columns.map((column) => column.id));
   const shownPhone = phoneColumn && slots.some((slot) => slot.id === phoneColumn) ? phoneColumn : todoId;
 
-  const columnOf = (task: Task) => pending[task.id] ?? naturalColumn(task, done, known, todoId);
+  const naturalOf = (task: Task) => pending[task.id] ?? naturalColumn(task, done, known, todoId);
+  const columnOf = (task: Task) => (cardDrag.cardId === task.id && cardDrag.target ? cardDrag.target : naturalOf(task));
   const canChange = (task: Task) => canChangeTaskAs(viewer, task);
   const byColumn = new Map<string, Task[]>(slots.map((slot) => [slot.id, []]));
   for (const task of tasks) byColumn.get(columnOf(task))?.push(task);
@@ -159,7 +191,7 @@ export default function TaskBoard({
   }
 
   function moveTo(task: Task, target: string) {
-    const from = columnOf(task);
+    const from = naturalOf(task);
     if (from === target || !canChange(task)) return;
     setError(null);
     if (target === DONE_COLUMN) {
@@ -184,20 +216,19 @@ export default function TaskBoard({
       router.refresh();
       return null;
     }
+    columnsRef.current = result.columns;
     setColumns(result.columns);
     router.refresh();
     return result.columns;
   }
 
-  async function addColumn() {
-    if (busy || columns.length >= COLUMN_LIMIT) return;
-    const name = unusedColumnName(columns);
-    const saved = await changeColumns(() => addTaskColumnAction(name), "Couldn't add the column. Try again.");
+  async function insertColumn(index: number) {
+    const current = columnsRef.current;
+    if (busy || reorder.active() || current.length >= BOARD_COLUMN_LIMIT) return;
+    const name = unusedColumnName(current);
+    const saved = await changeColumns(() => addTaskColumnAction(name, index), "Couldn't add the column. Try again.");
     const created = saved?.find((column) => column.name === name);
-    if (created) {
-      setPhoneColumn(created.id);
-      setNamingId(created.id);
-    }
+    if (created) setNamingId(created.id);
   }
 
   function renameColumn(column: TaskBoardColumn, value: string) {
@@ -210,16 +241,16 @@ export default function TaskBoard({
     });
   }
 
-  function shiftColumn(column: TaskBoardColumn, direction: -1 | 1) {
-    const from = columns.findIndex((item) => item.id === column.id);
-    const to = from + direction;
-    if (column.kind === "todo" || from < 0 || to < 1 || to >= columns.length) return;
-    const previous = columns;
-    const next = columns.slice();
-    [next[from], next[to]] = [next[to], next[from]];
+  function commitOrder(next: TaskBoardColumn[], previous: TaskBoardColumn[], columnId: string) {
+    const from = previous.findIndex((column) => column.id === columnId);
+    const to = next.findIndex((column) => column.id === columnId);
+    if (from < 1 || to < 1 || from === to) return;
+    columnsRef.current = next;
     setColumns(next);
-    void changeColumns(() => moveTaskColumnAction(column.id, to), "Couldn't move the column. Try again.").then((saved) => {
-      if (!saved) setColumns(previous);
+    void changeColumns(() => moveTaskColumnAction(columnId, to), "Couldn't move the column. Try again.").then((saved) => {
+      if (saved) return;
+      columnsRef.current = previous;
+      setColumns(previous);
     });
   }
 
@@ -232,115 +263,25 @@ export default function TaskBoard({
     });
   }
 
-  function columnAt(clientX: number, clientY: number): string | null {
-    const area = boardRef.current?.getBoundingClientRect();
-    if (!area || clientX < area.left || clientX > area.right || clientY < area.top || clientY > area.bottom) return null;
-    for (const node of document.querySelectorAll<HTMLElement>("[data-task-drop]")) {
-      const rect = node.getBoundingClientRect();
-      if (rect.width > 0 && clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
-        return node.dataset.taskDrop ?? null;
-      }
-    }
-    return null;
-  }
-
   function beginDrag(event: ReactPointerEvent<HTMLElement>, task: Task) {
-    if (event.button !== 0 || dragging.current) return;
-    if (!canChange(task)) {
-      const opening = task;
-      startPointerGesture(event, {
-        start() {},
-        move() {},
-        end(result) {
-          if (result === "tap") handlers.open(opening);
-        },
-      });
+    if (canChange(task)) {
+      cardDrag.begin(event, task.id);
       return;
     }
-    let lastX = event.clientX;
-    let lastY = event.clientY;
-    let frame = 0;
-    function tick() {
-      if (!dragging.current) return;
-      const board = boardRef.current;
-      if (board) {
-        const rect = board.getBoundingClientRect();
-        if (lastX > rect.right - 56) board.scrollLeft += 18;
-        else if (lastX < rect.left + 56) board.scrollLeft -= 18;
-      }
-      setDropColumn(columnAt(lastX, lastY));
-      frame = window.requestAnimationFrame(tick);
-    }
-    function finish(result: GestureResult) {
-      window.cancelAnimationFrame(frame);
-      dragging.current = false;
-      setDragId(null);
-      setDropColumn(null);
-      if (result === "tap") {
-        handlers.open(task);
-        return;
-      }
-      if (result !== "drop") return;
-      const target = columnAt(lastX, lastY);
-      if (target) moveTo(task, target);
-    }
+    if (event.button !== 0 || cardDrag.active()) return;
     startPointerGesture(event, {
-      start() {
-        dragging.current = true;
-        setDragId(task.id);
-        frame = window.requestAnimationFrame(tick);
+      start() {},
+      move() {},
+      end(result) {
+        if (result === "tap") handlers.open(task);
       },
-      move(clientX, clientY) {
-        lastX = clientX;
-        lastY = clientY;
-      },
-      end: finish,
     });
   }
 
-  function pressPhoneCard(event: ReactPointerEvent<HTMLElement>, task: Task) {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
-    let held = false;
-    startPointerGesture(
-      event,
-      {
-        start() {
-          held = true;
-          if (canChange(task)) setMoving(task);
-        },
-        move() {},
-        end(result) {
-          if (result === "tap" && !held) handlers.open(task);
-        },
-      },
-      { touchTarget: event.target },
-    );
-  }
-
-  function onCardKey(event: ReactKeyboardEvent<HTMLElement>, task: Task) {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      handlers.open(task);
-      return;
-    }
-    const card = event.currentTarget;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      focusInColumn(card, event.key === "ArrowDown" ? 1 : -1);
-      return;
-    }
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const direction = event.key === "ArrowLeft" ? -1 : 1;
-    if (!event.shiftKey) {
-      focusAcross(card, direction);
-      return;
-    }
-    const index = slots.findIndex((slot) => slot.id === columnOf(task));
+  function shiftCard(task: Task, direction: -1 | 1) {
+    const index = slots.findIndex((slot) => slot.id === naturalOf(task));
     const target = slots[index + direction];
-    if (!target) return;
-    moveTo(task, target.id);
-    window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-board-card][data-task-id="${task.id}"]`)?.focus());
+    if (target) moveTo(task, target.id);
   }
 
   const count = (column: string) => byColumn.get(column)?.length ?? 0;
@@ -357,54 +298,23 @@ export default function TaskBoard({
       tags={task.companyId ? (companyTags[task.companyId] ?? []) : []}
       now={now}
       readOnly={!canChange(task)}
-      dragging={dragId === task.id}
-      onPointerDown={(event) => (desktop ? beginDrag(event, task) : pressPhoneCard(event, task))}
-      onKeyDown={(event) => onCardKey(event, task)}
+      dragging={cardDrag.cardId === task.id}
+      onPointerDown={(event) =>
+        desktop
+          ? beginDrag(event, task)
+          : pressBoardCard(event, {
+              hold: () => {
+                if (canChange(task)) setMoving(task);
+              },
+              tap: () => handlers.open(task),
+            })
+      }
+      onKeyDown={(event) =>
+        desktop
+          ? boardCardKeys(event, task.id, { open: () => handlers.open(task), move: (direction) => shiftCard(task, direction) })
+          : phoneCardKeys(event, () => handlers.open(task))
+      }
     />
-  );
-
-  const nameField = (column: TaskBoardColumn) => (
-    <Input
-      aria-label={`${column.name} name`}
-      autoFocus
-      defaultValue={column.name}
-      maxLength={60}
-      className="h-8"
-      onFocus={(event) => event.currentTarget.select()}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") event.currentTarget.blur();
-        if (event.key === "Escape") setNamingId(null);
-      }}
-      onBlur={(event) => renameColumn(column, event.target.value)}
-    />
-  );
-
-  const columnMenu = (column: TaskBoardColumn) => {
-    const index = columns.findIndex((item) => item.id === column.id);
-    return (
-      <ColumnMenu
-        column={column}
-        disabled={busy}
-        canMoveLeft={column.kind !== "todo" && index > 1}
-        canMoveRight={column.kind !== "todo" && index < columns.length - 1}
-        onRename={() => setNamingId(column.id)}
-        onMove={(direction) => shiftColumn(column, direction)}
-        onRemove={() => setRemoving(column)}
-      />
-    );
-  };
-
-  const addButton = (phone: boolean) => (
-    <Button
-      variant="ghost"
-      size="sm"
-      disabled={busy || columns.length >= COLUMN_LIMIT}
-      onClick={() => void addColumn()}
-      className={cn("hit shrink-0 gap-1.5 font-normal", phone ? "h-8 px-2.5 text-[13px]" : "h-9 self-start border border-dashed border-white/10 text-[13px]")}
-    >
-      <PlusIcon aria-hidden className="size-3" />
-      Add column
-    </Button>
   );
 
   return (
@@ -420,123 +330,92 @@ export default function TaskBoard({
           {more.done && <p className="caption-style text-subtle">Showing the last 200 done.</p>}
         </div>
       )}
-      <div className="flex min-h-0 flex-1 flex-col md:hidden">
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto overscroll-x-contain px-3 pt-3 pb-2.5">
-          <div role="tablist" aria-label="Columns" className="flex shrink-0 gap-1">
-            {slots.map((slot) => (
-              <FilterChip
-                key={slot.id}
-                role="tab"
-                aria-selected={slot.id === shownPhone}
-                active={slot.id === shownPhone}
-                count={count(slot.id)}
-                onClick={() => setPhoneColumn(slot.id)}
-                className="hit shrink-0"
-              >
-                {slot.name}
-              </FilterChip>
-            ))}
-          </div>
-          {addButton(true)}
-        </div>
-        <section role="tabpanel" aria-label={phoneSlot?.name ?? ""} className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-y-contain px-3 pb-24">
-          {phoneSlot?.column && (
-            <div className="flex min-h-8 items-center gap-2 px-1 pt-2">
-              {namingId === phoneSlot.column.id ? (
-                nameField(phoneSlot.column)
-              ) : (
-                <>
-                  <h3 className="min-w-0 flex-1 truncate">{phoneSlot.name}</h3>
-                  {columnMenu(phoneSlot.column)}
-                </>
-              )}
-            </div>
-          )}
-          {(byColumn.get(shownPhone) ?? []).map((task) => card(task, shownPhone, false))}
-          {count(shownPhone) === 0 && <p className="caption-style text-subtle px-1 py-3">{shownPhone === DONE_COLUMN ? "Nothing done in the last 14 days" : "No tasks"}</p>}
-        </section>
-      </div>
-      <div
-        ref={boardRef}
-        className="hidden min-h-0 flex-1 items-stretch gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain bg-[radial-gradient(rgb(255_255_255/0.06)_1px,transparent_1px)] bg-size-[16px_16px] bg-position-[8px_8px] px-4 pt-3 pb-4 md:flex"
+      <BoardPhone
+        label="Columns"
+        tabs={slots.map((slot) => ({ id: slot.id, name: slot.name, count: count(slot.id) }))}
+        current={phoneSlot && { id: phoneSlot.id, name: phoneSlot.name, count: count(phoneSlot.id) }}
+        onPick={setPhoneColumn}
+        summary={shownPhone === DONE_COLUMN ? DONE_SUMMARY : undefined}
       >
-        {slots.map((slot) => {
+        {(byColumn.get(shownPhone) ?? []).map((task) => card(task, shownPhone, false))}
+        {count(shownPhone) === 0 && <p className="caption-style text-subtle px-1 py-3">{shownPhone === DONE_COLUMN ? "Nothing done in the last 14 days" : "No tasks"}</p>}
+      </BoardPhone>
+      <BoardCanvas
+        ref={boardRef}
+        columns={slots}
+        noun="column"
+        dropId={cardDrag.target}
+        reordering={reorder.dragId !== null}
+        insertDisabled={busy || columns.length >= BOARD_COLUMN_LIMIT}
+        endInsert={false}
+        onInsert={(index) => void insertColumn(index)}
+      >
+        {(slot) => {
           const cards = byColumn.get(slot.id) ?? [];
           const column = slot.column;
+          const movable = column !== null && column.kind !== "todo";
           return (
-            <section
-              key={slot.id}
-              data-task-drop={slot.id}
-              data-task-column={slot.id}
-              aria-label={slot.name}
-              className={cn(
-                "border-sidebar-border bg-sidebar-accent flex max-h-full min-h-0 max-w-80 min-w-56 flex-1 shrink-0 flex-col gap-1.5 rounded-xl border p-1.5 select-none transition-colors duration-150",
-                dragId && dropColumn === slot.id && "bg-white/[0.03] ring-1 ring-white/25",
-              )}
+            <BoardColumn
+              id={slot.id}
+              dragging={reorder.dragId === slot.id}
+              dropTarget={cardDrag.target === slot.id}
+              className="group/column"
+              onReorderStart={movable ? (event) => reorder.begin(event, slot.id) : undefined}
             >
-              <div className="flex min-h-7 min-w-0 items-center gap-2 px-1.5 pt-1 pb-0.5">
-                {column && namingId === column.id ? (
-                  nameField(column)
-                ) : (
-                  <>
-                    <h3 className="min-w-0 truncate">
-                      {column ? (
+              <BoardColumnHeader
+                id={slot.id}
+                name={slot.name}
+                count={cards.length}
+                summary={column ? undefined : DONE_SUMMARY}
+                naming={column !== null && namingId === column.id}
+                maxLength={60}
+                selectOnFocus
+                onStartNaming={column ? () => setNamingId(column.id) : undefined}
+                onStopNaming={() => setNamingId(null)}
+                onRename={(value) => {
+                  if (column) renameColumn(column, value);
+                }}
+                onReorder={movable ? (direction) => reorder.shift(slot.id, direction) : undefined}
+                extra={
+                  column?.kind === "custom"
+                    ? (pushRight) => (
                         <Button
-                          variant="link"
-                          size="none"
-                          title="Rename"
-                          aria-label={`Rename ${slot.name}`}
-                          onClick={() => setNamingId(column.id)}
-                          className="block max-w-full truncate rounded-sm text-left font-[inherit] text-inherit no-underline hover:text-inherit"
+                          variant="ghost"
+                          size="icon-sm"
+                          data-board-control=""
+                          aria-label={`Remove ${column.name}`}
+                          title="Remove"
+                          disabled={busy}
+                          onClick={() => setRemoving(column)}
+                          className={cn(
+                            "hit shrink-0 opacity-0 transition-opacity duration-150 group-hover/column:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100",
+                            pushRight && "ml-auto",
+                          )}
                         >
-                          {slot.name}
+                          <TrashIcon aria-hidden className="size-3.5" />
                         </Button>
-                      ) : (
-                        slot.name
-                      )}
-                    </h3>
-                    <span className="caption-style text-faint tabular-nums">{cards.length}</span>
-                    {column ? <span className="ml-auto flex">{columnMenu(column)}</span> : <span className="caption-style text-subtle ml-auto">Last 14 days</span>}
-                  </>
-                )}
-              </div>
-              <div className="flex min-h-8 flex-col gap-1.5 overflow-y-auto overscroll-y-contain">{cards.map((task) => card(task, slot.id, true))}</div>
-            </section>
+                      )
+                    : undefined
+                }
+              />
+              <BoardCardList>{cards.map((task) => card(task, slot.id, true))}</BoardCardList>
+            </BoardColumn>
           );
-        })}
-        {addButton(false)}
-      </div>
-      <Sheet open={moving !== null} onOpenChange={(next) => !next && setMoving(null)}>
-        <SheetContent side="bottom">
-          <SheetHeader>
-            <SheetTitle className="truncate">Move {moving?.title ?? ""}</SheetTitle>
-            <SheetDescription className="sr-only">Pick a column</SheetDescription>
-            <SheetCloseButton />
-          </SheetHeader>
-          <div className="flex max-h-[70dvh] flex-col gap-0.5 overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-            {slots.map((slot) => {
-              const current = moving ? columnOf(moving) === slot.id : false;
-              return (
-                <Button
-                  key={slot.id}
-                  variant="item"
-                  size="md"
-                  disabled={current}
-                  aria-current={current ? "true" : undefined}
-                  onClick={() => {
-                    if (moving) moveTo(moving, slot.id);
-                    setMoving(null);
-                  }}
-                  className="hit h-11 items-center justify-between"
-                >
-                  <span className="truncate">{slot.name}</span>
-                  {current && <span className="caption-style text-subtle">Current</span>}
-                </Button>
-              );
-            })}
-          </div>
-        </SheetContent>
-      </Sheet>
+        }}
+      </BoardCanvas>
+      <BoardMoveSheet
+        open={moving !== null}
+        onClose={() => setMoving(null)}
+        title={`Move ${moving?.title ?? ""}`}
+        description="Pick a column"
+        columns={slots}
+        currentId={moving ? naturalOf(moving) : null}
+        onPick={(id) => {
+          if (moving) moveTo(moving, id);
+        }}
+        scrollList
+        truncateNames
+      />
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(next) => !next && setRemoving(null)}
@@ -551,80 +430,15 @@ export default function TaskBoard({
   );
 }
 
-function ColumnMenu({
-  column,
-  disabled,
-  canMoveLeft,
-  canMoveRight,
-  onRename,
-  onMove,
-  onRemove,
-}: {
-  column: TaskBoardColumn;
-  disabled: boolean;
-  canMoveLeft: boolean;
-  canMoveRight: boolean;
-  onRename: () => void;
-  onMove: (direction: -1 | 1) => void;
-  onRemove: () => void;
-}) {
-  const fixedFirst = column.kind === "todo";
-  const keeps = column.kind === "doing" || column.kind === "waiting";
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`${column.name} options`} className="hit shrink-0 data-[state=open]:bg-white/6">
-          <MoreIcon aria-hidden className="size-3.5" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
-        <DropdownMenuItem disabled={!canMoveLeft} disabledReason={fixedFirst ? `${column.name} stays first.` : undefined} onSelect={() => onMove(-1)}>
-          Move left
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={!canMoveRight} onSelect={() => onMove(1)}>
-          Move right
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          disabled={column.kind !== "custom"}
-          disabledReason={fixedFirst ? "New tasks start here." : keeps ? "Orbit Agent uses this column." : undefined}
-          onSelect={onRemove}
-          className="text-danger"
-        >
-          Remove
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+function phoneCardKeys(event: ReactKeyboardEvent<HTMLElement>, open: () => void) {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  open();
 }
 
 function doneOrder(tasks: Task[]) {
   const at = (task: Task) => (task.completedAt ? Date.parse(task.completedAt) : Number.MAX_SAFE_INTEGER);
   return [...tasks].sort((left, right) => at(right) - at(left) || left.id.localeCompare(right.id));
-}
-
-function boardCards(column: Element | null | undefined) {
-  return column ? [...column.querySelectorAll<HTMLElement>("[data-board-card]")] : [];
-}
-
-function focusInColumn(card: HTMLElement, direction: -1 | 1) {
-  const cards = boardCards(card.closest("[data-task-column]"));
-  cards[cards.indexOf(card) + direction]?.focus();
-}
-
-function focusAcross(card: HTMLElement, direction: -1 | 1) {
-  const columns = [...document.querySelectorAll<HTMLElement>("[data-task-column]")];
-  const column = card.closest<HTMLElement>("[data-task-column]");
-  const position = boardCards(column).indexOf(card);
-  for (let index = columns.indexOf(column as HTMLElement) + direction; index >= 0 && index < columns.length; index += direction) {
-    const cards = boardCards(columns[index]);
-    if (cards.length === 0) continue;
-    const next = cards[Math.min(position, cards.length - 1)];
-    next.focus();
-    next.scrollIntoView({ block: "nearest", inline: "nearest" });
-    return;
-  }
 }
 
 function BoardTaskCard({
@@ -662,6 +476,7 @@ function BoardTaskCard({
   return (
     <div
       data-board-card={desktop ? "" : undefined}
+      data-board-card-id={desktop ? task.id : undefined}
       data-task-id={task.id}
       role="button"
       tabIndex={0}

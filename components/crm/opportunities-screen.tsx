@@ -15,7 +15,6 @@ import Button from "@/components/_ui/button";
 import FilterChip from "@/components/_ui/filter-chip";
 import { Input } from "@/components/_ui/input";
 import { cn } from "@/lib/utils";
-import ChevronRightIcon from "@/public/assets/images/_common/chevron-right.svg";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
 import TaskIcon from "@/public/assets/images/docs/check-square.svg";
 import ProposalIcon from "@/public/assets/images/docs/doc.svg";
@@ -46,6 +45,18 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/_ui/sheet";
+import {
+  BOARD_COLUMN_LIMIT,
+  BoardCanvas,
+  BoardCardList,
+  BoardColumn,
+  BoardColumnHeader,
+  BoardMoveSheet,
+  BoardPhone,
+  boardCardKeys,
+  pressBoardCard,
+} from "@/components/crm/board/board";
+import { useCardDrag, useColumnReorder } from "@/components/crm/board/use-board-drag";
 import { EntityChip, HealthDot, HealthMark, Monogram } from "@/components/beautifui/record-marks";
 import Pager from "@/components/crm/pager";
 import RecordTransfer from "@/components/crm/record-transfer";
@@ -63,7 +74,6 @@ import { saveStagesAction } from "@/app/(crm)/settings/actions";
 import type { StageDraft } from "@/lib/crm/pipeline";
 import { formatMoney } from "@/lib/companies";
 import { formatDateLabel } from "@/lib/date-input";
-import { startPointerGesture, type GestureResult } from "@/lib/pointer-gesture";
 import { companyHref, dealHref } from "@/lib/crm/hrefs";
 import type { Board, Opportunity, OpportunityStatus, PipelineStage, TagCount } from "@/lib/crm/types";
 import Link from "next/link";
@@ -108,25 +118,35 @@ export default function OpportunitiesScreen({
   const [adding, setAdding] = useState(false);
   const [composerStage, setComposerStage] = useState<string | null>(null);
   const closeComposer = useCallback(() => setComposerStage(null), []);
-  const [hovered, setHovered] = useState<number | null>(null);
   const [namingId, setNamingId] = useState<string | null>(null);
   const [ordered, setOrdered] = useState(stages);
   const [stageSource, setStageSource] = useState(stages);
-  const [preview, setPreview] = useState<PipelineStage[] | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
   const [placed, setPlaced] = useState(opportunities);
   const [placedSource, setPlacedSource] = useState(opportunities);
-  const [cardPreview, setCardPreview] = useState<Opportunity[] | null>(null);
-  const [cardDragId, setCardDragId] = useState<string | null>(null);
-  const [dropStageId, setDropStageId] = useState<string | null>(null);
   const [savingOrder, setSavingOrder] = useState(false);
   const orderedRef = useRef(stages);
-  const previewRef = useRef<PipelineStage[] | null>(null);
-  const dragRef = useRef(false);
   const placedRef = useRef(opportunities);
-  const cardPreviewRef = useRef<Opportunity[] | null>(null);
-  const cardDragRef = useRef(false);
   const boardRef = useRef<HTMLDivElement>(null);
+  const reorder = useColumnReorder({
+    boardRef,
+    orderedRef,
+    canStart: () => !namingId && !cardDrag.active(),
+    onDrop: commitOrder,
+  });
+  const cardDrag = useCardDrag({
+    boardRef,
+    canStart: () => !reorder.active(),
+    onTap: (id) => {
+      const opportunity = placedRef.current.find((item) => item.id === id);
+      if (opportunity) openCard(opportunity);
+    },
+    onDrop: dropCard,
+  });
+  const dragId = reorder.dragId;
+  const cardDragId = cardDrag.cardId;
+  const reordering = reorder.active;
+  const cardDragging = cardDrag.active;
+  const dropStageId = cardDrag.target;
   const saveChain = useRef(Promise.resolve());
   const saveGen = useRef(0);
   if (stageSource !== stages && dragId === null) {
@@ -137,8 +157,8 @@ export default function OpportunitiesScreen({
     setPlacedSource(opportunities);
     setPlaced(opportunities);
   }
-  const shown = preview ?? ordered;
-  const boardCards = cardPreview ?? placed;
+  const shown = reorder.preview ?? ordered;
+  const boardCards = cardDragId && dropStageId ? placeOpportunity(placed, ordered, cardDragId, dropStageId) : placed;
   const replaceParams = useListParams();
   const searchParams = useSearchParams();
   const cardId = searchParams.get("card");
@@ -195,12 +215,12 @@ export default function OpportunitiesScreen({
   const summary = listSummary(view, board, total, shown, figureFor);
 
   useEffect(() => {
-    if (!dragRef.current) orderedRef.current = ordered;
-  }, [ordered]);
+    if (!reordering()) orderedRef.current = ordered;
+  }, [ordered, reordering]);
 
   useEffect(() => {
-    if (!cardDragRef.current) placedRef.current = placed;
-  }, [placed]);
+    if (!cardDragging()) placedRef.current = placed;
+  }, [placed, cardDragging]);
 
   function enqueueStageSave(drafts: StageDraft[]) {
     const generation = ++saveGen.current;
@@ -235,181 +255,20 @@ export default function OpportunitiesScreen({
     });
   }
 
-  function beginDrag(event: ReactPointerEvent<HTMLElement>, stageId: string) {
-    if (event.button !== 0 || namingId || cardDragRef.current) return;
-    let lastX = event.clientX;
-    let frame = 0;
-
-    function columnNodes() {
-      return [...document.querySelectorAll<HTMLElement>("[data-stage-column]")];
-    }
-
-    function indexAt(clientX: number) {
-      const current = previewRef.current ?? orderedRef.current;
-      const from = current.findIndex((stage) => stage.id === stageId);
-      const nodes = columnNodes();
-      let to = from;
-      for (let index = 0; index < nodes.length; index += 1) {
-        if (index === from) continue;
-        const rect = nodes[index].getBoundingClientRect();
-        const mid = rect.left + rect.width / 2;
-        if (index < from && clientX < mid) return index;
-        if (index > from && clientX > mid) to = index;
-      }
-      return to;
-    }
-
-    function applyIndex(clientX: number) {
-      const current = previewRef.current ?? orderedRef.current;
-      const nodes = columnNodes();
-      const domMatches =
-        nodes.length === current.length &&
-        nodes.every((node, index) => node.dataset.stageId === current[index]?.id);
-      if (!domMatches) return;
-      const from = current.findIndex((stage) => stage.id === stageId);
-      const to = indexAt(clientX);
-      if (from < 0 || to === from) return;
-      const next = reorderStages(current, from, to);
-      previewRef.current = next;
-      setPreview(next);
-    }
-
-    function tick() {
-      if (!dragRef.current) return;
-      const board = boardRef.current;
-      if (board) {
-        const rect = board.getBoundingClientRect();
-        if (lastX > rect.right - 56) board.scrollLeft += 18;
-        else if (lastX < rect.left + 56) board.scrollLeft -= 18;
-      }
-      applyIndex(lastX);
-      frame = window.requestAnimationFrame(tick);
-    }
-
-    startPointerGesture(event, {
-      start() {
-        dragRef.current = true;
-        previewRef.current = orderedRef.current.slice();
-        setDragId(stageId);
-        setPreview(previewRef.current);
-        frame = window.requestAnimationFrame(tick);
-      },
-      move(clientX) {
-        lastX = clientX;
-        applyIndex(clientX);
-      },
-      end(result) {
-        window.cancelAnimationFrame(frame);
-        const next = previewRef.current;
-        const previous = orderedRef.current;
-        previewRef.current = null;
-        dragRef.current = false;
-        setDragId(null);
-        setPreview(null);
-        if (result !== "drop" || !next) return;
-        commitOrder(next, previous);
-      },
-    });
-  }
-
-  function stageAt(clientX: number, clientY: number) {
-    const area = boardRef.current?.getBoundingClientRect();
-    if (!area || clientX < area.left || clientX > area.right || clientY < area.top || clientY > area.bottom) {
-      return null;
-    }
-    const nodes = [...document.querySelectorAll<HTMLElement>("[data-stage-drop]")];
-    for (const node of nodes) {
-      const rect = node.getBoundingClientRect();
-      const inside =
-        rect.width > 0 &&
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom;
-      if (inside) return node.dataset.stageDrop ?? null;
-    }
-    return null;
-  }
-
-  function beginCardDrag(event: ReactPointerEvent<HTMLElement>, opportunityId: string) {
-    if (event.button !== 0 || dragRef.current || cardDragRef.current) return;
-    let lastX = event.clientX;
-    let lastY = event.clientY;
-    let frame = 0;
-
-    function applyPoint(clientX: number, clientY: number) {
-      const target = stageAt(clientX, clientY);
-      setDropStageId(target);
-      if (!target) {
-        if (cardPreviewRef.current === placedRef.current) return;
-        cardPreviewRef.current = placedRef.current;
-        setCardPreview(placedRef.current);
+  function dropCard(opportunityId: string, stageId: string) {
+    const previous = placedRef.current;
+    const next = placeOpportunity(previous, orderedRef.current, opportunityId, stageId);
+    if (next === previous) return;
+    placedRef.current = next;
+    setPlaced(next);
+    void moveOpportunityStageAction(opportunityId, stageId).then((result) => {
+      if (!result.error) {
+        router.refresh();
         return;
       }
-      const current = cardPreviewRef.current ?? placedRef.current;
-      const next = placeOpportunity(current, orderedRef.current, opportunityId, target);
-      if (!next || next === current) return;
-      cardPreviewRef.current = next;
-      setCardPreview(next);
-    }
-
-    function tick() {
-      if (!cardDragRef.current) return;
-      const board = boardRef.current;
-      if (board) {
-        const rect = board.getBoundingClientRect();
-        if (lastX > rect.right - 56) board.scrollLeft += 18;
-        else if (lastX < rect.left + 56) board.scrollLeft -= 18;
-      }
-      applyPoint(lastX, lastY);
-      frame = window.requestAnimationFrame(tick);
-    }
-
-    function finish(result: GestureResult) {
-      window.cancelAnimationFrame(frame);
-      const preview = cardPreviewRef.current;
-      const previous = placedRef.current;
-      cardPreviewRef.current = null;
-      cardDragRef.current = false;
-      setCardDragId(null);
-      setDropStageId(null);
-      setCardPreview(null);
-      if (result === "tap") {
-        const opportunity = previous.find((item) => item.id === opportunityId);
-        if (opportunity) openCard(opportunity);
-        return;
-      }
-      if (result !== "drop" || !stageAt(lastX, lastY)) return;
-      const moved = preview?.find((item) => item.id === opportunityId);
-      const before = previous.find((item) => item.id === opportunityId);
-      if (!moved?.stageId || !before || moved.stageId === before.stageId || !preview) return;
-      placedRef.current = preview;
-      setPlaced(preview);
-      void moveOpportunityStageAction(opportunityId, moved.stageId).then((result) => {
-        if (!result.error) {
-          router.refresh();
-          return;
-        }
-        placedRef.current = previous;
-        setPlaced(previous);
-        setBoardError(result.error);
-      });
-    }
-
-    startPointerGesture(event, {
-      start() {
-        cardDragRef.current = true;
-        cardPreviewRef.current = placedRef.current.slice();
-        setCardDragId(opportunityId);
-        setCardPreview(cardPreviewRef.current);
-        frame = window.requestAnimationFrame(tick);
-      },
-      move(clientX, clientY) {
-        lastX = clientX;
-        lastY = clientY;
-        applyPoint(clientX, clientY);
-      },
-      end: finish,
+      placedRef.current = previous;
+      setPlaced(previous);
+      setBoardError(result.error);
     });
   }
 
@@ -421,27 +280,8 @@ export default function OpportunitiesScreen({
     if (target) moveCardTo(opportunityId, target.id);
   }
 
-  function pressPhoneCard(event: ReactPointerEvent<HTMLElement>, opportunity: Opportunity) {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
-    let held = false;
-    startPointerGesture(
-      event,
-      {
-        start() {
-          held = true;
-          setMoving(opportunity);
-        },
-        move() {},
-        end(result) {
-          if (result === "tap" && !held) openCard(opportunity);
-        },
-      },
-      { touchTarget: event.target },
-    );
-  }
-
   function moveCardTo(opportunityId: string, stageId: string) {
-    if (dragRef.current || cardDragRef.current) return;
+    if (reorder.active() || cardDrag.active()) return;
     const current = placedRef.current;
     const next = placeOpportunity(current, orderedRef.current, opportunityId, stageId);
     if (!next || next === current) return;
@@ -459,18 +299,9 @@ export default function OpportunitiesScreen({
     });
   }
 
-  function moveStage(stageId: string, direction: -1 | 1) {
-    if (dragRef.current) return;
-    const current = orderedRef.current;
-    const from = current.findIndex((stage) => stage.id === stageId);
-    const to = from + direction;
-    if (from < 0 || to < 0 || to >= current.length) return;
-    commitOrder(reorderStages(current, from, to), current);
-  }
-
   async function insertStage(index: number) {
     const current = orderedRef.current;
-    if (adding || dragRef.current || current.length >= 20) return;
+    if (adding || reorder.active() || current.length >= BOARD_COLUMN_LIMIT) return;
     setAdding(true);
     const name = unusedStageName(current);
     const drafts = current.map(stageDraft);
@@ -634,33 +465,15 @@ export default function OpportunitiesScreen({
       )}
       {view === "board" ? (
         <>
-        <div className="flex min-h-0 flex-1 flex-col md:hidden">
-          <div role="tablist" aria-label="Stages" className="flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain px-3 pt-1.5 pb-2.5">
-            {shown.map((stage) => (
-              <FilterChip
-                key={stage.id}
-                role="tab"
-                aria-selected={stage.id === phoneStage?.id}
-                active={stage.id === phoneStage?.id}
-                count={figureFor(stage.id).count}
-                onClick={() => setPhoneStageId(stage.id)}
-                className="hit max-w-none shrink-0"
-              >
-                {stage.name}
-              </FilterChip>
-            ))}
-          </div>
+        <BoardPhone
+          label="Stages"
+          tabs={shown.map((stage) => ({ id: stage.id, name: stage.name, count: figureFor(stage.id).count }))}
+          current={phoneStage && { id: phoneStage.id, name: phoneStage.name, count: figureFor(phoneStage.id).count }}
+          onPick={setPhoneStageId}
+          summary={phoneStage ? amountsLabel(figureFor(phoneStage.id).amounts) : undefined}
+        >
           {phoneStage && (
-            <section
-              role="tabpanel"
-              aria-label={phoneStage.name}
-              className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-y-contain px-3 pb-24"
-            >
-              <div className="flex items-baseline gap-2 px-1 pb-1">
-                <h2 className="text-[14px] leading-5">{phoneStage.name}</h2>
-                <span className="caption-style text-faint tabular-nums">{figureFor(phoneStage.id).count}</span>
-                <span className="caption-style text-subtle ml-auto">{amountsLabel(figureFor(phoneStage.id).amounts)}</span>
-              </div>
+            <>
               {boardCards
                 .filter((opportunity) => opportunity.stageId === phoneStage.id)
                 .map((opportunity) => (
@@ -674,7 +487,7 @@ export default function OpportunitiesScreen({
                     viewerId={viewer.id}
                     today={today}
                     label={`${opportunity.name}, ${phoneStage.name}. Hold to move.`}
-                    onPointerDown={(event) => pressPhoneCard(event, opportunity)}
+                    onPointerDown={(event) => pressBoardCard(event, { hold: () => setMoving(opportunity), tap: () => openCard(opportunity) })}
                     onKeyDown={(event) => {
                       if (event.key !== "Enter" && event.key !== " ") return;
                       event.preventDefault();
@@ -708,145 +521,56 @@ export default function OpportunitiesScreen({
                   </Button>
                 )
               )}
-            </section>
+            </>
           )}
-        </div>
-        <div
+        </BoardPhone>
+        <BoardCanvas
           ref={boardRef}
-          className="hidden min-h-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden overscroll-x-contain bg-[radial-gradient(rgb(255_255_255/0.06)_1px,transparent_1px)] bg-size-[16px_16px] bg-position-[8px_8px] px-4 pt-1 pb-4 md:flex"
-          onMouseLeave={() => setHovered(null)}
+          columns={shown}
+          noun="stage"
+          dropId={dropStageId}
+          reordering={dragId !== null}
+          insertDisabled={adding || savingOrder || shown.length >= BOARD_COLUMN_LIMIT}
+          onInsert={(index) => void insertStage(index)}
         >
-          {shown.map((stage, index) => {
+          {(stage) => {
             const cards = boardCards.filter((opportunity) => opportunity.stageId === stage.id);
             const closedStage = stage.isWon || stage.isLost;
             const collapsed = closedStage && !expanded.includes(stage.id);
             const figure = figureFor(stage.id);
             const amounts = amountsLabel(figure.amounts);
             return (
-              <div
-                key={stage.id}
-                data-stage-drop={stage.id}
-                className={cn(
-                  "flex shrink-0 items-start rounded-xl transition-colors duration-150",
-                  cardDragId && dropStageId === stage.id && "bg-white/[0.03]",
-                )}
-                onMouseEnter={() => setHovered(index)}
+              <BoardColumn
+                id={stage.id}
+                collapsed={collapsed}
+                dragging={dragId === stage.id}
+                dropTarget={dropStageId === stage.id}
+                onReorderStart={(event) => reorder.begin(event, stage.id)}
               >
-                {index > 0 && (
-                  <StageInsert
-                    label={`Add a stage between ${shown[index - 1]?.name} and ${stage.name}`}
-                    shown={dragId === null && (hovered === index - 1 || hovered === index)}
-                    disabled={adding || savingOrder || shown.length >= 20}
-                    onAdd={() => insertStage(index)}
-                    onHover={() => setHovered(index)}
-                  />
-                )}
-                <section
-                  data-stage-column=""
-                  data-stage-id={stage.id}
-                  onPointerDown={(event) => {
-                    const target = event.target;
-                    if (!(target instanceof Element)) return;
-                    if (target.closest("input, textarea, a, label, button[data-stage-toggle], [data-opportunity], [data-composer]")) return;
-                    beginDrag(event, stage.id);
-                  }}
-                  className={cn(
-                    "border-sidebar-border bg-sidebar-accent flex max-h-full min-h-0 cursor-grab flex-col gap-1.5 rounded-xl border p-1.5 select-none [-webkit-touch-callout:none]",
-                    collapsed ? "w-40" : "w-64",
-                    dragId === stage.id && "cursor-grabbing opacity-70 ring-1 ring-white/15",
-                    cardDragId && dropStageId === stage.id && "ring-1 ring-white/25",
-                  )}
-                >
-                  <div className="flex min-w-0 items-center gap-2 px-1.5 pt-1 pb-0.5">
-                    {namingId === stage.id ? (
-                      <Input
-                        aria-label={`${stage.name} name`}
-                        autoFocus
-                        defaultValue={stage.name}
-                        className="h-8"
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") event.currentTarget.blur();
-                          if (event.key === "Escape") setNamingId(null);
-                        }}
-                        onBlur={(event) => renameStage(stage, event.target.value)}
-                      />
-                    ) : (
-                      <h2 className="min-w-0 truncate text-[14px] leading-5">
-                        <button
-                          type="button"
-                          className="cursor-grab rounded-sm border-0 bg-transparent p-0 text-left font-normal text-inherit select-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                          aria-label={`Reorder ${stage.name}`}
-                          aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight"
-                          data-stage-button={stage.id}
-                          title="Double-click to rename"
-                          onDoubleClick={() => setNamingId(stage.id)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === "F2") {
-                              event.preventDefault();
-                              setNamingId(stage.id);
-                              return;
-                            }
-                            if (event.key === "ArrowDown") {
-                              event.preventDefault();
-                              focusBoardCard(stage.id, 0);
-                              return;
-                            }
-                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                            event.preventDefault();
-                            const direction = event.key === "ArrowLeft" ? -1 : 1;
-                            if (event.shiftKey) {
-                              moveStage(stage.id, direction);
-                              window.requestAnimationFrame(() => focusStageButton(stage.id));
-                              return;
-                            }
-                            focusAdjacentStage(stage.id, direction);
-                          }}
-                        >
-                          {stage.name}
-                        </button>
-                      </h2>
-                    )}
-                    {namingId !== stage.id && (
-                      <>
-                        <span className="caption-style text-faint shrink-0 tabular-nums">{figure.count}</span>
-                        {amounts && !collapsed && (
-                          <span className="caption-style text-subtle ml-auto min-w-0 truncate text-right" title={amounts}>
-                            {amounts}
-                          </span>
-                        )}
-                        {closedStage && (
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            data-stage-toggle=""
-                            aria-expanded={!collapsed}
-                            aria-label={collapsed ? `Show ${stage.name}` : `Hide ${stage.name}`}
-                            onClick={() =>
-                              setExpanded((current) =>
-                                collapsed ? [...current, stage.id] : current.filter((id) => id !== stage.id),
-                              )
-                            }
-                            className={cn("hit shrink-0", (!amounts || collapsed) && "ml-auto")}
-                          >
-                            <ChevronRightIcon
-                              aria-hidden
-                              className={cn("size-3 transition-transform duration-150 ease-power3-out", !collapsed && "rotate-90")}
-                            />
-                          </Button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  {collapsed ? (
-                    amounts && <p className="caption-style text-subtle truncate px-1.5 pb-1" title={amounts}>{amounts}</p>
-                  ) : (
-                  <div
-                    data-stage-cards=""
-                    className="relative flex min-h-0 cursor-default flex-col gap-1.5 overflow-y-auto overscroll-y-contain"
-                    onClick={(event) => {
-                      if (event.target === event.currentTarget && !closedStage) setComposerStage(stage.id);
-                    }}
-                  >
+                <BoardColumnHeader
+                  id={stage.id}
+                  name={stage.name}
+                  count={figure.count}
+                  summary={amounts}
+                  collapse={
+                    closedStage
+                      ? {
+                          collapsed,
+                          onToggle: () =>
+                            setExpanded((current) => (collapsed ? [...current, stage.id] : current.filter((id) => id !== stage.id))),
+                        }
+                      : undefined
+                  }
+                  naming={namingId === stage.id}
+                  onStartNaming={() => setNamingId(stage.id)}
+                  onStopNaming={() => setNamingId(null)}
+                  onRename={(value) => void renameStage(stage, value)}
+                  onReorder={(direction) => reorder.shift(stage.id, direction)}
+                />
+                {collapsed ? (
+                  amounts && <p className="caption-style text-subtle truncate px-1.5 pb-1" title={amounts}>{amounts}</p>
+                ) : (
+                  <BoardCardList onEmptyClick={closedStage ? undefined : () => setComposerStage(stage.id)}>
                     {cards.map((opportunity) => (
                       <BoardCard
                         key={opportunity.id}
@@ -860,30 +584,13 @@ export default function OpportunitiesScreen({
                         label={`${opportunity.name}, ${stage.name}`}
                         dragging={cardDragId === opportunity.id}
                         desktop
-                        onPointerDown={(event) => beginCardDrag(event, opportunity.id)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            openCard(opportunity);
-                            return;
-                          }
-                          if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-                            event.preventDefault();
-                            focusCardInColumn(event.currentTarget, event.key === "ArrowUp" ? -1 : 1);
-                            return;
-                          }
-                          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                          event.preventDefault();
-                          const direction = event.key === "ArrowLeft" ? -1 : 1;
-                          if (event.shiftKey) {
-                            moveCard(opportunity.id, direction);
-                            window.requestAnimationFrame(() =>
-                              document.querySelector<HTMLElement>(`[data-opportunity-id="${opportunity.id}"]`)?.focus(),
-                            );
-                            return;
-                          }
-                          focusAdjacentColumnCard(event.currentTarget, direction);
-                        }}
+                        onPointerDown={(event) => cardDrag.begin(event, opportunity.id)}
+                        onKeyDown={(event) =>
+                          boardCardKeys(event, opportunity.id, {
+                            open: () => openCard(opportunity),
+                            move: (direction) => moveCard(opportunity.id, direction),
+                          })
+                        }
                       />
                     ))}
                     {wide && composerStage === stage.id ? (
@@ -913,22 +620,12 @@ export default function OpportunitiesScreen({
                         </button>
                       )
                     )}
-                  </div>
-                  )}
-                </section>
-              </div>
+                  </BoardCardList>
+                )}
+              </BoardColumn>
             );
-          })}
-          <div className="flex shrink-0" onMouseEnter={() => setHovered(shown.length)}>
-            <StageInsert
-              label="Add a stage at the end"
-              shown={dragId === null && (hovered === shown.length - 1 || hovered === shown.length)}
-              disabled={adding || savingOrder || shown.length >= 20}
-              onAdd={() => insertStage(shown.length)}
-              onHover={() => setHovered(shown.length)}
-            />
-          </div>
-        </div>
+          }}
+        </BoardCanvas>
         </>
       ) : (
       <KeyboardList className="flex min-h-0 flex-1 flex-col">
@@ -994,37 +691,17 @@ export default function OpportunitiesScreen({
         total={total}
         noun={board ? ["company", "companies"] : ["opportunity", "opportunities"]}
       />
-      <Sheet open={moving !== null} onOpenChange={(next) => !next && setMoving(null)}>
-        <SheetContent side="bottom">
-          <SheetHeader>
-            <SheetTitle className="truncate">Move {moving ? (board ? (moving.companyName ?? moving.name) : moving.name) : ""}</SheetTitle>
-            <SheetDescription className="sr-only">Pick a stage</SheetDescription>
-            <SheetCloseButton />
-          </SheetHeader>
-          <div className="flex flex-col gap-0.5 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-            {ordered.map((stage) => {
-              const current = moving?.stageId === stage.id;
-              return (
-                <Button
-                  key={stage.id}
-                  variant="item"
-                  size="md"
-                  disabled={current}
-                  aria-current={current ? "true" : undefined}
-                  onClick={() => {
-                    if (moving) moveCardTo(moving.id, stage.id);
-                    setMoving(null);
-                  }}
-                  className="hit h-11 items-center justify-between"
-                >
-                  <span>{stage.name}</span>
-                  {current && <span className="caption-style text-subtle">Current</span>}
-                </Button>
-              );
-            })}
-          </div>
-        </SheetContent>
-      </Sheet>
+      <BoardMoveSheet
+        open={moving !== null}
+        onClose={() => setMoving(null)}
+        title={`Move ${moving ? (board ? (moving.companyName ?? moving.name) : moving.name) : ""}`}
+        description="Pick a stage"
+        columns={ordered}
+        currentId={moving?.stageId ?? null}
+        onPick={(stageId) => {
+          if (moving) moveCardTo(moving.id, stageId);
+        }}
+      />
       <BoardCardDialog
         cardId={cardId}
         listed={cardId ? (placed.find((item) => item.id === cardId) ?? null) : null}
@@ -1082,13 +759,6 @@ function placeOpportunity(
   );
 }
 
-function reorderStages(stages: PipelineStage[], from: number, to: number) {
-  const next = stages.slice();
-  const [stage] = next.splice(from, 1);
-  next.splice(to, 0, stage);
-  return next;
-}
-
 function stageDraft(stage: PipelineStage): StageDraft {
   return {
     id: stage.id,
@@ -1117,93 +787,6 @@ function probabilityAt(stages: PipelineStage[], index: number) {
   }
   if (left && !left.isWon && !left.isLost) return left.probability;
   return 20;
-}
-
-function StageInsert({
-  label,
-  shown,
-  disabled,
-  onAdd,
-  onHover,
-}: {
-  label: string;
-  shown: boolean;
-  disabled: boolean;
-  onAdd: () => void;
-  onHover: () => void;
-}) {
-  return (
-    <div className="relative w-3 shrink-0" onMouseEnter={onHover}>
-      <Button
-        variant="secondary"
-        size="icon-sm"
-        type="button"
-        aria-label={label}
-        disabled={disabled}
-        onClick={onAdd}
-        className={cn(
-          "absolute top-2 left-1/2 z-10 -translate-x-1/2 transition-opacity duration-150",
-          shown ? "opacity-100" : "pointer-events-none opacity-0 focus-visible:pointer-events-auto focus-visible:opacity-100",
-        )}
-      >
-        <PlusIcon aria-hidden className="size-3" />
-      </Button>
-    </div>
-  );
-}
-
-function boardColumns() {
-  return [...document.querySelectorAll<HTMLElement>("[data-stage-column]")];
-}
-
-function columnCards(column: Element | null | undefined) {
-  return column ? [...column.querySelectorAll<HTMLElement>("[data-opportunity]")] : [];
-}
-
-function focusBoardCard(stageId: string, index: number) {
-  const column = document.querySelector(`[data-stage-column][data-stage-id="${stageId}"]`);
-  const cards = columnCards(column);
-  cards[Math.min(index, cards.length - 1)]?.focus();
-}
-
-function focusStageButton(stageId: string) {
-  document.querySelector<HTMLElement>(`[data-stage-button="${stageId}"]`)?.focus();
-}
-
-function focusAdjacentStage(stageId: string, direction: -1 | 1) {
-  const columns = boardColumns();
-  const index = columns.findIndex((column) => column.dataset.stageId === stageId);
-  const next = columns[index + direction]?.dataset.stageId;
-  if (next) focusStageButton(next);
-}
-
-function focusCardInColumn(card: HTMLElement, direction: -1 | 1) {
-  const cards = columnCards(card.closest("[data-stage-column]"));
-  const index = cards.indexOf(card);
-  const next = cards[index + direction];
-  if (next) {
-    next.focus();
-    return;
-  }
-  if (direction < 0) {
-    const stageId = card.closest<HTMLElement>("[data-stage-column]")?.dataset.stageId;
-    if (stageId) focusStageButton(stageId);
-  }
-}
-
-function focusAdjacentColumnCard(card: HTMLElement, direction: -1 | 1) {
-  const columns = boardColumns();
-  const column = card.closest<HTMLElement>("[data-stage-column]");
-  const position = columnCards(column).indexOf(card);
-  for (let index = columns.indexOf(column as HTMLElement) + direction; index >= 0 && index < columns.length; index += direction) {
-    const cards = columnCards(columns[index]);
-    if (cards.length > 0) {
-      const next = cards[Math.min(position, cards.length - 1)];
-      next.focus();
-      next.scrollIntoView({ block: "nearest", inline: "nearest" });
-      return;
-    }
-  }
 }
 
 function cardMeta(opportunity: Opportunity) {
@@ -1442,8 +1025,8 @@ function BoardCard({
   const hiddenTags = opportunity.companyTags.length - shownTags.length;
   return (
     <div
-      data-opportunity={desktop ? "" : undefined}
-      data-opportunity-id={desktop ? opportunity.id : undefined}
+      data-board-card={desktop ? "" : undefined}
+      data-board-card-id={desktop ? opportunity.id : undefined}
       role="button"
       tabIndex={0}
       aria-label={label}
