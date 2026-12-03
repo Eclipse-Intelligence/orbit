@@ -39,7 +39,7 @@ import { launchPath, launchPlist, strayAgents } from "@/companion/src/launch";
 import { keepSessions, sessionFileExists } from "@/companion/src/config";
 import { imageBlock } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
-import { cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
+import { READ_ONLY_COMMANDS, READ_ONLY_TOOLS, cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
 import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, CLOCK_TICK_MAX_MS, TIMER_MAX_MS, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock } from "@/companion/src/check-in";
 
@@ -1213,7 +1213,7 @@ describe("Orbit Agent session runner", () => {
     assert.equal(options.maxTurns, undefined);
     assert.equal(options.persistSession, undefined);
     assert.equal(options.permissionMode, "acceptEdits");
-    assert.deepEqual(options.allowedTools, ["mcp__orbit__search_records", "Bash(npm test:*)"]);
+    assert.deepEqual(options.allowedTools, ["mcp__orbit__search_records", ...READ_ONLY_TOOLS.filter((tool) => tool !== "WebSearch"), ...READ_ONLY_COMMANDS, "Bash(npm test:*)"]);
     assert.deepEqual(options.disallowedTools, ["WebSearch"]);
     assert.equal(typeof options.canUseTool, "function");
     assert.deepEqual(seen.server!.tools, [{ name: "create_task", permission_policy: "always_ask" }]);
@@ -1295,6 +1295,46 @@ describe("Orbit Agent session runner", () => {
     assert.equal((permissions[0] as { orbit: boolean }).orbit, true);
     assert.deepEqual((permissions[1] as { granted: unknown }).granted, [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow" }]);
     assert.deepEqual(api.tools, [{ id: "t5", name: "create_task", arguments: JSON.stringify({ title: "Call" }) }]);
+  });
+
+  it("reads files, searches and the web without a card, and still asks for commands, other servers' tools and web search while Web is off", async () => {
+    const answers: Record<string, unknown> = {};
+    const reads: [string, Record<string, unknown>][] = [
+      ["Read", { file_path: "/Users/mark/.config/orbit-agent/claude/projects/x/tool-results/get_contact.txt", offset: 1, limit: 400 }],
+      ["Grep", { pattern: "salary", path: "/tmp" }],
+      ["Glob", { pattern: "**/*.txt" }],
+      ["WebFetch", { url: "https://acme.test", prompt: "Summarise" }],
+    ];
+    const asks: [string, Record<string, unknown>, Record<string, unknown>][] = [
+      ["Bash", { command: "python3 -I -c 'print(1)'" }, {}],
+      ["WebSearch", { query: "Acme" }, {}],
+      ["Read", { file_path: "/x" }, { mcpServer: { name: "files", source: "user" } }],
+    ];
+    const { sdk, sessionExists } = fakeSdk(async function* (options) {
+      const canUseTool = options.canUseTool as (name: string, input: Record<string, unknown>, extra: Record<string, unknown>) => Promise<unknown>;
+      for (const [name, input] of reads) answers[name] = await canUseTool(name, input, { signal: new AbortController().signal, toolUseID: `r-${name}` });
+      for (const [name, input, extra] of asks) answers[`ask-${name}`] = await canUseTool(name, input, { signal: new AbortController().signal, toolUseID: `a-${name}`, ...extra });
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {} });
+    });
+    const api = fakeApi();
+    const asked: string[] = [];
+    api.permission = async (permission) => {
+      asked.push(permission.toolUseId);
+      return { decision: { behavior: "deny", message: "No." } };
+    };
+    await runSession(job(), { sdk, sessionExists, api, folder, env: {} });
+    for (const [name, input] of reads) assert.deepEqual(answers[name], { behavior: "allow", updatedInput: input, toolUseID: `r-${name}` }, name);
+    assert.deepEqual(asked, ["a-Bash", "a-WebSearch", "a-Read"]);
+
+    const web = fakeSdk(async function* (options) {
+      const canUseTool = options.canUseTool as (name: string, input: Record<string, unknown>, extra: Record<string, unknown>) => Promise<unknown>;
+      answers.webOn = await canUseTool("WebSearch", { query: "Acme" }, { signal: new AbortController().signal, toolUseID: "w1" });
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {} });
+    });
+    await runSession(job({ request: { ...job().request, webSearch: true } }), { sdk: web.sdk, sessionExists: web.sessionExists, api, folder, env: {} });
+    assert.deepEqual(answers.webOn, { behavior: "allow", updatedInput: { query: "Acme" }, toolUseID: "w1" });
+    assert.ok((web.seen.options!.allowedTools as string[]).includes("WebSearch"));
+    assert.deepEqual(asked, ["a-Bash", "a-WebSearch", "a-Read"]);
   });
 
   it("sends typed commands as commands and everything else as written text, and folds in messages sent while it works", async () => {
