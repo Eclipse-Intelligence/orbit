@@ -37,7 +37,7 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { shapeFor } from "@/companion/src/schema";
 import { launchPath, launchPlist, strayAgents } from "@/companion/src/launch";
 import { keepSessions, sessionFileExists } from "@/companion/src/config";
-import { imageBlock } from "@/companion/src/images";
+import { imageBlock, savedFile } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
 import { READ_ONLY_COMMANDS, READ_ONLY_TOOLS, cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
@@ -1432,6 +1432,17 @@ describe("Orbit Agent session runner", () => {
     const kept = await imageBlock({ fileId: "f3", name: "photo.heic", mediaType: "image/heic", url: "https://store.test/f3" }, folder, { fetchImpl, convert: null });
     assert.equal(kept.type, "text");
     assert.match((kept as { text: string }).text, /saved at .*f3-photo\.heic\. Open it with the Read tool/);
+  });
+
+  it("saves every other attached file whole on the Mac and tells the agent where to open it", async () => {
+    const pdf = Buffer.from("%PDF-1.7 the whole proposal");
+    const saved = await savedFile({ fileId: "f4", name: "Proposal v2.pdf", mediaType: "application/pdf", url: "https://store.test/f4" }, folder, { fetchImpl: async () => new Response(pdf) });
+    const path = saved.text.match(/saved on this Mac at (\S+f4-Proposal_v2\.pdf)\./)?.[1];
+    assert.ok(path, saved.text);
+    assert.deepEqual(await readFile(path), pdf);
+    assert.match(saved.text, /Open it with the Read tool to see all of it/);
+    const failed = await savedFile({ fileId: "f5", name: "gone.docx", mediaType: "application/msword", url: "https://store.test/f5" }, folder, { fetchImpl: async () => new Response(null, { status: 404 }) });
+    assert.match(failed.text, /couldn't be downloaded\. Read its text with read_chat_file and file id f5/);
   });
 
   it("keeps failed posts and sends them again in order, splitting a result too big for one request", async () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import CopyIconButton from "@/components/_ui/copy-icon-button";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { Textarea } from "@/components/_ui/textarea";
@@ -218,15 +219,19 @@ export function AgentAssigneeTrail({ task, done, agent, control, viewerId, state
 
 function RunSummary({ taskId, output, busy, perform }: { taskId: string; output: { id: string; text: string }; busy: boolean; perform: TaskRunControl["perform"] }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const body = useRef<HTMLDivElement>(null);
   const fieldId = useId();
   const text = draft ?? output.text;
   const tooLong = text.trim().length > SUMMARY_TEXT_MAX;
   const parts = text.trim() && !tooLong ? summaryParts(text).length : 0;
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-white/[0.04] p-3">
-      <h3 className="eyebrow-style text-subtle">Only you can see this</h3>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="eyebrow-style text-subtle">Only you can see this</h3>
+        {draft === null && <CopyIconButton text={() => body.current?.innerText.trim() || output.text} label="Copy summary" className="-my-1.5 -mr-1.5" />}
+      </div>
       {draft === null ? (
-        <div className="max-h-80 overflow-y-auto text-[13.5px]">
+        <div ref={body} className="max-h-80 overflow-y-auto text-[13.5px]">
           <Markdown text={output.text} />
         </div>
       ) : (

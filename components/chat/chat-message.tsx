@@ -37,6 +37,7 @@ import CheckIcon from "@/public/assets/images/assistant/check.svg";
 import BellIcon from "@/public/assets/images/chat/bell.svg";
 import BookmarkIcon from "@/public/assets/images/chat/bookmark.svg";
 import CopyIcon from "@/public/assets/images/assistant/copy.svg";
+import CopyIconButton from "@/components/_ui/copy-icon-button";
 import SparkleIcon from "@/public/assets/images/assistant/sparkle.svg";
 import MoreIcon from "@/public/assets/images/_common/more.svg";
 import PinIcon from "@/public/assets/images/chat/pin.svg";
@@ -165,6 +166,7 @@ function ChatMessageRow({ message, continuation, inThread, pane, fullStamp, high
   const [remindChoices, setRemindChoices] = useState(false);
   const [remindMenu, setRemindMenu] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [textCopied, setTextCopied] = useState(false);
   const afterMenu = useRef<(() => void) | null>(null);
   const orbit = useOrbitActions(message);
   const press = useRef<{ timer: number; x: number; y: number } | null>(null);
@@ -218,6 +220,14 @@ function ChatMessageRow({ message, continuation, inThread, pane, fullStamp, high
     if (!ok) return;
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
+  }
+
+  async function copyText() {
+    try {
+      await navigator.clipboard.writeText(plainMentions(message.body));
+      setTextCopied(true);
+      window.setTimeout(() => setTextCopied(false), 1500);
+    } catch {}
   }
 
   function closeMenu() {
@@ -325,6 +335,7 @@ function ChatMessageRow({ message, continuation, inThread, pane, fullStamp, high
         ) : (
           <>
             {message.body && <MessageBody body={message.body} format={message.format} viewerId={viewer.id} names={memberNames} everyone={message.everyone} conversationId={message.conversationId} className={cn(error && "text-soft")} />}
+            {message.agent && message.body.trim() && !local && <CopyIconButton text={() => plainMentions(message.body)} label="Copy text" className="-ml-1.5" />}
             {message.quotedId && <QuotedMessage id={message.quotedId} />}
             <MessageAttachments message={message} />
             {!local && <MessageLinks message={message} viewerId={viewer.id} canRemove={!readOnly} />}
@@ -428,6 +439,11 @@ function ChatMessageRow({ message, continuation, inThread, pane, fullStamp, high
                 </DropdownMenuContent>
               </DropdownMenu>
             </>
+          )}
+          {message.body.trim() !== "" && (
+            <ToolButton label={textCopied ? "Text copied" : "Copy text"} onClick={() => void copyText()}>
+              {textCopied ? <CheckIcon aria-hidden className="text-success size-3.5" /> : <CopyIcon aria-hidden className="size-3.5" />}
+            </ToolButton>
           )}
           <ToolButton label={copied ? "Link copied" : "Copy link"} onClick={() => void copy()}>
             {copied ? <CheckIcon aria-hidden className="text-success size-3.5" /> : <LinkIcon aria-hidden className="size-3.5" />}

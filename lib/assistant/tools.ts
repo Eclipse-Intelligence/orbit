@@ -3259,7 +3259,7 @@ const TOOL_LIST: AssistantTool[] = [
     write: true,
     reads: (args) => !postsToChat(args),
     description:
-      "The user's Chat with teammates: rooms, direct messages, group messages and threads. action read with no ids lists their rooms, direct messages and group messages (a group message has kind group_dm and people) with unread and mention counts, and the teammates they can message. action read with conversationId reads a room, direct message or group message (newest first; before pages back), with threadId one thread, and with person their direct messages with that teammate. A room can have a topic; an archived room isn't listed, reads with archived true and refuses posts. A message with event true is a system line: its author did what its text says, such as \"set the topic: …\" or \"archived this room\". Reading needs no approval and marks nothing read. A message with quotedMessageId shares another message: only the original's id is given, never its text, because the user may not be able to open it. Nothing here pins or shares a message. A message with files lists them in attachments (name, type, size); files can't be opened or attached here. action search finds messages, thread replies and file names across every room, direct message and group message they are in, newest first: query (at least 3 characters, matched anywhere in the text or a file name) plus optional conversationId, from (a teammate's id or email, or their own), hasFile, sentAfter and sentBefore (a date such as 2026-11-05 covers its whole day, so sentAfter 2026-11-05 starts on the 6th and sentBefore 2026-11-05 ends on the 4th, or a date and time); each result has the full text, threadId for a reply, conversation, author, attachments (names) and time, and next pages on as cursor. Archived rooms and task, doc and shared email discussions aren't searched. Searching needs no approval. action post posts text as the user where conversationId, threadId (a reply) or person (a direct message) says, and only that needs the user's approval: proposing it shows them a card, and it only runs if they confirm. Teammates see a post at once, and posting marks that conversation read up to the post. Tag a teammate with @[Name](member:id). Only post what the user asked for. Any other action is refused.",
+      "The user's Chat with teammates: rooms, direct messages, group messages and threads. action read with no ids lists their rooms, direct messages and group messages (a group message has kind group_dm and people) with unread and mention counts, and the teammates they can message. action read with conversationId reads a room, direct message or group message (newest first; before pages back), with threadId one thread, and with person their direct messages with that teammate. A room can have a topic; an archived room isn't listed, reads with archived true and refuses posts. A message with event true is a system line: its author did what its text says, such as \"set the topic: …\" or \"archived this room\". Reading needs no approval and marks nothing read. A message with quotedMessageId shares another message: only the original's id is given, never its text, because the user may not be able to open it. Nothing here pins or shares a message. A message with files lists them in attachments (id, name, type, size); read one with read_chat_file and its id. Files can't be attached here. action search finds messages, thread replies and file names across every room, direct message and group message they are in, newest first: query (at least 3 characters, matched anywhere in the text or a file name) plus optional conversationId, from (a teammate's id or email, or their own), hasFile, sentAfter and sentBefore (a date such as 2026-11-05 covers its whole day, so sentAfter 2026-11-05 starts on the 6th and sentBefore 2026-11-05 ends on the 4th, or a date and time); each result has the full text, threadId for a reply, conversation, author, attachments (names) and time, and next pages on as cursor. Archived rooms and task, doc and shared email discussions aren't searched. Searching needs no approval. action post posts text as the user where conversationId, threadId (a reply) or person (a direct message) says, and only that needs the user's approval: proposing it shows them a card, and it only runs if they confirm. Teammates see a post at once, and posting marks that conversation read up to the post. Tag a teammate with @[Name](member:id). Only post what the user asked for. Any other action is refused.",
     parameters: {
       type: "object",
       properties: {
@@ -3735,16 +3735,16 @@ const TOOL_LIST: AssistantTool[] = [
     name: "read_chat_file",
     label: "Reading an attached file",
     description:
-      `Read the text of a file the user attached in this chat, by its chat file id, 100,000 characters at a time. Works for PDF, Word, PowerPoint, Excel, text, CSV and HTML files. Start at offset 0 and pass nextOffset to keep reading. To read, review or check a whole file, keep going until nextOffset is null before answering. Images have no text to read: they come with the user's message.`,
+      `Read the text of a file by its chat file id: one the user attached in this chat, or one posted in a task's discussion or in Chat (its id is in the message's attachments). 100,000 characters at a time. Works for PDF, Word, PowerPoint, Excel, text, CSV and HTML files. Start at offset 0 and pass nextOffset to keep reading. To read, review or check a whole file, keep going until nextOffset is null before answering. Images have no text to read: they come with the user's message.`,
     parameters: {
       type: "object",
       properties: {
-        fileId: idParam("Chat file id from the note on the user's message."),
+        fileId: idParam("Chat file id from the note on the user's message, or a file id from a message's attachments."),
         offset: { type: "integer", minimum: 0, description: "Character to start reading from: 0 at first, then the last nextOffset." },
       },
       required: ["fileId"],
     },
-    run: async (actor, args) => readChatFile(actor, required(args.fileId, "A chat file id"), int(args.offset, 0, 0, CONTENT_LIMIT)),
+    run: async (actor, args) => readChatFile(actor, required(args.fileId, "A chat file id"), int(args.offset, 0, 0, Number.MAX_SAFE_INTEGER)),
   },
   {
     name: "remove_knowledge",
@@ -4362,7 +4362,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "read_task_discussion",
     label: "Reading a task's discussion",
     description:
-      "Read the discussion on one task: what the user and teammates wrote on it, newest first (before pages back), or one thread in it with threadId. Works on any task the user can see, in any of their workspaces. Returns the task, people (everyone who can see the task), conversationId (null when no one has written yet), count and messages with author, text, mentions, replies and reactions. Reading needs no approval and marks nothing read.",
+      "Read the discussion on one task: what the user and teammates wrote on it, newest first (before pages back), or one thread in it with threadId. Works on any task the user can see, in any of their workspaces. Returns the task, people (everyone who can see the task), conversationId (null when no one has written yet), count and messages with author, text, attachments (read a file with read_chat_file and its id), mentions, replies and reactions. Reading needs no approval and marks nothing read.",
     parameters: {
       type: "object",
       properties: {

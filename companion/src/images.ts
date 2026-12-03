@@ -19,6 +19,10 @@ export const sipsConvert: ConvertImage = async (input, output) => {
   await run("/usr/bin/sips", ["-s", "format", "jpeg", "-Z", LONG_EDGE, input, "--out", output], { timeout: 60_000 });
 };
 
+function noteName(name: string) {
+  return name.replace(/[[\]\r\n]+/g, " ").trim() || "file";
+}
+
 function safeName(name: string) {
   return basename(name).replace(/[^\w.-]+/g, "_").slice(0, 120) || "image";
 }
@@ -58,7 +62,7 @@ async function asJpeg(image: CompanionImage, saved: Saved, convert: ConvertImage
   }
 }
 
-const notDownloaded = (image: CompanionImage): TextBlock => ({ type: "text", text: `[Orbit note: the image ${image.name} couldn't be downloaded.]` });
+const notDownloaded = (image: CompanionImage): TextBlock => ({ type: "text", text: `[Orbit note: the image ${noteName(image.name)} couldn't be downloaded.]` });
 
 export async function imageBlock(
   image: CompanionImage,
@@ -73,7 +77,18 @@ export async function imageBlock(
   }
   const converted = await asJpeg(image, saved, converter(deps.convert));
   if (converted && converted.bytes.byteLength <= IMAGE_MAX_BYTES) return { type: "image", source: { type: "base64", media_type: "image/jpeg", data: converted.bytes.toString("base64") } };
-  return { type: "text", text: `[Orbit note: the image ${image.name} is saved at ${saved.saved}. Open it with the Read tool to see it.]` };
+  return { type: "text", text: `[Orbit note: the image ${noteName(image.name)} is saved at ${saved.saved}. Open it with the Read tool to see it.]` };
+}
+
+export async function savedFile(file: CompanionImage, folder: string, deps: { fetchImpl?: typeof fetch; codex?: boolean } = {}): Promise<TextBlock> {
+  const saved = await download(file, folder, deps.fetchImpl);
+  const name = noteName(file.name);
+  if (!saved) return { type: "text", text: `[Orbit note: the file ${name} couldn't be downloaded. Read its text with read_chat_file and file id ${file.fileId}.]` };
+  const open = deps.codex ? "Open it from that path to see all of it." : "Open it with the Read tool to see all of it.";
+  return {
+    type: "text",
+    text: `[Orbit note: the whole file ${name} is saved on this Mac at ${saved.saved}. ${open} For a Word, PowerPoint or Excel file, read_chat_file with file id ${file.fileId} gives its text.]`,
+  };
 }
 
 export type LocalImage = { type: "localImage"; path: string };
@@ -88,5 +103,5 @@ export async function imageFile(
   if (SENDABLE.has(image.mediaType.toLowerCase())) return { type: "localImage", path: saved.saved };
   const converted = await asJpeg(image, saved, converter(deps.convert));
   if (converted) return { type: "localImage", path: converted.path };
-  return { type: "text", text: `[Orbit note: the image ${image.name} is saved at ${saved.saved}.]` };
+  return { type: "text", text: `[Orbit note: the image ${noteName(image.name)} is saved at ${saved.saved}.]` };
 }

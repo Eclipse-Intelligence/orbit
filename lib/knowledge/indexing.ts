@@ -65,12 +65,12 @@ export function hasReadableText(name: string, type: string | null) {
   return isSubtitles(name) || attachmentKind(name, type) !== null;
 }
 
-export async function fileText(bytes: Uint8Array, name: string, type: string | null) {
+export async function fileText(bytes: Uint8Array, name: string, type: string | null, limit = CONTENT_MAX) {
   if (isSubtitles(name)) {
     const cues = transcriptText(new TextDecoder("utf-8", { fatal: false }).decode(bytes), name.toLowerCase().endsWith(".vtt") ? "text/vtt" : "application/srt");
-    return cues ? `Transcript:\n${cues.slice(0, CONTENT_MAX)}` : null;
+    return cues ? `Transcript:\n${cues.slice(0, limit)}` : null;
   }
-  return readAttachmentText(bytes, name, type, CONTENT_MAX).catch(() => null);
+  return readAttachmentText(bytes, name, type, limit).catch(() => null);
 }
 
 async function media<T>(run: () => Promise<T>) {

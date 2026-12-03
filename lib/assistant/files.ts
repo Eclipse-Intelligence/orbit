@@ -1,22 +1,27 @@
 import { withActor } from "@/lib/crm/context";
+import { chatAttachmentKey } from "@/lib/crm/chat-attachments";
 import { cleanName, cleanType, megabytes, storageFailure } from "@/lib/crm/email-attachments";
 import { CrmError } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import type { Provenance, UserActor } from "@/lib/crm/types";
-import { appTransaction } from "@/lib/db/pool";
+import { appTransaction, type Db } from "@/lib/db/pool";
 import { fileText, hasReadableText, isAudio } from "@/lib/knowledge/indexing";
 import { CONTENT_LIMIT } from "@/lib/knowledge/limits";
 import { addKnowledgeFile, READ_WINDOW, type KnowledgeTarget } from "@/lib/knowledge/store";
-import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, REMOVE_IN_TRANSACTION_MS, removeObjects, signedUploadUrl, storageConfigured } from "@/lib/storage";
+import type { CompanionImage } from "@/companion/src/protocol";
+import { ATTACHMENT_MAX_BYTES, chatFileKey, putObject, readObject, REMOVE_IN_TRANSACTION_MS, removeObjects, signedDownloadUrl, signedUploadUrl, storageConfigured } from "@/lib/storage";
 
 const CHAT_FILES_MAX = 10;
 
-export type ChatFile = { id: string; name: string; contentType: string; size: number };
+export type ChatFile = { id: string; name: string; contentType: string; size: number; discussionId?: string };
 export type PreparedChatFile = { id: string; name: string; size: number; uploadUrl: string };
 
-type FileRow = { id: string; name: string; content_type: string; size: number; message_id: string | null; content: string | null };
+type FileRow = { id: string; name: string; content_type: string; size: number; message_id: string | null; content: string | null; discussion_id?: string | null };
 
 const READABLE = "PDF, Word, PowerPoint, Excel, text, CSV and HTML files";
+
+const POSTED_IMAGE_NOTE =
+  "This is an image, so it has no text to read here. Orbit sends a task discussion's images when a run starts and with a message that mentions you. If you weren't sent this one, ask the user to mention you with it.";
 
 const IMAGE_NOTE = "This is an image, so it has no text to read here. It came with the user's message as an image you can see. It can still be attached to an email.";
 
@@ -24,8 +29,12 @@ export function isChatImage(file: Pick<ChatFile, "name" | "contentType">) {
   return isImage(file.name, file.contentType);
 }
 
-function summary(row: Pick<FileRow, "id" | "name" | "content_type" | "size">): ChatFile {
-  return { id: row.id, name: row.name, contentType: row.content_type, size: row.size };
+function summary(row: Pick<FileRow, "id" | "name" | "content_type" | "size" | "discussion_id">): ChatFile {
+  return { id: row.id, name: row.name, contentType: row.content_type, size: row.size, ...(row.discussion_id ? { discussionId: row.discussion_id } : {}) };
+}
+
+export function chatFileStorageKey(file: Pick<ChatFile, "id" | "discussionId">) {
+  return file.discussionId ? chatAttachmentKey(file.discussionId, file.id) : chatFileKey(file.id);
 }
 
 function isImage(name: string, type: string | null) {
@@ -145,21 +154,54 @@ function shownSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function chatFileNote(files: ChatFile[]) {
-  if (files.length === 0) return "";
-  const lines = files.map(
-    (file) => `- ${file.name} (${file.contentType}, ${shownSize(file.size)}, chat file id ${file.id}${isImage(file.name, file.contentType) ? ", an image sent with this message" : ""})`,
-  );
-  return `[Orbit note: the user attached ${files.length === 1 ? "this file" : "these files"} to the message. Read text with read_chat_file, add one to Knowledge with add_to_knowledge and chatFileId, or attach one to an email by putting its id in attachmentIds.]\n${lines.join("\n")}`;
+function shownName(name: string) {
+  return name.replace(/[[\]\r\n]+/g, " ").trim() || "file";
 }
 
+function fileLine(file: ChatFile) {
+  return `- ${shownName(file.name)} (${file.contentType}, ${shownSize(file.size)}, chat file id ${file.id}${isImage(file.name, file.contentType) ? ", an image sent with this message" : ""})`;
+}
+
+export function chatFileNote(files: ChatFile[]) {
+  const attached = files.filter((file) => !file.discussionId);
+  const discussed = files.filter((file) => file.discussionId);
+  const notes: string[] = [];
+  if (attached.length > 0) {
+    notes.push(
+      `[Orbit note: the user attached ${attached.length === 1 ? "this file" : "these files"} to the message. Read all of its text with read_chat_file, add one to Knowledge with add_to_knowledge and chatFileId, or attach one to an email by putting its id in attachmentIds.]\n${attached.map(fileLine).join("\n")}`,
+    );
+  }
+  if (discussed.length > 0) {
+    notes.push(`[Orbit note: ${discussed.length === 1 ? "this file was" : "these files were"} attached in the task's discussion. Read all of its text with read_chat_file and its chat file id.]\n${discussed.map(fileLine).join("\n")}`);
+  }
+  return notes.join("\n\n");
+}
+
+const NOT_IN_CHATS = () => new CrmError("not_found", "That file isn't in your chats. Ask the user to attach it again.", 404);
+
 async function ownFile(actor: UserActor, id: string) {
-  if (!isUuid(id)) throw new CrmError("not_found", "That file isn't in your chats. Ask the user to attach it again.", 404);
+  if (!isUuid(id)) throw NOT_IN_CHATS();
   const row = await withActor(actor, async (db) => {
     const result = await db.query<FileRow>("select id, name, content_type, size, message_id, content from crm.chat_files where id = $1", [id]);
     return result.rows[0];
   });
-  if (!row) throw new CrmError("not_found", "That file isn't in your chats. Ask the user to attach it again.", 404);
+  if (!row) throw NOT_IN_CHATS();
+  return row;
+}
+
+async function readableFile(actor: UserActor, id: string) {
+  if (!isUuid(id)) throw NOT_IN_CHATS();
+  const row = await withActor(actor, async (db) => {
+    const own = await db.query<FileRow>("select id, name, content_type, size, message_id, content from crm.chat_files where id = $1", [id]);
+    if (own.rows[0]) return own.rows[0];
+    const posted = await db.query<FileRow>(
+      `select id, name, content_type, size, message_id, null as content, conversation_id as discussion_id
+       from crm.chat_attachments where id = $1 and message_id is not null`,
+      [id.toLowerCase()],
+    );
+    return posted.rows[0];
+  });
+  if (!row) throw NOT_IN_CHATS();
   return row;
 }
 
@@ -167,7 +209,7 @@ async function fileBytes(row: FileRow, fetchImpl: typeof fetch) {
   if (!storageConfigured()) throw noStorage();
   let bytes: Uint8Array;
   try {
-    bytes = await readObject(chatFileKey(row.id), fetchImpl);
+    bytes = await readObject(chatFileStorageKey({ id: row.id, discussionId: row.discussion_id ?? undefined }), fetchImpl);
   } catch (error) {
     throw new CrmError("invalid_input", `${row.name} didn't finish uploading. Ask the user to attach it again.`, 400, { cause: storageFailure(error).message });
   }
@@ -176,26 +218,73 @@ async function fileBytes(row: FileRow, fetchImpl: typeof fetch) {
 }
 
 export async function readChatFile(actor: UserActor, id: string, offset = 0, fetchImpl: typeof fetch = fetch) {
-  const row = await ownFile(actor, id);
+  const row = await readableFile(actor, id);
   const file = summary(row);
-  if (isImage(row.name, row.content_type)) return { file, image: true, text: null, nextOffset: null, note: IMAGE_NOTE };
-  let content = row.content;
+  if (isImage(row.name, row.content_type)) return { file, image: true, text: null, nextOffset: null, note: row.discussion_id ? POSTED_IMAGE_NOTE : IMAGE_NOTE };
+  const cached = row.content !== null && row.content.length < CONTENT_LIMIT ? row.content : null;
+  const start = Math.max(0, Math.floor(offset));
+  let content = cached;
+  let complete = cached !== null;
   if (content === null) {
     if (isAudio(row.name, row.content_type)) {
       throw new CrmError("invalid_input", `${row.name} is a recording. Orbit can't transcribe it in the chat, but adding it to Knowledge does.`, 400);
     }
     if (!hasReadableText(row.name, row.content_type)) throw new CrmError("invalid_input", `Can't read text from ${row.name}. Use ${READABLE}.`, 400);
-    const text = (await fileText(await fileBytes(row, fetchImpl), row.name, row.content_type))?.replace(/\u0000/g, "").trim();
-    if (!text) throw new CrmError("invalid_input", `Orbit found no text in ${row.name}. It may be a scan or a picture of text.`, 400);
-    content = text.slice(0, CONTENT_LIMIT);
-    await withActor(actor, (db) => db.query("update crm.chat_files set content = $2 where id = $1", [row.id, content])).catch((error) =>
-      console.error("Couldn't keep a chat file's text", error),
-    );
+    const wanted = Math.max(CONTENT_LIMIT, start + READ_WINDOW) + 1;
+    const extracted = (await fileText(await fileBytes(row, fetchImpl), row.name, row.content_type, wanted))?.replace(/\u0000/g, "") ?? "";
+    const text = extracted.length >= wanted ? extracted : extracted.trim();
+    if (!text.trim()) throw new CrmError("invalid_input", `Orbit found no text in ${row.name}. It may be a scan or a picture of text, or too long to read in time.`, 400);
+    content = text;
+    complete = text.length < CONTENT_LIMIT;
+    if (!row.discussion_id && complete) {
+      await withActor(actor, (db) => db.query("update crm.chat_files set content = $2 where id = $1", [row.id, content])).catch((error) =>
+        console.error("Couldn't keep a chat file's text", error),
+      );
+    }
   }
-  const start = Math.min(Math.max(0, Math.floor(offset)), content.length);
-  const text = content.slice(start, start + READ_WINDOW);
-  const end = start + text.length;
-  return { file, offset: start, characters: content.length, text, nextOffset: end < content.length ? end : null };
+  const from = Math.min(start, content.length);
+  const text = content.slice(from, from + READ_WINDOW);
+  const end = from + text.length;
+  const more = end < content.length;
+  return { file, offset: from, characters: complete ? content.length : null, text, nextOffset: more ? end : null };
+}
+
+const INLINE_IMAGES_MAX = 8;
+const INLINE_IMAGE_BYTES_MAX = 12 * 1024 * 1024;
+
+export async function visibleDiscussionFiles(db: Db, ids: string[]) {
+  if (ids.length === 0) return new Map<string, string>();
+  const found = await db.query<{ id: string; conversation_id: string }>(
+    "select id, conversation_id from crm.chat_attachments where id = any($1::uuid[]) and message_id is not null",
+    [ids],
+  );
+  return new Map(found.rows.map((row) => [row.id, row.conversation_id]));
+}
+
+type VisibleLookup = (ids: string[]) => Promise<Map<string, string>>;
+
+export async function companionFiles(visibleIn: VisibleLookup, files: ChatFile[], expiresIn: number, fetchImpl: typeof fetch = fetch) {
+  const images: CompanionImage[] = [];
+  const others: CompanionImage[] = [];
+  if (!storageConfigured()) return { images, files: others };
+  const unique = [...new Map(files.filter((file) => isUuid(file.id)).map((file) => [file.id.toLowerCase(), file])).values()];
+  const wanted = unique.filter((file) => file.discussionId).map((file) => file.id.toLowerCase());
+  const visible = wanted.length > 0 ? await visibleIn(wanted) : new Map<string, string>();
+  const shown = unique.filter((file) => !file.discussionId || visible.has(file.id.toLowerCase()));
+  const inline = new Set<string>();
+  let imageBytes = 0;
+  for (const file of [...shown].reverse()) {
+    if (!isImage(file.name, file.contentType) || inline.size >= INLINE_IMAGES_MAX || imageBytes + file.size > INLINE_IMAGE_BYTES_MAX) continue;
+    inline.add(file.id);
+    imageBytes += file.size;
+  }
+  for (const file of shown) {
+    const discussionId = file.discussionId ? visible.get(file.id.toLowerCase()) : undefined;
+    const url = await signedDownloadUrl(chatFileStorageKey({ id: file.id, discussionId }), { expiresIn }, fetchImpl).catch(() => null);
+    if (!url) continue;
+    (inline.has(file.id) ? images : others).push({ fileId: file.id, name: file.name, mediaType: file.contentType, url });
+  }
+  return { images, files: others };
 }
 
 export async function addChatFileToKnowledge(
