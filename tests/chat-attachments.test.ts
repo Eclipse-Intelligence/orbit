@@ -209,11 +209,12 @@ describe("chat attachments", () => {
     await refused(postMessage(mark, { conversationId: room.id, body: "  ", clientKey: clientKey() }), /Write a message first\./);
   });
 
-  it("lists files in MCP and team_chat reads without links", async () => {
+  it("lists files in MCP and team_chat reads with ids to read them, never links", async () => {
     const room = await createRoom(mark, { name: "mcp-files", memberIds: [sam.userId] });
-    await post(mark, room.id, "", await upload(mark, room.id, [{ name: "Deck.pdf", type: "application/pdf", size: 4096 }]));
+    const [deck] = await upload(mark, room.id, [{ name: "Deck.pdf", type: "application/pdf", size: 4096 }]);
+    await post(mark, room.id, "", [deck]);
     const read = (await readChat(sam, { conversationId: room.id })) as { messages: { attachments?: unknown }[] };
-    assert.deepEqual(read.messages.at(-1)?.attachments, [{ name: "Deck.pdf", type: "application/pdf", size: 4096 }]);
+    assert.deepEqual(read.messages.at(-1)?.attachments, [{ id: deck, name: "Deck.pdf", type: "application/pdf", size: 4096 }]);
     assert.ok(!JSON.stringify(read).includes("/api/chat/files"));
   });
 

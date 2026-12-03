@@ -89,12 +89,16 @@ function numbered(prefix: string, files: Record<string, Uint8Array>) {
     .sort((a, b) => a.number - b.number);
 }
 
+function keptLength(text: string) {
+  return text.replace(/[ \t\u00a0]+/g, " ").replace(/\n{3,}/g, "\n\n").length;
+}
+
 function untilEnough(parts: Iterable<string>, limit: number) {
   const kept: string[] = [];
   let length = 0;
   for (const part of parts) {
     kept.push(part);
-    length += part.length;
+    length += keptLength(part);
     if (length >= limit * SLACK) break;
   }
   return kept;
@@ -137,7 +141,7 @@ function xlsxText(files: Record<string, Uint8Array>, limit: number) {
           .replace(/\t+$/, "");
         if (!line) continue;
         lines.push(line);
-        length += line.length;
+        length += keptLength(line);
         if (length >= limit * SLACK) break;
       }
       yield `Sheet ${names[index] ?? number}:\n${lines.join("\n")}`;
@@ -182,7 +186,7 @@ async function pdfText(bytes: Uint8Array, limit: number, timeoutMs: number) {
         .map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : "") : ""))
         .join("");
       pages.push(`Page ${number}:\n${page}`);
-      length += page.length;
+      length += keptLength(page);
       if (length >= limit * SLACK) break;
     }
     return pages.join("\n\n");

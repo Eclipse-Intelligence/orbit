@@ -66,7 +66,7 @@ export function chatMessage(message: ChatMessage) {
     text: message.deletedAt ? null : message.body,
     format: message.format,
     ...(message.quotedId ? { quotedMessageId: message.quotedId } : {}),
-    ...(message.attachments.length > 0 ? { attachments: message.attachments.map((file) => ({ name: file.name, type: file.contentType, size: file.size })) } : {}),
+    ...(message.attachments.length > 0 ? { attachments: message.attachments.map((file) => ({ id: file.id, name: file.name, type: file.contentType, size: file.size })) } : {}),
     deleted: Boolean(message.deletedAt),
     mentions: message.mentions,
     replies: message.replyCount,

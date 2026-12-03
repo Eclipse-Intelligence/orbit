@@ -203,7 +203,7 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
   });
 
   it("only installs a version newer than its own", async () => {
-    for (const version of [AGENT_VERSION, "2.6.1", "10.0.0"]) {
+    for (const version of [AGENT_VERSION, "2.7.1", "10.0.0"]) {
       const run = fakes({ version });
       assert.equal(await updateWhenOutdated(outdated(), ORBIT, run.deps), false, version);
       assert.equal(run.spawned.length, 0, version);
@@ -376,12 +376,12 @@ describe("Orbit Agent updates itself when Orbit says it is too old", () => {
     assert.deepEqual(strayAgents(orphaned, 900, 400), [300]);
   });
 
-  it("keeps 2.6.0 as the minimum Orbit accepts, so 2.5.1 and older are refused and update themselves, while this agent is 2.6.0", async () => {
-    assert.equal(MINIMUM_AGENT_VERSION, "2.6.0");
-    assert.equal(AGENT_VERSION, "2.6.0");
+  it("keeps 2.7.0 as the minimum Orbit accepts, so 2.6.0 and older are refused and update themselves, while this agent is 2.7.0", async () => {
+    assert.equal(MINIMUM_AGENT_VERSION, "2.7.0");
+    assert.equal(AGENT_VERSION, "2.7.0");
     assert.equal(versionBefore(AGENT_VERSION, MINIMUM_AGENT_VERSION), false);
-    assert.equal(versionBefore("2.5.1", MINIMUM_AGENT_VERSION), true);
-    const old = fakes({ version: "2.5.1" });
+    assert.equal(versionBefore("2.6.0", MINIMUM_AGENT_VERSION), true);
+    const old = fakes({ version: "2.6.0" });
     assert.equal(await updateWhenOutdated(outdated(), ORBIT, old.deps), true);
     assert.equal(old.spawned.length, 1);
   });

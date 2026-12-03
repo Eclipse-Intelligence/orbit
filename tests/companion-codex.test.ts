@@ -1600,10 +1600,10 @@ describe("ChatGPT chats on Orbit Agent", () => {
     assert.equal((await getAdminPool().query("select 1 from crm.assistant_messages where conversation_id = $1", [conversationId])).rowCount, 0);
   });
 
-  it("refuses Orbit Agent 2.5.1 and older with the update command, accepts 2.6.0, and refuses the accounts route without a token", async () => {
+  it("refuses Orbit Agent 2.6.0 and older with the update command, accepts 2.7.0, and refuses the accounts route without a token", async () => {
     await assert.rejects(requireCompanion(bearer(token, "2.0.1")), (error: unknown) => error instanceof CrmError && error.status === 426 && /orbit-agent --install/.test(error.message));
-    await assert.rejects(requireCompanion(bearer(token, "2.5.1")), (error: unknown) => error instanceof CrmError && error.status === 426);
-    assert.equal((await requireCompanion(bearer(token, "2.6.0"))).companionId, auth.companionId);
+    await assert.rejects(requireCompanion(bearer(token, "2.6.0")), (error: unknown) => error instanceof CrmError && error.status === 426);
+    assert.equal((await requireCompanion(bearer(token, "2.7.0"))).companionId, auth.companionId);
     const response = await postAccounts(new Request("https://orbit.test/api/companion/accounts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ codex: true }) }));
     assert.equal(response.status, 401);
   });

@@ -4,7 +4,7 @@ import { AssistantError, type Source, type ToolCall } from "@/lib/assistant/type
 import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, signInLine, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
 import { CHECK_IN_AFTER_MS } from "@/lib/assistant/task-run-resume";
 import { agentYolo } from "@/lib/assistant/task-run-settings";
-import { KeptForSweep, chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
+import { KeptForSweep, chatFileNote, chatFilesFor, companionFiles, removeChatObjects, visibleDiscussionFiles, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
 import { withoutMarkers } from "@/lib/assistant/untrusted";
@@ -64,7 +64,6 @@ import {
   type AuthenticatedCompanion,
 } from "@/lib/companion/pairing";
 import { answerAgentCard, declineAgentCards, stepLabel, type AgentAnswer, type AgentCard } from "@/lib/assistant/agent";
-import { chatFileKey, signedDownloadUrl, storageConfigured } from "@/lib/storage";
 import { userLinks } from "@/lib/assistant/links";
 import { aboutYouSection, getColleagues, getPersonalContext } from "@/lib/crm/personal-context";
 import { memoryBriefing } from "@/lib/learning/memories";
@@ -760,14 +759,10 @@ const STEERS_PER_FETCH = 20;
 
 const STEER_LINK_SECONDS = 3_600;
 
-async function steerImages(files: ChatFile[], fetchImpl: typeof fetch): Promise<CompanionImage[]> {
-  if (!storageConfigured()) return [];
-  const images: CompanionImage[] = [];
-  for (const file of files.filter(isChatImage)) {
-    const url = await signedDownloadUrl(chatFileKey(file.id), { expiresIn: STEER_LINK_SECONDS }, fetchImpl).catch(() => null);
-    if (url) images.push({ fileId: file.id, name: file.name, mediaType: file.contentType, url });
-  }
-  return images;
+async function steerFiles(actor: UserActor, files: ChatFile[], fetchImpl: typeof fetch): Promise<{ images: CompanionImage[]; files?: CompanionImage[] }> {
+  if (files.length === 0) return { images: [] };
+  const sent = await companionFiles((ids) => withActor(actor, (db) => visibleDiscussionFiles(db, ids)), files, STEER_LINK_SECONDS, fetchImpl);
+  return sent.files.length > 0 ? sent : { images: sent.images };
 }
 
 export async function companionSteers(auth: AuthenticatedCompanion, jobId: string, fetchImpl: typeof fetch = fetch): Promise<CompanionSteer[]> {
@@ -784,7 +779,7 @@ export async function companionSteers(auth: AuthenticatedCompanion, jobId: strin
   const steers: CompanionSteer[] = [];
   for (const row of rows) {
     const text = [expandMentions(row.content).trim() ? expandMentions(row.content) : "", chatFileNote(row.files ?? []), row.page_context ?? ""].filter(Boolean).join("\n\n");
-    steers.push({ id: row.id, text, images: await steerImages(row.files ?? [], fetchImpl), composed: true });
+    steers.push({ id: row.id, text, ...(await steerFiles(auth.actor, row.files ?? [], fetchImpl)), composed: true });
   }
   return steers;
 }

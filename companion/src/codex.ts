@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AppServer, RequestId } from "./app-server";
 import { CARRY_ON, StoppedInOrbit, createCheckIn, createWorkClock, holding, type WorkClock } from "./check-in";
 import { NO_SUCH_METHOD, RpcError } from "./app-server";
-import { imageFile, type ConvertImage } from "./images";
+import { imageFile, savedFile, type ConvertImage } from "./images";
 import { startOrbitMcp, type McpCallMeta, type OrbitMcp } from "./orbit-mcp";
 import { createOutbox, type Outbox } from "./outbox";
 import { promptHash } from "./prompt-hash";
@@ -108,7 +108,7 @@ export function threadConfig(request: CompanionRequest, mcp: OrbitMcp, folder: s
 }
 
 export function isCommand(message: CompanionMessage) {
-  return !message.composed && message.images.length === 0 && COMMAND.test(message.text.trim());
+  return !message.composed && message.images.length === 0 && (message.files ?? []).length === 0 && COMMAND.test(message.text.trim());
 }
 
 export function callOf(item: Item): StepCall | null {
@@ -642,6 +642,7 @@ async function converse(
       const file = await imageFile(image, deps.folder, deps);
       parts.push(file.type === "localImage" ? file : text(file.text));
     }
+    for (const file of message.files ?? []) parts.push(text((await savedFile(file, deps.folder, { ...deps, codex: true })).text));
     return parts;
   };
 

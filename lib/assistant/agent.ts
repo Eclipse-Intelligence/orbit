@@ -33,7 +33,7 @@ import {
 } from "@/lib/assistant/chat";
 import { approvalFor, docRefusalForCard, editsWithoutApproval } from "@/lib/assistant/docs";
 import { needsEmailConfirm, docIdsIn } from "@/lib/assistant/email-policy";
-import { chatFileNote, isChatImage } from "@/lib/assistant/files";
+import { chatFileNote, companionFiles, visibleDiscussionFiles } from "@/lib/assistant/files";
 import type { ToolCall } from "@/lib/assistant/types";
 import { approvalNote, turnContext } from "@/lib/assistant/prompt";
 import { ACTION_ALTERNATIVES, findTool, isWriteCall, resolveToolCall, runTool, toolJson, toolLabel } from "@/lib/assistant/tools";
@@ -79,7 +79,6 @@ import { BRIEF_MESSAGE_MODEL } from "@/lib/learning/nightly";
 import { expandMentions, plainMentions } from "@/lib/mentions";
 import { randomUUID } from "node:crypto";
 import { promptHash } from "@/companion/src/prompt-hash";
-import { chatFileKey, signedDownloadUrl, storageConfigured } from "@/lib/storage";
 
 export type AgentCardKind = "orbit" | "tool" | "question" | "plan" | "check";
 
@@ -161,17 +160,9 @@ function isCommand(row: MessageRow) {
   return row.role === "user" && (row.files ?? []).length === 0 && COMMAND.test(row.content.trim());
 }
 
-async function imagesOf(rows: MessageRow[], fetchImpl: typeof fetch): Promise<CompanionImage[]> {
-  if (!storageConfigured()) return [];
-  const images: CompanionImage[] = [];
-  for (const row of rows) {
-    for (const file of row.files ?? []) {
-      if (!isChatImage(file)) continue;
-      const url = await signedDownloadUrl(chatFileKey(file.id), { expiresIn: IMAGE_LINK_SECONDS }, fetchImpl).catch(() => null);
-      if (url) images.push({ fileId: file.id, name: file.name, mediaType: file.contentType, url });
-    }
-  }
-  return images;
+async function filesOf(db: Db, rows: MessageRow[], fetchImpl: typeof fetch): Promise<{ images: CompanionImage[]; files?: CompanionImage[] }> {
+  const { images, files } = await companionFiles((ids) => visibleDiscussionFiles(db, ids), rows.flatMap((row) => row.files ?? []), IMAGE_LINK_SECONDS, fetchImpl);
+  return files.length > 0 ? { images, files } : { images };
 }
 
 function chatMessages(rows: MessageRow[]): TranscriptMessage[] {
@@ -237,24 +228,24 @@ export async function buildAgentInput(
       const untyped = latest.filter((row) => !plainMentions(row.content).trim());
       const turn: CompanionMessage[] = [];
       if (notes.length > 0 || untyped.length > 0) {
-        turn.push({ id: randomUUID(), text: notes.join("\n\n"), images: await imagesOf(untyped, fetchImpl), composed: true });
+        turn.push({ id: randomUUID(), text: notes.join("\n\n"), ...(await filesOf(db, untyped, fetchImpl)), composed: true });
       }
       for (const row of latest) {
         const typed = plainMentions(row.content).trim();
-        if (typed) turn.push({ id: row.id, text: typed, images: await imagesOf([row], fetchImpl), composed: false });
+        if (typed) turn.push({ id: row.id, text: typed, ...(await filesOf(db, [row], fetchImpl)), composed: false });
       }
       messages.push(...turn.map((message, index) => (index < turn.length - 1 ? { ...message, query: false as const } : message)));
     } else if (earlier.length === 0) {
       text = latest.map(lastText).join("\n\n");
-      messages.push({ id: body.at(-1)!.id, text, images: await imagesOf(latest, fetchImpl), composed: true });
+      messages.push({ id: body.at(-1)!.id, text, ...(await filesOf(db, latest, fetchImpl)), composed: true });
     } else {
       const converted = [...chatMessages(earlier), ...latest.map((row): TranscriptMessage => ({ role: "user", content: lastText(row) }))];
       const preface = earlier.some((row) => row.model === BRIEF_MESSAGE_MODEL) ? `${BRIEF_PREFACE}\n\n` : "";
       const contextOnly = command !== null && latest.length === 0;
       text = `${preface}${buildPrompt(converted, { contextOnly })}`;
       if (text.trim()) {
-        const images = await imagesOf(body.filter((row) => row.role === "user"), fetchImpl);
-        messages.push({ id: body.at(-1)!.id, text, images, composed: true, ...(contextOnly ? { query: false as const } : {}) });
+        const attached = await filesOf(db, body.filter((row) => row.role === "user"), fetchImpl);
+        messages.push({ id: body.at(-1)!.id, text, ...attached, composed: true, ...(contextOnly ? { query: false as const } : {}) });
       }
     }
   }

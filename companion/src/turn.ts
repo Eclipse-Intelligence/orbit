@@ -2,7 +2,7 @@ import type { CanUseTool, Options, PermissionResult, PermissionUpdate, SDKMessag
 import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
 import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, STOPPED_IN_ORBIT, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock, holding, stopIfStopped, type WorkClock } from "./check-in";
 import { readOnlyCommand } from "./read-only";
-import { imageBlock, type ConvertImage, type ImageBlock, type TextBlock } from "./images";
+import { imageBlock, savedFile, type ConvertImage, type ImageBlock, type TextBlock } from "./images";
 import { createOutbox, type Outbox } from "./outbox";
 import type {
   CompanionCall,
@@ -179,6 +179,7 @@ function inbox() {
 async function userMessage(message: CompanionMessage, folder: string, deps: Pick<SessionDeps, "fetchImpl" | "convert">): Promise<SDKUserMessage> {
   const blocks: (TextBlock | ImageBlock)[] = [];
   for (const image of message.images) blocks.push(await imageBlock(image, folder, deps));
+  for (const file of message.files ?? []) blocks.push(await savedFile(file, folder, deps));
   const content = blocks.length > 0 ? [{ type: "text" as const, text: message.text }, ...blocks] : message.text;
   return {
     type: "user",

@@ -1,6 +1,7 @@
 import { alertMembers } from "@/lib/alerts";
 import { ORBIT_AGENT_NAME, type Writer } from "@/lib/authorship";
 import { addressesAgent, isAgentMentionId, worksFor } from "@/lib/assistant/agent-mention";
+import type { ChatFile } from "@/lib/assistant/files";
 import { AGENT_BUSY, talkToTaskAgent } from "@/lib/assistant/task-run";
 import { runOwnerId } from "@/lib/assistant/task-run-labels";
 import { COMMENT_NOTE, noteToRun } from "@/lib/assistant/task-run-notes";
@@ -66,10 +67,19 @@ async function ownerHears(owner: string | null, workspaceId: string, text: strin
   return describeDocMentions(reader, workspaceId, text);
 }
 
+function postedFiles(post: DiscussionPost): ChatFile[] {
+  return post.message.attachments.map((file) => ({ id: file.id, name: file.name, contentType: file.contentType, size: file.size, discussionId: post.message.conversationId }));
+}
+
+function fileList(post: DiscussionPost) {
+  return post.message.attachments.map((file) => `\nFile: ${file.name.replace(/[[\]\r\n]+/g, " ")} (${file.contentType}, chat file id ${file.id}, read it with read_chat_file)`).join("");
+}
+
 async function noteComment(post: DiscussionPost, owner: string | null, workspaceId: string) {
   const author = post.writer ? `${post.writer.name} (asked by ${post.message.author.name})` : post.message.author.name;
   const where = post.message.parentId ? ` in the thread ${post.message.parentId}` : "";
-  const text = plainMentions(await ownerHears(owner, workspaceId, saidToAgent(post.body)).catch(() => replaceDocMentions(saidToAgent(post.body), () => AGENT_DOC_UNAVAILABLE)));
+  const said = plainMentions(await ownerHears(owner, workspaceId, saidToAgent(post.body)).catch(() => replaceDocMentions(saidToAgent(post.body), () => AGENT_DOC_UNAVAILABLE)));
+  const text = `${said}${fileList(post)}`.trim();
   if (!text) return;
   await noteToRun(post.taskId, COMMENT_NOTE, `${author}, ${post.message.createdAt}${where}: ${text}`).catch((error) =>
     console.error("Couldn't pass the comment to Orbit Agent", error instanceof Error ? error.message : error),
@@ -94,7 +104,7 @@ export async function taskDiscussionPosted(actor: Actor, post: DiscussionPost): 
       await noteComment(post, owner, task.workspaceId);
       return worksFor(ownerName);
     }
-    await talkToTaskAgent(home, post.taskId, { text: saidToAgent(post.body), threadId: post.message.parentId });
+    await talkToTaskAgent(home, post.taskId, { text: saidToAgent(post.body), threadId: post.message.parentId, files: postedFiles(post) });
     return null;
   } catch (error) {
     return failed(error);
