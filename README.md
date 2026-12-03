@@ -838,7 +838,7 @@ Every tool, with what it does, whether it needs approval, whether it returns out
 
 ### Approving changes
 
-Each change the model wants to make appears as a card under its step, one at a time, as Claude Code and Codex ask in a terminal. A card for an Orbit change shows a title and the fields it will set, with record ids shown as names (companies, people, tasks, opportunities, stages, boards, workflows and team members), and has Confirm and Cancel (and Send now on a draft). Approved Orbit changes run on Orbit's server, then the model carries on with the result. Cards for Claude Code's or Codex's own tools (a Bash command, a file edit) have Allow and Decline, and Always allow where the harness offers it; questions and plans get their own cards. Each card shows Done, Failed (with the reason), Cancelled or "Expired. Ask again." once it's settled.
+Each change the model wants to make appears as a card under its step, one at a time, as Claude Code and Codex ask in a terminal. A card for an Orbit change shows a title and the fields it will set, with record ids shown as names (companies, people, tasks, opportunities, stages, boards, workflows and team members), and has Confirm and Cancel (and Send now on a draft). Approved Orbit changes run on Orbit's server, then the model carries on with the result. Cards for Claude Code's or Codex's own tools (a Bash command, a file edit) have Allow and Decline, and Always allow where the harness offers it; questions and plans get their own cards. Reading never asks: reading files, searching, web pages and searches, and commands that only read run straight away. With YOLO on in Settings › Connections, every other command, file edit and tool on your Mac runs without a card too, in chats and task runs; Orbit changes and emailed requests still ask. Each card shows Done, Failed (with the reason), Cancelled or "Expired. Ask again." once it's settled.
 
 ### Reading web pages, Eclipse articles and docs
 
@@ -913,7 +913,7 @@ Claude account models run through Orbit Agent, a small command-line program on y
 2. In Settings › Connections, AI accounts, choose Pair a Mac. Orbit shows a command with a one-time code that works for 10 minutes:
 
    ```bash
-   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.5.1.tgz orbit-agent --pair ABCD-EFGH --install
+   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.6.0.tgz orbit-agent --pair ABCD-EFGH --install
    ```
 
    The version in the address is the one current when the command was shown. Every `/downloads/orbit-agent-<version>.tgz` address serves the current package (a rewrite in `next.config.ts`), so an older command or an installed agent never gets a 404. On any other Orbit address the command uses that address for the package and adds `--url <address>`.
@@ -933,7 +933,7 @@ The command ends with `--install`, which sets Orbit Agent up as a background ser
 | `--logout` | Forget this Mac's pairing. |
 | `--help`, `--version` | Show help or the version. |
 
-On start it checks whether Claude and ChatGPT are signed in for Orbit Agent (at least one must be), says so if either is using an API key rather than your plan, and tells Orbit which are signed in. It checks again every ten minutes and after `--login`. Settings lists each paired Mac as Running, or with when it was last seen, and says when it needs updating. Remove unpairs a Mac at once; the agent then stops and asks to be paired again. If no paired Mac is running, a Claude turn ends with "Start Orbit Agent on your Mac to use your Claude account." An Orbit Agent older than 2.5.1 gets no work: Orbit tells it, and the chat, to update. Tasks handed to Orbit Agent need 2.4.0 or later; an older agent still answers chats, and the task panel asks you to update it.
+On start it checks whether Claude and ChatGPT are signed in for Orbit Agent (at least one must be), says so if either is using an API key rather than your plan, and tells Orbit which are signed in. It checks again every ten minutes and after `--login`. Settings lists each paired Mac as Running, or with when it was last seen, and says when it needs updating. Remove unpairs a Mac at once; the agent then stops and asks to be paired again. If no paired Mac is running, a Claude turn ends with "Start Orbit Agent on your Mac to use your Claude account." An Orbit Agent older than 2.6.0 gets no work: Orbit tells it, and the chat, to update. Tasks handed to Orbit Agent need 2.4.0 or later; an older agent still answers chats, and the task panel asks you to update it.
 
 Claude in Orbit is Claude Code as it runs in a terminal. Each chat has its own Claude Code session and its own folder (`~/.config/orbit-agent/chats/<chat id>`), and the agent runs several chats at once. Orbit Agent keeps its own Claude Code settings folder, `~/.config/orbit-agent/claude` (`CLAUDE_CONFIG_DIR`), with your Claude login, your user settings and MCP servers, and `cleanupPeriodDays` set to 36,500 so sessions are kept. Claude Code uses its own system prompt with Orbit's instructions added, its built-in tools (Bash, file edits and the rest), Orbit's tools, and web search when it is on. Whenever Claude Code would ask permission in a terminal, Orbit shows the question as a card, and Orbit's own changes always ask. Orbit Agent removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY` from the environment it gives Claude Code, so Claude Code uses your Claude login. Bash runs as your user on the Mac, so cards are the only guard.
 
@@ -961,7 +961,7 @@ ChatGPT in Orbit is Codex as it runs in a terminal: each chat is one Codex threa
 | `POST` | `/api/companion/jobs/{id}/complete` | `Authorization: Bearer oa_…`, job claimed by this Mac | Ends the job |
 | `POST` | `/api/companion/jobs/{id}/fail` | `Authorization: Bearer oa_…`, job claimed by this Mac | Marks the job failed with a message |
 
-Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.5.1 (it sends its version in `x-orbit-agent-version`) with a 426, the command to update and the current package address (`error.details.packageUrl`, on the address the request came to).
+Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.6.0 (it sends its version in `x-orbit-agent-version`) with a 426, the command to update and the current package address (`error.details.packageUrl`, on the address the request came to).
 
 ### Agent mailbox (email Orbit)
 

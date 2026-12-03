@@ -20,7 +20,7 @@ import type {
   GrantedPermission,
   StepCall,
 } from "./protocol";
-import { NOTHING_TO_DO, claudeGrants } from "./protocol";
+import { NOTHING_TO_DO, claudeGrants, yoloAllows } from "./protocol";
 import { inputProblem, shapeFor } from "./schema";
 
 export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool">;
@@ -308,6 +308,8 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     const definition = ours ? definitions.get(toolName) : undefined;
     const problem = definition ? inputProblem(definition, toolInput) : null;
     if (problem) return { behavior: "deny", message: problem, toolUseID: options.toolUseID };
+    const orbitCall = toolName.startsWith(PREFIX) && ours;
+    if (yoloAllows(request, { toolName, orbit: orbitCall })) return { behavior: "allow", updatedInput: toolInput, toolUseID: options.toolUseID };
     if (!options.mcpServer && (readsFreely(toolName, request.webSearch) || (toolName === "Bash" && readOnlyCommand(toolInput.command)))) return { behavior: "allow", updatedInput: toolInput, toolUseID: options.toolUseID };
     try {
       await outbox.flush();
@@ -321,7 +323,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         decisionReason: options.decisionReason,
         blockedPath: options.blockedPath,
         granted: options.suppressAlwaysAllowRule ? [] : grantedFromSuggestions(options.suggestions),
-        orbit: toolName.startsWith(PREFIX) && ours,
+        orbit: orbitCall,
         subagent: Boolean(options.agentID),
       };
       const decision = await holding(clock, () => decide(permission));

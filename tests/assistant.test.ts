@@ -17,6 +17,7 @@ import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { createUser, queryAsUser, resetDatabase } from "./helpers";
 import { chatTurn, pairMac, play } from "./agent-helpers";
+import { readTaskRunSettings, saveAgentYolo } from "@/lib/assistant/task-run-settings";
 
 const deadline = () => Date.now() + 120_000;
 
@@ -168,6 +169,15 @@ describe("assistant conversations", () => {
     assert.equal((await listConversations(owner))[0].id, turn.conversationId);
     await assert.rejects(getConversation(other, turn.conversationId), /Conversation not found/);
     assert.deepEqual(await listConversations(other), []);
+  });
+
+  it("sends YOLO on a chat's job only while the person has it on", async () => {
+    assert.equal((await chatTurn(owner, mac, { message: "List my tasks" }, [{ text: "None." }])).work.job.request.yolo, undefined);
+    assert.equal((await saveAgentYolo(owner, true)).yolo, true);
+    assert.equal((await chatTurn(owner, mac, { message: "List my tasks again" }, [{ text: "None." }])).work.job.request.yolo, true);
+    assert.equal((await readTaskRunSettings(other)).yolo, false);
+    assert.equal((await saveAgentYolo(owner, false)).yolo, false);
+    assert.equal((await chatTurn(owner, mac, { message: "And once more" }, [{ text: "None." }])).work.job.request.yolo, undefined);
   });
 
   it("takes long pasted messages and says how far over the limit one is", async () => {

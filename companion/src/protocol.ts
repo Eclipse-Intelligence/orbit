@@ -2,7 +2,7 @@ export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export const AGENT_VERSION_HEADER = "x-orbit-agent-version";
 
-export const MINIMUM_AGENT_VERSION = "2.5.1";
+export const MINIMUM_AGENT_VERSION = "2.6.0";
 
 export const TASK_RUN_AGENT_VERSION = "2.4.0";
 
@@ -44,6 +44,7 @@ export type CompanionRequest = {
   tools: CompanionTool[];
   granted: GrantedPermission[];
   checkInAfterMs?: number;
+  yolo?: true;
 };
 
 export type CompanionJob = { id: string; conversationId: string; sessionId: string | null; sessionPending?: boolean; clearsThread?: boolean; taskRun?: true; request: CompanionRequest };
@@ -109,6 +110,12 @@ export const MAX_POSTS = 500;
 export const QUESTION_TOOLS = ["AskUserQuestion", "request_user_input"];
 
 export const CHECK_IN_TOOL = "orbit_check_in";
+
+const STILL_ASKS_IN_YOLO = new Set([...QUESTION_TOOLS, "ExitPlanMode", "open_url", "mcp_confirm", "mcp_tool", CHECK_IN_TOOL]);
+
+export function yoloAllows(request: Pick<CompanionRequest, "yolo">, permission: { toolName: string; orbit: boolean }) {
+  return request.yolo === true && !permission.orbit && !STILL_ASKS_IN_YOLO.has(permission.toolName);
+}
 
 export const CHECK_IN_STOP = "The user chose Stop.";
 
