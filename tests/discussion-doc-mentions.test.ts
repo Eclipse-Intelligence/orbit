@@ -19,7 +19,7 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { parseMentions } from "@/lib/docs/markdown";
 import { createDoc } from "@/lib/docs/store";
 import { chipRangesIn, encodeChatMentions } from "@/lib/chat/compose";
-import { DOC_MENTION_NAME, editableMentions, encodeMentions, expandMentions, MENTION_KINDS, mentionsIn, namedMentions, plainMentions, safeDocMentions, splitMentions, type Mention } from "@/lib/mentions";
+import { docMentionIds, DOC_MENTION_NAME, editableMentions, encodeMentions, expandMentions, liveMentions, MENTION_KINDS, mentionsIn, namedMentions, plainMentions, safeDocMentions, splitMentions, type Mention } from "@/lib/mentions";
 import { pairMac } from "./agent-helpers";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
@@ -116,6 +116,39 @@ describe("doc references in mentions", () => {
     assert.equal(encodeChatMentions("Read @Q3 pricing plan", [{ kind: "doc", id: doc.id, name: "Q3 pricing plan" }]), `Read ${docTag(doc.id)}`);
     assert.equal(chipRangesIn("@Ann `Bee` Co and @Ann `Bee` Co", [odd]).length, 2);
     assert.equal(chipRangesIn("`@Doc` and @Doc", [doc]).length, 1);
+  });
+
+  const pick = (known: Mention[], chosen: Mention) => [...known.filter((mention) => mention.id !== chosen.id), chosen];
+  const composed = (text: string, known: Mention[]) => encodeChatMentions(text, liveMentions(text, known));
+
+  it("keeps a teammate and a contact with the same name apart, in a new message and on edit", () => {
+    const teammate: Mention = { kind: "member", id: randomUUID(), name: "Sam Jones" };
+    const contact: Mention = { kind: "contact", id: randomUUID(), name: "Sam Jones" };
+    const text = "@Sam Jones meet @Sam Jones";
+    const body = composed(text, pick(pick([], teammate), contact));
+    assert.equal(body, `@[Sam Jones](member:${teammate.id}) meet @[Sam Jones](contact:${contact.id})`);
+    assert.deepEqual(mentionsIn(body), [teammate, contact]);
+    const editable = editableMentions(body);
+    assert.equal(editable.text, text);
+    assert.equal(composed(editable.text, editable.mentions), body);
+    assert.equal(composed(`${editable.text} today`, editable.mentions), `${body} today`);
+    assert.deepEqual(formatMentions(composed(editable.text, editable.mentions), "markdown").filter((mention) => mention.kind === "member").map((mention) => mention.id), [teammate.id]);
+  });
+
+  it("never matches a shorter label inside a longer word", () => {
+    const doc: Mention = { kind: "doc", id: randomUUID(), name: "Doc" };
+    const sam: Mention = { kind: "member", id: randomUUID(), name: "Sam" };
+    assert.equal(composed("See @Docs page and @Samantha", [doc, sam]), "See @Docs page and @Samantha");
+    assert.deepEqual(liveMentions("See @Docs page and @Samantha", [doc, sam]), []);
+    assert.deepEqual(chipRangesIn("@Docs @Samantha @Sam_x @Sam2", [doc, sam]), []);
+    assert.equal(composed("@Doc, @Sam.", [doc, sam]), `${docTag(doc.id)}, @[Sam](member:${sam.id}).`);
+    assert.equal(composed("@Samantha and @Sam", [doc, sam]), `@Samantha and @[Sam](member:${sam.id})`);
+  });
+
+  it("sends plain @Doc text without a picked doc as text", () => {
+    const sam: Mention = { kind: "member", id: randomUUID(), name: "Sam" };
+    assert.equal(composed("Read @Doc first @Sam", [sam]), `Read @Doc first @[Sam](member:${sam.id})`);
+    assert.deepEqual(docMentionIds(composed("Read @Doc and @Doc 2", [])), []);
   });
 });
 

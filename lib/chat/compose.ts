@@ -1,5 +1,5 @@
 import { codeRanges, fenceRangeAt, insideCodeFence, type FormatKind } from "@/lib/chat/markdown";
-import { mentionToken, type Mention } from "@/lib/mentions";
+import { labelStartsIn, mentionToken, type Mention } from "@/lib/mentions";
 
 export type TextEdit = { start: number; end: number; text: string; selectionStart: number; selectionEnd: number };
 
@@ -147,8 +147,8 @@ export function labelRangesIn<T extends { name: string }>(text: string, labels: 
   const found: { from: number; to: number; tag: T }[] = [];
   for (const tag of labels) {
     if (!tag.name) continue;
-    const label = `@${tag.name}`;
-    for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + label.length)) found.push({ from: at, to: at + label.length, tag });
+    const size = tag.name.length + 1;
+    for (const at of labelStartsIn(text, tag.name)) found.push({ from: at, to: at + size, tag });
   }
   found.sort((left, right) => left.from - right.from || right.to - left.to);
   const kept: typeof found = [];

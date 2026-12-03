@@ -114,8 +114,21 @@ export function encodeMentions(text: string, mentions: Mention[]) {
   return output;
 }
 
+const WORD_CHARACTER = /[\p{L}\p{N}\p{M}_]/u;
+
+export function labelEndsAt(text: string, end: number) {
+  return end >= text.length || !WORD_CHARACTER.test(text[end]);
+}
+
+export function labelStartsIn(text: string, name: string) {
+  const label = `@${name}`;
+  const starts: number[] = [];
+  for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + 1)) if (labelEndsAt(text, at + label.length)) starts.push(at);
+  return starts;
+}
+
 export function liveMentions(text: string, mentions: Mention[]) {
-  return mentions.filter((mention) => text.includes(`@${mention.name}`));
+  return mentions.filter((mention) => mention.name && labelStartsIn(text, mention.name).length > 0);
 }
 
 export function tightenMentionPunctuation(text: string, mentions: Mention[], caret: number) {
