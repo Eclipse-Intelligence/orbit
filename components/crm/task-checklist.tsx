@@ -1,11 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import HoldButton from "@/components/_ui/hold-button";
 import { Input } from "@/components/_ui/input";
-import { TaskSection } from "@/components/crm/task-fields";
 import { changeTaskChecklistAction, taskPanelExtrasAction } from "@/app/(crm)/tasks/board";
 import { ActorMark } from "@/components/assistant/agent-mark";
 import { askedByLine } from "@/lib/authorship";
@@ -17,6 +16,7 @@ import { cn } from "@/lib/utils";
 import CheckIcon from "@/public/assets/images/assistant/check.svg";
 import CloseIcon from "@/public/assets/images/mail/close.svg";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
+import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 
 const SAVE_FAILED = "Couldn't save. Try again.";
 
@@ -235,23 +235,32 @@ export function TaskChecklist({ task, canChange, extras }: { task: Task; canChan
 
 export function TaskActivity({ extras, now }: { extras: Extras; now: number }) {
   const { activity } = extras;
+  const [open, setOpen] = useState(false);
+  const listId = useId();
   if (!activity || activity.length === 0) return null;
   return (
-    <TaskSection label="Activity">
-      <ol className="flex flex-col gap-1.5">
-        {activity.map((item) => (
-          <li key={item.id} className="caption-style text-soft flex items-start gap-2">
-            <ActorMark kind={item.kind} name={item.who} size="xs" decorative />
-            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-              <span className="text-foreground">{item.who}</span> {item.text.charAt(0).toLowerCase() + item.text.slice(1)}
-              {item.askedBy && <span className="text-subtle"> · {askedByLine(item.askedBy)}</span>}
-            </span>
-            <time dateTime={item.at} title={formatWhen(item.at)} className="text-subtle shrink-0 tabular-nums">
-              {activityDay(item.at, now)}
-            </time>
-          </li>
-        ))}
-      </ol>
-    </TaskSection>
+    <section aria-label="Activity" className="flex flex-col gap-2">
+      <Button variant="ghost" size="none" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => setOpen((value) => !value)} className="hit eyebrow-style text-foreground -mx-1 self-start px-1 py-0.5">
+        <ChevronDownIcon aria-hidden className={cn("text-subtle ease-power3-out size-3 transition-transform duration-150", !open && "-rotate-90")} />
+        Activity
+        <span className="text-subtle tabular-nums">{activity.length}</span>
+      </Button>
+      {open && (
+        <ol id={listId} className="flex flex-col gap-1.5">
+          {activity.map((item) => (
+            <li key={item.id} className="caption-style text-soft flex items-start gap-2">
+              <ActorMark kind={item.kind} name={item.who} size="xs" decorative />
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <span className="text-foreground">{item.who}</span> {item.text.charAt(0).toLowerCase() + item.text.slice(1)}
+                {item.askedBy && <span className="text-subtle"> · {askedByLine(item.askedBy)}</span>}
+              </span>
+              <time dateTime={item.at} title={formatWhen(item.at)} className="text-subtle shrink-0 tabular-nums">
+                {activityDay(item.at, now)}
+              </time>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
