@@ -392,9 +392,9 @@ export function TaskAgentRuns({ task, control }: { task: Task; control: TaskRunC
   return (
     <section aria-label="Orbit Agent runs" className="flex flex-col gap-2">
       <Button variant="ghost" size="none" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((value) => !value)} className="hit eyebrow-style text-foreground -mx-1 self-start px-1 py-0.5">
+        <ChevronDownIcon aria-hidden className={cn("text-subtle ease-power3-out size-3 transition-transform duration-150", !open && "-rotate-90")} />
         Orbit Agent runs
         <span className="text-subtle tabular-nums">{runs.length}</span>
-        <ChevronDownIcon aria-hidden className={cn("text-subtle size-3 transition-transform duration-150", open && "rotate-180")} />
       </Button>
       {open && (
         <ol id={listId} className="flex flex-col gap-3">
