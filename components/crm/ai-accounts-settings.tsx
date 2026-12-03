@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import HoldButton from "@/components/_ui/hold-button";
 import { NativeSelect } from "@/components/_ui/native-select";
+import Switch from "@/components/_ui/switch";
 import { SettingsCard } from "@/components/crm/settings-ui";
 import {
   createPairingCodeAction,
@@ -12,6 +13,7 @@ import {
   removeAgentRuleAction,
   removeTaskRunRuleAction,
   revokeCompanionAction,
+  saveAgentYoloAction,
   saveTaskRunModelAction,
 } from "@/app/(crm)/settings/ai-accounts";
 import { REASONING_LABELS, assistantModel, availableModels, type ModelSource } from "@/lib/assistant/models";
@@ -474,6 +476,42 @@ function TaskRunsRow({ initial, connected, paired }: { initial: TaskRunSettings;
   );
 }
 
+function YoloRow({ initial, paired }: { initial: boolean; paired: boolean }) {
+  const [on, setOn] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function change(next: boolean) {
+    setBusy(true);
+    setError(null);
+    setOn(next);
+    const result = await saveAgentYoloAction(next).catch(() => ({ error: GENERIC_ERROR }) as { settings?: TaskRunSettings; error?: string });
+    setBusy(false);
+    if (result.error) {
+      setOn(!next);
+      setError(result.error);
+    } else if (result.settings) setOn(result.settings.yolo);
+  }
+
+  if (!paired) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-foreground text-[14px] leading-5 font-medium">YOLO</span>
+          <span className="caption-style text-subtle leading-[1.4]">Commands, file changes and tools on your Mac run without asking, in chats and task runs. Orbit changes and emailed requests still ask.</span>
+        </div>
+        <Switch className="hit mt-0.5 shrink-0" checked={on} disabled={busy} onChange={(value) => void change(value)} label="YOLO" />
+      </div>
+      {error && (
+        <p role="alert" className="caption-style text-danger leading-[1.4]">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function AiAccountsSettings({ companions, taskRuns, connected }: { companions: CompanionSummary[]; taskRuns: TaskRunSettings; connected: ModelSource[] }) {
   return (
     <SettingsCard
@@ -485,6 +523,7 @@ export default function AiAccountsSettings({ companions, taskRuns, connected }: 
         <AgentRow companions={companions} />
         <ChatGptRow companions={companions} />
         <TaskRunsRow initial={taskRuns} connected={connected} paired={companions.length > 0} />
+        <YoloRow initial={taskRuns.yolo} paired={companions.length > 0} />
       </div>
     </SettingsCard>
   );

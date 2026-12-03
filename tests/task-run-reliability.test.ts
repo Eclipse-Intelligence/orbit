@@ -5,7 +5,7 @@ import { answerCard, sourcesOf } from "@/lib/assistant/chat";
 import { CHECK_IN_AFTER_MS, CHECK_IN_TITLE, RUN_RESUMED } from "@/lib/assistant/task-run-resume";
 import { answerTaskRunCard, handTaskToAgent, stopTaskRun, talkToTaskAgent, taskRunView } from "@/lib/assistant/task-run";
 import { inLine, taskRunLabel } from "@/lib/assistant/task-run-labels";
-import { modelUnavailable, readTaskRunSettings, removeTaskRunRule, saveTaskRunModel } from "@/lib/assistant/task-run-settings";
+import { modelUnavailable, readTaskRunSettings, removeTaskRunRule, saveAgentYolo, saveTaskRunModel } from "@/lib/assistant/task-run-settings";
 import { checkCompanionJob, companionForJob, enqueueCompanionJob, expireStaleJobs, failCompanionJob, nextCompanionJob, startCompanion } from "@/lib/companion/jobs";
 import { RULES_FULL } from "@/lib/assistant/task-run-settings";
 import { createWorkspace } from "@/lib/crm/workspaces";
@@ -456,6 +456,13 @@ describe("the model and web search for task runs", () => {
     const view = await taskRunView(mark, created.id);
     assert.deepEqual([view?.state, view?.model], ["working", "Opus 5.5"]);
     await stopTaskRun(mark, created.id);
+    assert.equal(job.request.yolo, undefined);
+    await saveAgentYolo(mark, true);
+    const yolo = await task(mark, "YOLO run");
+    await handTaskToAgent(mark, yolo.id);
+    assert.equal((await jobOf(yolo.id)).request.yolo, true);
+    await stopTaskRun(mark, yolo.id);
+    await saveAgentYolo(mark, false);
   });
 
   it("uses the person's chosen model and reasoning everywhere, and refuses clearly when that model isn't available", async () => {

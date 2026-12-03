@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { readOnlyCommand } from "@/companion/src/read-only";
+import { yoloAllows } from "@/companion/src/protocol";
 
 describe("Commands Orbit Agent runs without asking", () => {
   it("runs reading pipelines, including the web fetches Mark was asked about, without a card", () => {
@@ -83,5 +84,15 @@ describe("Commands Orbit Agent runs without asking", () => {
     ];
     for (const command of asks) assert.equal(readOnlyCommand(command), false, command);
     assert.equal(readOnlyCommand(undefined), false);
+  });
+
+  it("lets YOLO run any tool on the Mac without a card, but never Orbit's changes, questions, plans, links, server confirmations or the 30-minute check", () => {
+    const yolo = { yolo: true as const };
+    for (const toolName of ["Bash", "Edit", "Write", "NotebookEdit", "mcp__notion__create_page", "exec_command", "apply_patch", "request_permissions", "mcp__linear__save_issue"]) {
+      assert.equal(yoloAllows(yolo, { toolName, orbit: false }), true, toolName);
+      assert.equal(yoloAllows({}, { toolName, orbit: false }), false, toolName);
+    }
+    for (const toolName of ["AskUserQuestion", "request_user_input", "ExitPlanMode", "open_url", "mcp_confirm", "mcp_tool", "orbit_check_in"]) assert.equal(yoloAllows(yolo, { toolName, orbit: false }), false, toolName);
+    assert.equal(yoloAllows(yolo, { toolName: "mcp__orbit__send_email", orbit: true }), false);
   });
 });

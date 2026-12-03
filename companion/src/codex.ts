@@ -6,7 +6,7 @@ import { imageFile, type ConvertImage } from "./images";
 import { startOrbitMcp, type McpCallMeta, type OrbitMcp } from "./orbit-mcp";
 import { createOutbox, type Outbox } from "./outbox";
 import { promptHash } from "./prompt-hash";
-import { NOTHING_TO_DO, QUESTION_TOOLS } from "./protocol";
+import { NOTHING_TO_DO, QUESTION_TOOLS, yoloAllows } from "./protocol";
 import type {
   CompanionDecision,
   CompanionJob,
@@ -512,6 +512,7 @@ async function converse(
   });
 
   const ask = async (requestId: RequestId, permission: CompanionPermission): Promise<CompanionDecision | null> => {
+    if (yoloAllows(request, permission)) return { behavior: "allow" };
     const resolved = new AbortController();
     waits.set(requestId, resolved);
     const signal = AbortSignal.any([abort.signal, resolved.signal]);

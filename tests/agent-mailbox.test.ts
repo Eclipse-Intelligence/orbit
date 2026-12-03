@@ -43,6 +43,7 @@ import { AGENT_EVENTS, MACHINE_MAIL_API, ensureWebhook, signPayload, verifySigna
 import { resetStorageBucketCache } from "@/lib/storage";
 import { createUser, queryAsUser, resetDatabase } from "./helpers";
 import { EMAIL_QUESTION } from "@/lib/assistant/agent";
+import { saveAgentYolo } from "@/lib/assistant/task-run-settings";
 import { claimJob, pairMac as pairWith, type AgentJob } from "./agent-helpers";
 
 async function pairMac(owner: UserActor, name: string) {
@@ -1175,9 +1176,12 @@ describe("email jobs on Orbit Agent", () => {
     services.decisions.length = 0;
   });
 
-  it("keeps an emailed /clear as plain text, and asks by email before Claude Code runs a command or writes a file", async () => {
+  it("keeps an emailed /clear as plain text, and asks by email before Claude Code runs a command or writes a file, even with YOLO on", async () => {
+    await saveAgentYolo(mac.actor, true);
     const email = await deliver(services, inbox, { subject: "Clear", text: "/clear" });
     const work = await claimJob(mac, 5_000);
+    assert.equal(work.job.request.yolo, undefined);
+    await saveAgentYolo(mac.actor, false);
     const input = await work.open(false);
     assert.equal(input.messages.length, 1);
     assert.equal(input.messages[0].composed, true);

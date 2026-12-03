@@ -1338,6 +1338,32 @@ describe("Orbit Agent session runner", () => {
     assert.deepEqual(asked, ["a-Bash", "a-WebSearch", "a-Read"]);
   });
 
+  it("with YOLO runs any Claude Code tool without a card, and still asks for Orbit's changes, questions and plans", async () => {
+    const answers: Record<string, unknown> = {};
+    const { sdk, sessionExists } = fakeSdk(async function* (options) {
+      const canUseTool = options.canUseTool as (name: string, input: Record<string, unknown>, extra: Record<string, unknown>) => Promise<unknown>;
+      const signal = new AbortController().signal;
+      answers.bash = await canUseTool("Bash", { command: "rm -rf build" }, { signal, toolUseID: "y1" });
+      answers.edit = await canUseTool("Edit", { file_path: "/tmp/a", old_string: "a", new_string: "b" }, { signal, toolUseID: "y2" });
+      answers.other = await canUseTool("mcp__notion__create_page", { title: "x" }, { signal, toolUseID: "y3", mcpServer: { name: "notion", source: "user" } });
+      answers.orbit = await canUseTool("mcp__orbit__create_task", { title: "Call" }, { signal, toolUseID: "y4", mcpServer: { name: "orbit", source: "sdk" } });
+      answers.question = await canUseTool("AskUserQuestion", { questions: [] }, { signal, toolUseID: "y5" });
+      answers.plan = await canUseTool("ExitPlanMode", { plan: "x" }, { signal, toolUseID: "y6" });
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {} });
+    });
+    const api = fakeApi();
+    const asked: string[] = [];
+    api.permission = async (permission) => {
+      asked.push(permission.toolUseId);
+      return { decision: { behavior: "deny", message: "No." } };
+    };
+    await runSession(job({ request: { ...job().request, yolo: true } }), { sdk, sessionExists, api, folder, env: {} });
+    assert.deepEqual(answers.bash, { behavior: "allow", updatedInput: { command: "rm -rf build" }, toolUseID: "y1" });
+    assert.equal((answers.edit as { behavior: string }).behavior, "allow");
+    assert.equal((answers.other as { behavior: string }).behavior, "allow");
+    assert.deepEqual(asked, ["y4", "y5", "y6"]);
+  });
+
   it("sends typed commands as commands and everything else as written text, and folds in messages sent while it works", async () => {
     const { sdk, seen, sessionExists } = fakeSdk(async function* () {
       const [first, second] = await drain(seen.prompt, 2);

@@ -3,6 +3,7 @@ import { after } from "next/server";
 import { AssistantError, type Source, type ToolCall } from "@/lib/assistant/types";
 import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, signInLine, startingSettings, type AgentProvider, type ModelSource, type ReasoningLevel } from "@/lib/assistant/models";
 import { CHECK_IN_AFTER_MS } from "@/lib/assistant/task-run-resume";
+import { agentYolo } from "@/lib/assistant/task-run-settings";
 import { KeptForSweep, chatFileNote, chatFilesFor, isChatImage, removeChatObjects, type ChatFile } from "@/lib/assistant/files";
 import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
@@ -898,6 +899,7 @@ async function runCompanionTurn(
       webSearch: conversation.web_search,
       system: prompt.system,
       tools: companionTools(prompt.tools),
+      ...(!headless && (await agentYolo(actor)) ? { yolo: true as const } : {}),
     },
     {
       agentMailId: headless?.agentMailId ?? null,
@@ -996,6 +998,7 @@ export async function taskRunJob(actor: UserActor, conversation: ConversationRow
       system: prompt.system,
       tools: companionTools(prompt.tools),
       checkInAfterMs: CHECK_IN_AFTER_MS,
+      ...((await agentYolo(actor)) ? { yolo: true as const } : {}),
     },
     options: {
       taskRun: true,

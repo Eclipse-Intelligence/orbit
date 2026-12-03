@@ -9,7 +9,7 @@ export const TASK_RUN_RULES_MAX = 200;
 
 export type TaskRunRule = { rule: ClaudeGrant; label: string };
 
-export type TaskRunSettings = { model: string; reasoning: ReasoningLevel; chosen: boolean; rules: TaskRunRule[] };
+export type TaskRunSettings = { model: string; reasoning: ReasoningLevel; chosen: boolean; rules: TaskRunRule[]; yolo: boolean };
 
 export const CHOOSE_A_MODEL = "Choose a model for task runs.";
 
@@ -65,7 +65,7 @@ export function ruleLabel(rule: ClaudeGrant) {
   return "Edit files without asking";
 }
 
-type Row = { model: string | null; reasoning: string | null; rules: unknown };
+type Row = { model: string | null; reasoning: string | null; rules: unknown; yolo: boolean | null };
 
 function settingsOf(row: Row | null): TaskRunSettings {
   const chosen = Boolean(row?.model && assistantModel(row.model));
@@ -74,12 +74,12 @@ function settingsOf(row: Row | null): TaskRunSettings {
     const rule = ruleUnit(value);
     return rule ? [{ rule, label: ruleLabel(rule) }] : [];
   });
-  return { model: settings.model, reasoning: settings.reasoning, chosen, rules };
+  return { model: settings.model, reasoning: settings.reasoning, chosen, rules, yolo: row?.yolo === true };
 }
 
 export async function readTaskRunSettings(actor: UserActor): Promise<TaskRunSettings> {
   return withActor(actor, async (db) => {
-    const found = await db.query<Row>("select model, reasoning, rules from crm.task_run_settings where user_id = $1", [actor.userId]);
+    const found = await db.query<Row>("select model, reasoning, rules, yolo from crm.task_run_settings where user_id = $1", [actor.userId]);
     return settingsOf(found.rows[0] ?? null);
   });
 }
@@ -100,6 +100,21 @@ export async function saveTaskRunModel(actor: UserActor, input: { model?: unknow
       `insert into crm.task_run_settings (user_id, model, reasoning) values ($1, $2, $3)
        on conflict (user_id) do update set model = excluded.model, reasoning = excluded.reasoning, updated_at = now()`,
       [actor.userId, settings.model, settings.reasoning],
+    ),
+  );
+  return readTaskRunSettings(actor);
+}
+
+export async function agentYolo(actor: UserActor) {
+  return (await readTaskRunSettings(actor)).yolo;
+}
+
+export async function saveAgentYolo(actor: UserActor, on: boolean) {
+  await withActor(actor, (db) =>
+    db.query(
+      `insert into crm.task_run_settings (user_id, yolo) values ($1, $2)
+       on conflict (user_id) do update set yolo = excluded.yolo, updated_at = now()`,
+      [actor.userId, on],
     ),
   );
   return readTaskRunSettings(actor);
