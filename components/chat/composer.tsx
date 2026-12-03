@@ -1,5 +1,6 @@
 "use client";
 
+import { useFreshDocTitles } from "@/components/chat/doc-titles";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import Button from "@/components/_ui/button";
 import { Input } from "@/components/_ui/input";
@@ -231,6 +232,7 @@ export function ComposerBox({
   roomMention,
   agentMention,
   historyKey,
+  conversationId,
 }: {
   id: string;
   inputRef: RefObject<ChatInputHandle | null>;
@@ -258,6 +260,7 @@ export function ComposerBox({
   roomMention?: boolean;
   agentMention?: boolean;
   historyKey?: string;
+  conversationId?: string;
 }) {
   const { viewer, emoji: emojiPrefs, subject } = useChat();
   const docSubject = subject && (subject.kind === "task" || subject.kind === "doc") ? subject : null;
@@ -467,6 +470,7 @@ export function ComposerBox({
               agentMention={agentMention}
               viewerId={viewer.id}
               docSubject={docSubject}
+              docConversationId={conversationId}
               historyKey={historyKey}
               onChange={onChange}
               onSubmit={onSubmit}
@@ -587,6 +591,7 @@ export default function Composer({
   const { viewer } = useChat();
   const input = useRef<ChatInputHandle>(null);
   const key = draftKey(viewer.id, conversationId, parentId);
+  useFreshDocTitles(viewer.id, parentId ? null : conversationId);
   const [value, setValue] = useState("");
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
@@ -749,6 +754,7 @@ export default function Composer({
         roomMention={roomMention}
         agentMention={agentMention}
         historyKey={key}
+        conversationId={conversationId}
         actions={sendButton(false)}
         phoneAction={sendButton(true)}
         phoneLater={onSchedule ? <SendLaterMenu disabled={blocked} phone onPick={schedule} /> : undefined}

@@ -33,6 +33,7 @@ import {
   type RichDoc,
   type RichLine,
 } from "@/lib/chat/rich-text";
+import { chipRangesIn } from "@/lib/chat/compose";
 import { minimalChange } from "@/lib/mail/body-editor";
 import { chipTitle, mentionChipElement, type ChipSpec } from "@/lib/mention-chip";
 import { roomMentionRanges, type TagKind } from "@/lib/mentions";
@@ -439,17 +440,18 @@ function tagDecoration(tag: LabelTag) {
   return Decoration.replace({ widget: new TagWidget({ kind: tag.kind, name: tag.shown ?? tag.name, agent: tag.agent, me: tag.me, unavailable: tag.unavailable }) });
 }
 
-export function tagRangesIn(text: string, tags: LabelTag[]) {
-  const found: { from: number; to: number; tag: LabelTag }[] = [];
-  for (const tag of tags) {
-    if (!tag.name) continue;
-    const label = `@${tag.name}`;
-    for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + label.length)) found.push({ from: at, to: at + label.length, tag });
-  }
-  found.sort((left, right) => left.from - right.from || right.to - left.to);
-  const kept: typeof found = [];
-  for (const item of found) if (!kept.length || item.from >= kept[kept.length - 1].to) kept.push(item);
-  return kept;
+function inlineCode(meta: RichMeta, from: number, to: number) {
+  return meta.spans.some((span) => span.kind === "code" && span.from < to && span.to > from);
+}
+
+export function lineTagRanges(state: EditorState, index: number) {
+  const meta = state.field(richField);
+  if ((meta.lines[index - 1]?.kind ?? "text") === "code") return [];
+  const line = state.doc.line(index);
+  const tags = state.facet(mentionLabels).tags;
+  return chipRangesIn(line.text, tags)
+    .map((found) => ({ from: line.from + found.from, to: line.from + found.to, tag: found.tag }))
+    .filter((found) => !inlineCode(meta, found.from, found.to));
 }
 
 const atomicMemo = new WeakMap<EditorState, DecorationSet>();
@@ -457,14 +459,8 @@ const atomicMemo = new WeakMap<EditorState, DecorationSet>();
 export function tagAtomicRanges(state: EditorState): DecorationSet {
   const cached = atomicMemo.get(state);
   if (cached) return cached;
-  const meta = state.field(richField);
-  const labels = state.facet(mentionLabels);
   const ranges: Range<Decoration>[] = [];
-  for (let index = 1; index <= state.doc.lines; index += 1) {
-    if ((meta.lines[index - 1]?.kind ?? "text") === "code") continue;
-    const line = state.doc.line(index);
-    for (const found of tagRangesIn(line.text, labels.tags)) ranges.push(mentionMark.range(line.from + found.from, line.from + found.to));
-  }
+  for (let index = 1; index <= state.doc.lines; index += 1) for (const found of lineTagRanges(state, index)) ranges.push(mentionMark.range(found.from, found.to));
   const set = Decoration.set(ranges, true);
   atomicMemo.set(state, set);
   return set;
@@ -508,7 +504,7 @@ export function richDecorations(state: EditorState): DecorationSet {
       const from = line.from + (match.index ?? 0) + match[1].length;
       ranges.push(urlMark.range(from, from + match[2].replace(/[.,;:!?)\]*~]+$/, "").length));
     }
-    for (const found of tagRangesIn(line.text, labels.tags)) ranges.push(tagDecoration(found.tag).range(line.from + found.from, line.from + found.to));
+    for (const found of lineTagRanges(state, index)) ranges.push(tagDecoration(found.tag).range(found.from, found.to));
     if (labels.room) for (const range of roomMentionRanges(line.text)) ranges.push(mentionMark.range(line.from + range.start, line.from + range.end));
   }
   for (const span of meta.spans) if (span.to > span.from) ranges.push(inlineMarks[span.kind].range(span.from, span.to));

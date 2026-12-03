@@ -15,22 +15,37 @@ const TOKEN = /@\[([^\]\n]{1,200})\]\((contact|company|task|opportunity|proposal
 
 const DOC_TOKEN = /@\[[^\]\n]{1,200}\]\(doc:([0-9a-f-]{36})\)/gi;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const LABELS: Record<TagKind, string> = { contact: "person", company: "company", task: "task", opportunity: "opportunity", proposal: "proposal", member: "teammate", doc: "doc" };
 
-function mentionToken(mention: Mention) {
-  const name = mention.kind === "doc" ? DOC_MENTION_NAME : mention.name.replace(/[[\]\n]/g, " ").trim();
-  return `@[${name}](${mention.kind}:${mention.id})`;
+export function mentionToken(mention: Mention) {
+  if (mention.kind === "doc") return docToken(mention.id);
+  return `@[${mention.name.replace(/[[\]\n]/g, " ").trim()}](${mention.kind}:${mention.id})`;
+}
+
+function docToken(id: string) {
+  return `@[${DOC_MENTION_NAME}](doc:${id.toLowerCase()})`;
+}
+
+function shownName(kind: TagKind, name: string) {
+  return kind === "doc" ? DOC_MENTION_NAME : name;
 }
 
 export function docMentionIds(text: string) {
-  return [...new Set([...text.matchAll(DOC_TOKEN)].map((match) => match[1].toLowerCase()))];
+  return [...new Set([...text.matchAll(DOC_TOKEN)].map((match) => match[1].toLowerCase()).filter((id) => UUID.test(id)))];
+}
+
+export function safeDocMentions(text: string) {
+  return text.replace(DOC_TOKEN, (_whole, id: string) => docToken(id));
 }
 
 export function replaceDocMentions(text: string, replace: (id: string) => string) {
   return text.replace(DOC_TOKEN, (_whole, id: string) => replace(id.toLowerCase()));
 }
 
-export function editableMentions(body: string, docTitle: (id: string) => string | null | undefined = () => null) {
+export function editableMentions(body: string) {
+  const labels = new Map<string, string>();
   const taken = new Set<string>();
   const mentions: Mention[] = [];
   let text = "";
@@ -40,17 +55,15 @@ export function editableMentions(body: string, docTitle: (id: string) => string 
       continue;
     }
     const mention = piece.mention;
-    if (mention.kind !== "doc") {
-      taken.add(mention.name);
-      mentions.push(mention);
-      text += `@${mention.name}`;
-      continue;
+    const key = `${mention.kind}:${mention.id.toLowerCase()}`;
+    let name = labels.get(key);
+    if (name === undefined) {
+      name = mention.name;
+      if (mention.kind === "doc") for (let count = 2; taken.has(name); count += 1) name = `${DOC_MENTION_NAME} ${count}`;
+      labels.set(key, name);
+      taken.add(name);
+      mentions.push({ ...mention, name });
     }
-    const base = docTitle(mention.id.toLowerCase())?.replace(/[[\]\n]/g, " ").trim() || DOC_MENTION_NAME;
-    let name = base;
-    for (let count = 2; taken.has(name); count += 1) name = `${base} ${count}`;
-    taken.add(name);
-    mentions.push({ ...mention, name });
     text += `@${name}`;
   }
   return { text, mentions };
@@ -62,7 +75,8 @@ export function splitMentions(text: string): MentionPiece[] {
   for (const match of text.matchAll(TOKEN)) {
     const start = match.index ?? 0;
     if (start > last) pieces.push({ text: text.slice(last, start) });
-    pieces.push({ mention: { name: match[1], kind: match[2] as MentionKind, id: match[3] } });
+    const kind = match[2] as TagKind;
+    pieces.push({ mention: { name: shownName(kind, match[1]), kind, id: match[3] } });
     last = start + match[0].length;
   }
   if (last < text.length) pieces.push({ text: text.slice(last) });
@@ -74,15 +88,15 @@ export function mentionsIn(text: string) {
 }
 
 export function plainMentions(text: string) {
-  return text.replace(TOKEN, (_whole, name: string) => `@${name}`);
+  return text.replace(TOKEN, (_whole, name: string, kind: TagKind) => `@${shownName(kind, name)}`);
 }
 
 export function namedMentions(text: string) {
-  return text.replace(TOKEN, (_whole, name: string) => name);
+  return text.replace(TOKEN, (_whole, name: string, kind: TagKind) => shownName(kind, name));
 }
 
 export function expandMentions(text: string) {
-  return text.replace(TOKEN, (_whole, name: string, kind: MentionKind, id: string) => `${name} [${LABELS[kind]} id ${id}]`);
+  return text.replace(TOKEN, (_whole, name: string, kind: TagKind, id: string) => `${shownName(kind, name)} [${LABELS[kind]} id ${id}]`);
 }
 
 export function encodeMentions(text: string, mentions: Mention[]) {

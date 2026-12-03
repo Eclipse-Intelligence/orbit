@@ -5,8 +5,10 @@ import { AGENT_MENTION_TOKEN } from "@/lib/assistant/agent-mention";
 import { stopTaskRun, TASK_RUN_REQUEST } from "@/lib/assistant/task-run";
 import { formatMentions } from "@/lib/chat/markdown";
 import { readTaskDiscussion } from "@/lib/chat/task-discussion";
-import { chatWorkSettled, editMessage, openDiscussion, openDm, postFromWeb, postMessage } from "@/lib/crm/chat";
-import { AGENT_DOC_UNAVAILABLE, describeDocMentions, docMentionTitles, DOC_ELSEWHERE, DOC_NOT_FOUND } from "@/lib/crm/chat-docs";
+import { chatWorkSettled, createRoom, editMessage, openDiscussion, openDm, postFromWeb, postMessage } from "@/lib/crm/chat";
+import { AGENT_DOC_UNAVAILABLE, describeDocMentions, docMentionTitles, DOC_ELSEWHERE, DOC_NOT_FOUND, DOC_REFERENCE_MAX, DOC_TOO_MANY } from "@/lib/crm/chat-docs";
+import { scheduleMessage } from "@/lib/crm/chat-scheduled";
+import { postTaskDiscussion } from "@/lib/chat/task-discussion";
 import { searchChat } from "@/lib/crm/chat-search";
 import { CrmError } from "@/lib/crm/errors";
 import { scopesForRole } from "@/lib/crm/scopes";
@@ -16,7 +18,8 @@ import { createWorkspace, workspaceActors } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { parseMentions } from "@/lib/docs/markdown";
 import { createDoc } from "@/lib/docs/store";
-import { DOC_MENTION_NAME, editableMentions, encodeMentions, MENTION_KINDS, mentionsIn, plainMentions, splitMentions, type Mention } from "@/lib/mentions";
+import { chipRangesIn, encodeChatMentions } from "@/lib/chat/compose";
+import { DOC_MENTION_NAME, editableMentions, encodeMentions, expandMentions, MENTION_KINDS, mentionsIn, namedMentions, plainMentions, safeDocMentions, splitMentions, type Mention } from "@/lib/mentions";
 import { pairMac } from "./agent-helpers";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
@@ -76,18 +79,43 @@ describe("doc references in mentions", () => {
     assert.deepEqual(parseMentions(`See ${docTag(id)}`), [], "a doc reference is never a Docs record mention");
   });
 
-  it("edits a message with docs under unique labels and saves the same body back", () => {
+  it("edits a message with docs under neutral labels and saves the same body back, repeats included", () => {
     const first = randomUUID();
     const second = randomUUID();
     const sam = randomUUID();
-    const body = `@[Sam](member:${sam}) ${docTag(first)} then ${docTag(second)}`;
-    const titles = new Map<string, string>([[first, "Plan"], [second, "Plan"]]);
-    const editable = editableMentions(body, (id) => titles.get(id));
-    assert.equal(editable.text, "@Sam @Plan then @Plan 2");
-    assert.equal(encodeMentions(editable.text, editable.mentions), body);
-    const unknown = editableMentions(body);
-    assert.equal(unknown.text, "@Sam @Doc then @Doc 2");
-    assert.equal(encodeMentions(unknown.text, unknown.mentions), body);
+    const body = `@[Sam](member:${sam}) ${docTag(first)} then ${docTag(second)} and ${docTag(first)} again`;
+    const editable = editableMentions(body);
+    assert.equal(editable.text, "@Sam @Doc then @Doc 2 and @Doc again");
+    assert.equal(editable.mentions.length, 3);
+    assert.equal(encodeChatMentions(editable.text, editable.mentions), body);
+    const titled = `@[Q3 pricing plan](doc:${first}) and @[Q3 pricing plan](DOC:${first.toUpperCase()})`;
+    assert.equal(plainMentions(`@[Q3 pricing plan](doc:${first})`), "@Doc");
+    assert.equal(plainMentions(safeDocMentions(titled)), "@Doc and @Doc");
+    assert.equal(safeDocMentions(titled), `${docTag(first)} and ${docTag(first)}`);
+    assert.doesNotMatch(namedMentions(titled.slice(0, titled.indexOf(" and"))), /Q3/);
+    assert.doesNotMatch(expandMentions(titled), /Q3 pricing plan \[doc/);
+  });
+
+  it("tokenises exactly what the composer chips: every repeat, never inside code, whatever the labels hold", () => {
+    const doc: Mention = { kind: "doc", id: randomUUID(), name: "Doc" };
+    const other: Mention = { kind: "doc", id: randomUUID(), name: "Doc 2" };
+    const odd: Mention = { kind: "contact", id: randomUUID(), name: "Ann `Bee` Co" };
+    const pieces = ["@Doc", "@Doc 2", "`@Doc`", "@Ann `Bee` Co", "**@Doc**", "x", "\n", "```\n@Doc\n```\n", "@Doc,", "`code` @Doc 2 `more`"];
+    let seed = 7;
+    const next = () => (seed = (seed * 48271) % 2147483647);
+    for (let round = 0; round < 400; round += 1) {
+      const text = Array.from({ length: 1 + (next() % 8) }, () => pieces[next() % pieces.length]).join(" ");
+      const mentions = [doc, other, odd];
+      const body = encodeChatMentions(text, mentions);
+      const chips = chipRangesIn(text, mentions);
+      assert.equal(mentionsIn(body).length, chips.length, text);
+      assert.equal(chipRangesIn(body, [doc, other]).length, 0, `no doc label survives: ${text}`);
+      const editable = editableMentions(body);
+      assert.equal(encodeChatMentions(editable.text, editable.mentions), body, `edit round trip: ${text}`);
+    }
+    assert.equal(encodeChatMentions("Read @Q3 pricing plan", [{ kind: "doc", id: doc.id, name: "Q3 pricing plan" }]), `Read ${docTag(doc.id)}`);
+    assert.equal(chipRangesIn("@Ann `Bee` Co and @Ann `Bee` Co", [odd]).length, 2);
+    assert.equal(chipRangesIn("`@Doc` and @Doc", [doc]).length, 1);
   });
 });
 
@@ -184,6 +212,41 @@ describe("doc references in discussions", () => {
     const hit = budget.hits.find((item) => item.conversationId === conversationId);
     assert.ok(hit);
     assert.doesNotMatch(`${hit.excerpt} ${hit.text ?? ""}`, new RegExp(privateDoc.title));
+  });
+
+  it("stores every doc reference as the neutral token from every writer, so no title reaches the database", async () => {
+    const task = await taskFor("Price the Zebrafinch deal");
+    const { conversationId } = await openDiscussion(mark, { kind: "task", id: task.id });
+    const before = await tablesHolding(privateDoc.title);
+    const titled = `@[${privateDoc.title}](doc:${privateDoc.id})`;
+    const shouted = `@[${privateDoc.title}](DOC:${privateDoc.id.toUpperCase()})`;
+    const composed = encodeChatMentions(`See @${privateDoc.title}`, [{ kind: "doc", id: privateDoc.id, name: privateDoc.title }]);
+    const viaComposer = await postFromWeb(mark, { conversationId, body: composed, format: "markdown", clientKey: randomUUID() });
+    assert.equal(viaComposer.message.body, `See ${docTag(privateDoc.id)}`);
+    const direct = await postMessage(mark, { conversationId, body: `Raw ${titled} and ${shouted}`, format: "markdown" });
+    assert.equal(direct.message.body, `Raw ${docTag(privateDoc.id)} and ${docTag(privateDoc.id)}`);
+    const tool = await postTaskDiscussion(mark, { taskId: task.id, text: `Tool ${titled}` }, { mentions: "tag" });
+    assert.equal(tool.message.text, `Tool ${docTag(privateDoc.id)}`);
+    const edited = await editMessage(mark, direct.message.id, `Edited ${titled}`);
+    assert.equal(edited.body, `Edited ${docTag(privateDoc.id)}`);
+    const room = await createRoom(mark, { name: "Zebrafinch room", memberIds: [sam.userId] });
+    await assert.rejects(
+      scheduleMessage(mark, { id: randomUUID(), conversationId: room.id, body: `Later ${titled}`, format: "markdown", sendAt: new Date(Date.now() + 3_600_000).toISOString() }),
+      refused(new RegExp(DOC_ELSEWHERE)),
+    );
+    await chatWorkSettled();
+    assert.deepEqual(await tablesHolding(privateDoc.title), before);
+    const search = await searchChat(sam, { text: "Zebrafinch acquisition" });
+    assert.equal(search.hits.length, 0);
+  });
+
+  it("checks doc tokens with the same parser that resolves them, inside code and in any case", async () => {
+    const task = await taskFor("Check Zebrafinch code refs");
+    const { conversationId } = await openDiscussion(sam, { kind: "task", id: task.id });
+    await assert.rejects(postMessage(sam, { conversationId, body: `\`${docTag(privateDoc.id)}\``, format: "markdown" }), refused(new RegExp(DOC_NOT_FOUND)));
+    await assert.rejects(postMessage(sam, { conversationId, body: `@[x](DOC:${privateDoc.id.toUpperCase()})`, format: "markdown" }), refused(new RegExp(DOC_NOT_FOUND)));
+    const many = Array.from({ length: DOC_REFERENCE_MAX + 1 }, () => docTag(randomUUID())).join(" ");
+    await assert.rejects(postMessage(sam, { conversationId, body: `\`\`\`\n${many}\n\`\`\``, format: "markdown" }), refused(new RegExp(DOC_TOO_MANY.replace(/[.]/g, "\\."))));
   });
 
   it("names a doc to whoever reads the discussion for the agent only when they can read it", async () => {

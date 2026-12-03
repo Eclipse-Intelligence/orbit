@@ -30,7 +30,6 @@ import { canSaveMessage } from "@/lib/chat/saved";
 import { isLocal } from "@/lib/chat/timeline";
 import type { ChatMessage } from "@/lib/chat/types";
 import { editableMentions, plainMentions, ROOM_MENTION_MAX_MEMBERS, type Mention } from "@/lib/mentions";
-import { knownDocTitle } from "@/components/chat/doc-titles";
 import { cn } from "@/lib/utils";
 import { useChatShare } from "@/stores/chat-share-store";
 import AlertIcon from "@/public/assets/images/companies/sidebar/alert-triangle.svg";
@@ -78,7 +77,7 @@ function EditBox({ message, pane, onDone }: { message: ChatMessage; pane: ChatPa
     onDone();
     window.setTimeout(() => focusComposer(from), 0);
   };
-  const [initial] = useState(() => editableMentions(message.body, knownDocTitle));
+  const [initial] = useState(() => editableMentions(message.body));
   const [value, setValue] = useState(initial.text);
   const [mentions, setMentions] = useState<Mention[]>(initial.mentions);
   const [saving, setSaving] = useState(false);
@@ -103,6 +102,7 @@ function EditBox({ message, pane, onDone }: { message: ChatMessage; pane: ChatPa
         placeholder="Message"
         label="Edit message"
         submitVerb="save"
+        conversationId={message.conversationId}
         scope={pane === "room" && !discussion ? "room" : "thread"}
         roomMention={roomMention}
         autoFocus

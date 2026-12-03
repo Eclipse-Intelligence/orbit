@@ -1,5 +1,5 @@
 import { codeRanges, fenceRangeAt, insideCodeFence, type FormatKind } from "@/lib/chat/markdown";
-import type { Mention } from "@/lib/mentions";
+import { mentionToken, type Mention } from "@/lib/mentions";
 
 export type TextEdit = { start: number; end: number; text: string; selectionStart: number; selectionEnd: number };
 
@@ -143,27 +143,44 @@ function insideAny(ranges: { start: number; end: number }[], start: number, end:
   return ranges.some((range) => start < range.end && end > range.start);
 }
 
-function mentionToken(mention: Mention) {
-  return `@[${mention.name.replace(/[[\]\n]/g, " ").trim()}](${mention.kind}:${mention.id})`;
+export function labelRangesIn<T extends { name: string }>(text: string, labels: T[]) {
+  const found: { from: number; to: number; tag: T }[] = [];
+  for (const tag of labels) {
+    if (!tag.name) continue;
+    const label = `@${tag.name}`;
+    for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + label.length)) found.push({ from: at, to: at + label.length, tag });
+  }
+  found.sort((left, right) => left.from - right.from || right.to - left.to);
+  const kept: typeof found = [];
+  for (const item of found) if (!kept.length || item.from >= kept[kept.length - 1].to) kept.push(item);
+  return kept;
+}
+
+export function chipRangesIn<T extends { name: string }>(text: string, labels: T[]) {
+  const ranges = labelRangesIn(text, labels);
+  if (!text.includes("`")) return ranges;
+  let masked = text;
+  for (const range of ranges) masked = `${masked.slice(0, range.from)}@${"x".repeat(range.to - range.from - 1)}${masked.slice(range.to)}`;
+  const code = codeRanges(masked).map((range) => ({ start: range.start, end: range.end }));
+  return ranges.filter((range) => !insideAny(code, range.from, range.to));
 }
 
 export function encodeChatMentions(text: string, mentions: Mention[]) {
-  const code = codeRanges(text);
-  const claimed: { start: number; end: number; token: string }[] = [];
-  const used = new Set<string>();
-  for (const mention of [...mentions].sort((left, right) => right.name.length - left.name.length)) {
-    const key = `${mention.kind}:${mention.id}`;
-    if (used.has(key)) continue;
-    const label = `@${mention.name}`;
-    let index = text.indexOf(label);
-    while (index >= 0 && (insideAny(code, index, index + label.length) || insideAny(claimed, index, index + label.length))) index = text.indexOf(label, index + 1);
-    if (index < 0) continue;
-    claimed.push({ start: index, end: index + label.length, token: mentionToken(mention) });
-    used.add(key);
+  const unique = mentions.filter((mention, index) => mentions.findIndex((other) => other.kind === mention.kind && other.id.toLowerCase() === mention.id.toLowerCase() && other.name === mention.name) === index);
+  const byLabel = new Map<string, Mention[]>();
+  for (const mention of unique) byLabel.set(mention.name, [...(byLabel.get(mention.name) ?? []), mention]);
+  const labels = [...byLabel.keys()].map((name) => ({ name }));
+  const seen = new Map<string, number>();
+  let output = "";
+  let last = 0;
+  for (const range of chipRangesIn(text, labels)) {
+    const choices = byLabel.get(range.tag.name)!;
+    const count = seen.get(range.tag.name) ?? 0;
+    seen.set(range.tag.name, count + 1);
+    output += `${text.slice(last, range.from)}${mentionToken(choices[Math.min(count, choices.length - 1)])}`;
+    last = range.to;
   }
-  let output = text;
-  for (const span of claimed.sort((left, right) => right.start - left.start)) output = `${output.slice(0, span.start)}${span.token}${output.slice(span.end)}`;
-  return output;
+  return output + text.slice(last);
 }
 
 export function applyEdit(value: string, edit: TextEdit) {

@@ -1,4 +1,4 @@
-import { mentionsIn, mentionsRoom, type Mention, type TagKind } from "@/lib/mentions";
+import { DOC_MENTION_NAME, mentionsIn, mentionsRoom, type Mention, type TagKind } from "@/lib/mentions";
 import { trimUrl } from "@/lib/text-links";
 
 export type ChatFormat = "plain" | "markdown";
@@ -60,7 +60,8 @@ function stickyMatch(pattern: RegExp, src: string, at: number) {
 function mentionAt(src: string, at: number, to: number) {
   const found = stickyMatch(MENTION, src, at);
   if (!found || at + found[0].length > to) return null;
-  return { end: at + found[0].length, mention: { name: found[1], kind: found[2] as TagKind, id: found[3] } };
+  const kind = found[2] as TagKind;
+  return { end: at + found[0].length, mention: { name: kind === "doc" ? DOC_MENTION_NAME : found[1], kind, id: found[3] } };
 }
 
 function codeSpanAt(src: string, at: number, to: number) {

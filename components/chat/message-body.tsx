@@ -19,15 +19,15 @@ const BODY = "chat-body text-foreground text-[14px] leading-[22px] whitespace-pr
 
 type Viewer = { viewerId: string; names?: Map<string, string>; everyone?: boolean; conversationId?: string | null };
 
-function DocMention({ id, conversationId }: { id: string; conversationId?: string | null }) {
-  const found = useDocTitle(conversationId, id);
+function DocMention({ id, viewer }: { id: string; viewer: Viewer }) {
+  const found = useDocTitle(viewer.viewerId, viewer.conversationId, id);
   if (found.state === "readable") return <MentionChip spec={{ kind: "doc", name: found.title }} href={pageHref(id)} title={chipTitle({ kind: "doc", name: found.title })} />;
   if (found.state === "unavailable") return <MentionChip spec={{ kind: "doc", name: DOC_UNAVAILABLE, unavailable: true }} title="You can't open this doc" />;
   return <MentionChip spec={{ kind: "doc", name: DOC_MENTION_NAME }} />;
 }
 
 function Tag({ mention, viewer }: { mention: Mention; viewer: Viewer }) {
-  if (mention.kind === "doc") return <DocMention id={mention.id} conversationId={viewer.conversationId} />;
+  if (mention.kind === "doc") return <DocMention id={mention.id} viewer={viewer} />;
   if (mention.kind === "member") {
     const agent = isAgentMentionId(mention.id);
     const name = agent ? ORBIT_AGENT_NAME : (viewer.names?.get(mention.id.toLowerCase()) ?? mention.name);

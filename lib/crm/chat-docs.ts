@@ -1,4 +1,3 @@
-import { formatMentions, type ChatFormat } from "@/lib/chat/markdown";
 import type { ChatSubject } from "@/lib/chat/types";
 import { withActor } from "@/lib/crm/context";
 import { CrmError } from "@/lib/crm/errors";
@@ -57,8 +56,8 @@ export async function docMentionTitles(actor: UserActor, conversationId: unknown
   return result;
 }
 
-export async function checkDocMentionsInDb(db: Db, actor: UserActor, conversation: ConversationScope, body: string, format: ChatFormat, before: string[] = []) {
-  const ids = docIdsIn(body, format);
+export async function checkDocMentionsInDb(db: Db, actor: UserActor, conversation: ConversationScope, body: string, before: string[] = []) {
+  const ids = docMentionIds(body);
   if (ids.length > DOC_REFERENCE_MAX) throw new CrmError("invalid_input", DOC_TOO_MANY, 400, { field: "body" });
   const kept = new Set(before.map((id) => id.toLowerCase()));
   const fresh = ids.filter((id) => !kept.has(id));
@@ -66,10 +65,6 @@ export async function checkDocMentionsInDb(db: Db, actor: UserActor, conversatio
   if (conversation.kind !== "task" && conversation.kind !== "doc") throw new CrmError("invalid_input", DOC_ELSEWHERE, 400, { field: "body" });
   const found = await readableDocsInDb(db, actor, conversation.subject_workspace_id, fresh);
   if (found.size < fresh.length) throw new CrmError("invalid_input", DOC_NOT_FOUND, 400, { field: "body" });
-}
-
-export function docIdsIn(body: string, format: ChatFormat) {
-  return [...new Set(formatMentions(body, format).flatMap((mention) => (mention.kind === "doc" && isUuid(mention.id) ? [mention.id.toLowerCase()] : [])))];
 }
 
 export function agentDocText(title: string, id: string) {

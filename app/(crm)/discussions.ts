@@ -151,14 +151,14 @@ export async function taskTaggedAction(taskId: string): Promise<{ tagged?: strin
   }
 }
 
-export async function docMentionTitlesAction(conversationId: string, ids: string[]): Promise<{ titles?: Record<string, string | null>; error?: string }> {
+export async function docMentionTitlesAction(conversationId: string, ids: string[]): Promise<{ titles?: Record<string, string | null> }> {
   const actor = await getUserActor();
-  if (!actor) return { error: SESSION_ENDED };
+  if (!actor) return {};
   try {
     return { titles: await docMentionTitles(actor, conversationId, ids) };
   } catch (error) {
     if (!(error instanceof CrmError)) console.error("Reading doc references failed", error);
-    return { error: "Couldn't load the docs. Try again." };
+    return {};
   }
 }
 
