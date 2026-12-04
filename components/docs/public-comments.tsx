@@ -24,6 +24,7 @@ const WIDE_QUERY = "(min-width: 1100px)";
 const GAP = 8;
 const GROUP_GAP = 24;
 const FALLBACK_HEIGHT = 140;
+const MARGIN_SHIFT = "max(0px, calc(680px + 46em - 100%))";
 const HIGHLIGHTS = ["doc-comment", "doc-comment-active", "doc-comment-draft"];
 const FOCUS_CLASSES = ["rounded-md", "outline-none", "focus-visible:ring-2", "focus-visible:ring-ring/60"];
 const ORPHANED: AnchorMatch = { status: "orphaned" };
@@ -178,6 +179,7 @@ export default function PublicComments({ token, children }: { token: string; chi
   const orphans = useMemo(() => placed.filter((item) => item.match.status !== "found"), [placed]);
   const resolved = useMemo(() => threads.filter((thread) => thread.root.resolved), [threads]);
   const openCount = anchored.length + orphans.length;
+  const marginInUse = Boolean(draft) || openCount > 0 || resolved.length > 0 || Boolean(loadError);
 
   useLayoutEffect(() => {
     if (!map) return;
@@ -469,47 +471,49 @@ export default function PublicComments({ token, children }: { token: string; chi
 
   return (
     <div ref={wrapperRef} data-doc-comments className="relative mx-auto flex w-full justify-center" onMouseLeave={() => setHovered(null)}>
-      <article
-        ref={articleRef}
-        onMouseMove={onPointerMove}
-        onClick={onArticleClick}
-        onFocus={onArticleFocus}
-        onKeyDown={onArticleKey}
-        className="note-surface flex w-full max-w-[46em] min-w-0 flex-col gap-4 px-4 pt-8 pb-20 md:px-6 md:pt-14"
-      >
-        {children}
-      </article>
-      <aside ref={asideRef} aria-label="Comments" className="relative ml-6 hidden w-[300px] shrink-0 min-[1100px]:block">
-        {wide && (
-          <>
-            {slots.map((slot) => {
-              const top = stacked.get(slot.key) ?? slot.top;
-              if (slot.key === "draft") {
-                return (
-                  <Measured key="draft" id="draft" top={top} onHeight={onHeight}>
-                    {draftCard}
+      <div style={{ marginRight: wide && marginInUse ? MARGIN_SHIFT : undefined }} className="ease-power3-out relative w-full max-w-[46em] min-w-0 transition-[margin] duration-200 motion-reduce:transition-none">
+        <article
+          ref={articleRef}
+          onMouseMove={onPointerMove}
+          onClick={onArticleClick}
+          onFocus={onArticleFocus}
+          onKeyDown={onArticleKey}
+          className="note-surface flex w-full min-w-0 flex-col gap-4 px-4 pt-8 pb-20 md:px-6 md:pt-14"
+        >
+          {children}
+        </article>
+        <aside ref={asideRef} aria-label="Comments" className={marginInUse ? "absolute inset-y-0 left-[calc(100%+24px)] hidden w-[300px] min-[1100px]:block" : "hidden"}>
+          {wide && (
+            <>
+              {slots.map((slot) => {
+                const top = stacked.get(slot.key) ?? slot.top;
+                if (slot.key === "draft") {
+                  return (
+                    <Measured key="draft" id="draft" top={top} onHeight={onHeight}>
+                      {draftCard}
+                    </Measured>
+                  );
+                }
+                const item = anchored.find((entry) => entry.thread.root.id === slot.key);
+                return item ? (
+                  <Measured key={slot.key} id={slot.key} top={top} onHeight={onHeight}>
+                    {card(item, false)}
                   </Measured>
-                );
-              }
-              const item = anchored.find((entry) => entry.thread.root.id === slot.key);
-              return item ? (
-                <Measured key={slot.key} id={slot.key} top={top} onHeight={onHeight}>
-                  {card(item, false)}
-                </Measured>
-              ) : null;
-            })}
-            <div className="absolute right-0 left-0 flex flex-col gap-4" style={{ top: stackEnd + (stackEnd > 0 ? GROUP_GAP : 0) }}>
-              {orphanBlock}
-              {resolvedBlock}
-              {loadError && (
-                <p role="alert" className="caption-style text-danger">
-                  {loadError}
-                </p>
-              )}
-            </div>
-          </>
-        )}
-      </aside>
+                ) : null;
+              })}
+              <div className="absolute right-0 left-0 flex flex-col gap-4" style={{ top: stackEnd + (stackEnd > 0 ? GROUP_GAP : 0) }}>
+                {orphanBlock}
+                {resolvedBlock}
+                {loadError && (
+                  <p role="alert" className="caption-style text-danger">
+                    {loadError}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+        </aside>
+      </div>
       {hovered && !draft && (
         <Button
           type="button"
