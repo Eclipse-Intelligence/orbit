@@ -2,7 +2,6 @@ import Link from "next/link";
 import Tag from "@/components/_ui/tag";
 import { ColumnBarChart, HorizontalComparisonBars, KpiCard, Panel } from "@/components/analytics/charts";
 import {
-  formatCurrencyAmount,
   formatDaysShort,
   formatDurationShort,
   formatMoneyTotals,
@@ -25,21 +24,18 @@ export default function OverviewTab({
   const signDelta = formatRateDelta(proposals.signRate, proposals.previousSignRate);
   const replyDelta = formatRateDelta(campaigns.replyRate, campaigns.previousReplyRate);
 
-  const primaryCurrency = primaryCurrencyOf([...pipeline.wonValue, ...pipeline.openValue]);
+  const primaryCurrency = primaryCurrencyOf(pipeline.wonValue);
+  const hasMoneyTrend = pipeline.wonValue.length > 0;
   const wonPoints = pipeline.trend.map((point) => {
     const amount = point.wonValue.find((item) => item.currency === primaryCurrency)?.amount ?? 0;
-    const labelValue = amount > 0 ? formatCurrencyAmount(amount, primaryCurrency, true) : `${point.wonCount} won`;
+    const value = point.wonValue.length > 0 ? ` (${formatMoneyTotals(point.wonValue)})` : "";
     return {
       key: point.key,
       label: point.label,
-      primary: amount > 0 ? amount : point.wonCount,
-      title: `${point.label}: ${point.wonCount} won (${labelValue}), ${point.lostCount} lost`,
+      primary: hasMoneyTrend ? amount : point.wonCount,
+      title: `${point.label}: ${point.wonCount} won${value}, ${point.lostCount} lost`,
     };
   });
-
-  const hasMoneyTrend = pipeline.trend.some((point) =>
-    point.wonValue.some((item) => item.currency === primaryCurrency && item.amount > 0),
-  );
 
   const proposalPoints = proposals.trend.map((point) => ({
     key: point.key,
@@ -48,6 +44,10 @@ export default function OverviewTab({
     secondary: point.signed,
     title: `${point.label}: ${point.sent} sent, ${point.opened} opened, ${point.signed} signed`,
   }));
+
+  const openedInPeriod = proposals.trend.reduce((sum, point) => sum + point.opened, 0);
+  const signedInPeriod = proposals.trend.reduce((sum, point) => sum + point.signed, 0);
+  const inPipeline = pipeline.name ? ` · ${pipeline.name}` : "";
 
   const tabRows = proposals.topTabs.map((item) => ({
     id: item.label,
@@ -62,38 +62,34 @@ export default function OverviewTab({
     ...(campaigns.needsReplyCount > 0
       ? [`${campaigns.needsReplyCount} campaign ${campaigns.needsReplyCount === 1 ? "reply" : "replies"} waiting`]
       : []),
-    `${pipeline.stalledCount} stalled ${pipeline.stalledCount === 1 ? "opportunity" : "opportunities"}`,
+    `${pipeline.stalledCount} stalled ${pipeline.stalledCount === 1 ? "opportunity" : "opportunities"}${pipeline.name ? ` in ${pipeline.name}` : ""}`,
   ];
 
   return (
     <div className="flex flex-col gap-6">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         <KpiCard
-          label="Open pipeline"
+          label={`Open pipeline${inPipeline}`}
           value={formatMoneyTotals(pipeline.openValue, true)}
           detail={`${pipeline.openCount} open · Weighted ${formatMoneyTotals(pipeline.weightedValue, true)}`}
         />
         <KpiCard
-          label={`Won (${scope.rangeLabel.toLowerCase()})`}
+          label={`Won (${scope.rangeLabel.toLowerCase()})${inPipeline}`}
           value={formatMoneyTotals(pipeline.wonValue, true)}
           detail={`${pipeline.wonCount} won, ${pipeline.lostCount} lost`}
           tone={pipeline.wonCount > 0 ? "success" : "default"}
         />
         <KpiCard
-          label="Win rate"
+          label={`Win rate${inPipeline}`}
           value={formatPercent(pipeline.winRate)}
           detail={pipeline.medianCycleDays !== null ? `Median cycle ${formatDaysShort(pipeline.medianCycleDays)}` : undefined}
           delta={winDelta}
           tone={pipeline.winRate !== null && pipeline.winRate >= 0.35 ? "success" : "default"}
         />
         <KpiCard
-          label="Campaign replies"
-          value={campaigns.repliedCount.toLocaleString("en-GB")}
-          detail={
-            campaigns.contactedCount > 0
-              ? `${formatPercent(campaigns.replyRate)} of ${campaigns.contactedCount.toLocaleString("en-GB")} contacted${campaigns.needsReplyCount > 0 ? ` · ${campaigns.needsReplyCount} waiting` : ""}`
-              : `${campaigns.activeCampaigns} active ${campaigns.activeCampaigns === 1 ? "campaign" : "campaigns"}`
-          }
+          label="Campaign reply rate"
+          value={formatPercent(campaigns.replyRate)}
+          detail={`${campaigns.repliedCount.toLocaleString("en-GB")} of ${campaigns.contactedCount.toLocaleString("en-GB")} contacted${campaigns.needsReplyCount > 0 ? ` · ${campaigns.needsReplyCount} waiting` : ""}`}
           delta={replyDelta}
           tone={campaigns.repliedCount > 0 ? "success" : "default"}
         />
@@ -118,7 +114,7 @@ export default function OverviewTab({
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel
-          title={hasMoneyTrend ? `Won value (${primaryCurrency})` : "Won opportunities"}
+          title={`${hasMoneyTrend ? `Won value (${primaryCurrency})` : "Won opportunities"}${inPipeline}`}
           trailing={<span className="caption-style text-subtle">{scope.rangeLabel}</span>}
           caption="Based on when opportunities reached a won stage."
         >
@@ -126,7 +122,7 @@ export default function OverviewTab({
             points={wonPoints}
             primaryLabel={hasMoneyTrend ? `Won (${primaryCurrency})` : "Won"}
             primaryClass="bg-trend"
-            ariaLabel={`${scope.rangeLabel}: ${pipeline.wonCount} won opportunities`}
+            ariaLabel={`${scope.rangeLabel}: ${pipeline.wonCount} won${hasMoneyTrend ? ` (${formatMoneyTotals(pipeline.wonValue)})` : ""}`}
             emptyLabel="No won opportunities in this period."
           />
         </Panel>
@@ -134,7 +130,7 @@ export default function OverviewTab({
         <Panel
           title="Proposal activity"
           trailing={<span className="caption-style text-subtle">{scope.rangeLabel}</span>}
-          caption="First opens overlaid with signed documents."
+          caption="First opens and signatures, by the date they happened."
         >
           <ColumnBarChart
             points={proposalPoints}
@@ -142,7 +138,7 @@ export default function OverviewTab({
             secondaryLabel="Signed"
             primaryClass="bg-foreground/25"
             secondaryClass="bg-trend"
-            ariaLabel={`${scope.rangeLabel}: ${proposals.openedCount} opened, ${proposals.signedCount} signed`}
+            ariaLabel={`${scope.rangeLabel}: ${openedInPeriod} first opened, ${signedInPeriod} signed`}
             emptyLabel="No proposal activity in this period."
           />
         </Panel>
@@ -156,7 +152,7 @@ export default function OverviewTab({
               Full proposal analytics
             </Link>
           }
-          caption="Average client dwell time per tab across active proposals."
+          caption="Average client reading time by tab in this period, whenever sent."
         >
           <HorizontalComparisonBars rows={tabRows} primaryClass="bg-primary" />
         </Panel>

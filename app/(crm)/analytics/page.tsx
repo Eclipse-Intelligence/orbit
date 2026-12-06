@@ -3,12 +3,13 @@ import AnalyticsScreen from "@/components/analytics/analytics-screen";
 import { getCampaignAnalytics } from "@/lib/analytics/campaigns";
 import { getGrowthAnalytics } from "@/lib/analytics/growth";
 import { getOverviewAnalytics } from "@/lib/analytics/overview";
-import { getPipelineAnalytics } from "@/lib/analytics/pipeline";
+import { getPipelineAnalytics, resolveAnalyticsMember } from "@/lib/analytics/pipeline";
 import { getProposalAnalytics } from "@/lib/analytics/proposals";
 import { parseAnalyticsTab } from "@/lib/analytics/scope";
 import { getSystemsAnalytics } from "@/lib/analytics/systems";
 import { getWorkAnalytics } from "@/lib/analytics/work";
 import { getUserActor } from "@/lib/auth/user";
+import { isUuid } from "@/lib/crm/mutate";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -31,7 +32,8 @@ export default async function AnalyticsPage({
   const tab = parseAnalyticsTab(firstParam(resolved.tab));
   const range = firstParam(resolved.range);
   const member = firstParam(resolved.member);
-  const pipelineId = firstParam(resolved.pipeline);
+  const requestedPipeline = firstParam(resolved.pipeline);
+  const pipelineId = requestedPipeline && isUuid(requestedPipeline) ? requestedPipeline : null;
   const channel = firstParam(resolved.channel);
 
   const viewer = {
@@ -51,6 +53,8 @@ export default async function AnalyticsPage({
         tab={tab}
         scope={data.scope}
         members={data.scope.canFilterMembers ? members : []}
+        member={data.scope.memberFilter}
+        pipelineId={pipelineId}
         overview={null}
         pipeline={data}
         proposals={null}
@@ -70,6 +74,8 @@ export default async function AnalyticsPage({
         tab={tab}
         scope={data.scope}
         members={data.scope.canFilterMembers ? members : []}
+        member={data.scope.memberFilter}
+        pipelineId={pipelineId}
         overview={null}
         pipeline={null}
         proposals={data}
@@ -89,6 +95,8 @@ export default async function AnalyticsPage({
         tab={tab}
         scope={data.scope}
         members={data.scope.canFilterMembers ? members : []}
+        member={data.scope.memberFilter}
+        pipelineId={pipelineId}
         overview={null}
         pipeline={null}
         proposals={null}
@@ -108,6 +116,8 @@ export default async function AnalyticsPage({
         tab={tab}
         scope={data.scope}
         members={data.scope.canFilterMembers ? members : []}
+        member={data.scope.memberFilter}
+        pipelineId={pipelineId}
         overview={null}
         pipeline={null}
         proposals={null}
@@ -121,12 +131,15 @@ export default async function AnalyticsPage({
 
   if (tab === "work") {
     const { data } = await getWorkAnalytics(user, { range });
+    const carriedMember = await resolveAnalyticsMember(user, member);
     return (
       <AnalyticsScreen
         viewer={viewer}
         tab={tab}
         scope={data.scope}
         members={[]}
+        member={carriedMember}
+        pipelineId={pipelineId}
         overview={null}
         pipeline={null}
         proposals={null}
@@ -146,6 +159,8 @@ export default async function AnalyticsPage({
         tab={tab}
         scope={data.scope}
         members={data.scope.canFilterMembers ? members : []}
+        member={data.scope.memberFilter}
+        pipelineId={pipelineId}
         overview={null}
         pipeline={null}
         proposals={null}
@@ -164,6 +179,8 @@ export default async function AnalyticsPage({
       tab="overview"
       scope={data.scope}
       members={data.scope.canFilterMembers ? members : []}
+      member={data.scope.memberFilter}
+      pipelineId={pipelineId}
       overview={data}
       pipeline={null}
       proposals={null}

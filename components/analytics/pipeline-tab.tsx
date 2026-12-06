@@ -19,6 +19,7 @@ export default function PipelineTab({
   onSelectPipeline: (pipelineId: string) => void;
 }) {
   const winDelta = formatRateDelta(data.winRate, data.previousWinRate);
+  const stalledRule = `Quiet ${data.stalledDays}+ days${data.scope.memberFilter === "me" ? ", no task due" : ""}`;
   const openStages = data.stages.filter((stage) => !stage.isWon && !stage.isLost);
 
   const conversionRows = openStages.map((stage) => ({
@@ -85,9 +86,9 @@ export default function PipelineTab({
         />
         <KpiCard
           label="Stalled"
-          value={String(data.stalled.length)}
-          detail={`Quiet ${data.stalledDays}+ days, no task due`}
-          tone={data.stalled.length > 0 ? "warning" : "success"}
+          value={data.stalledCount.toLocaleString("en-GB")}
+          detail={stalledRule}
+          tone={data.stalledCount > 0 ? "warning" : "success"}
         />
       </div>
 
@@ -206,7 +207,10 @@ export default function PipelineTab({
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2>Stalled opportunities</h2>
-          <span className="caption-style text-subtle">Quiet {data.stalledDays}+ days with no task due</span>
+          <span className="caption-style text-subtle">
+            {data.stalledCount > data.stalled.length ? `${data.stalled.length} of ${data.stalledCount.toLocaleString("en-GB")} · ` : ""}
+            {stalledRule}
+          </span>
         </div>
         {data.stalled.length === 0 ? (
           <div className="border-border bg-surface-panel rounded-lg border px-4 py-6">

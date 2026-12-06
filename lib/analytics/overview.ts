@@ -68,6 +68,7 @@ export async function getOverviewAnalytics(
       });
     }
 
+    const ownView = scope.memberFilter === "me";
     for (const deal of pipeline.stalled.slice(0, 6)) {
       const valueNum = deal.value ? Number(deal.value) : 0;
       attention.push({
@@ -77,7 +78,7 @@ export async function getOverviewAnalytics(
         href: deal.href,
         companyName: deal.companyName ?? "Company",
         companyHref: companyHref(deal.companyId),
-        signal: `${deal.daysQuiet}d quiet in ${deal.stageName}, no task due`,
+        signal: `${deal.daysQuiet}d quiet in ${deal.stageName}${ownView ? ", no task due" : ""}`,
         valueLabel: valueNum > 0 ? formatCurrencyAmount(valueNum, deal.currency) : "No value",
         ownerName: deal.ownerName,
         urgency: deal.daysQuiet >= 14 ? "high" : "medium",
@@ -85,9 +86,12 @@ export async function getOverviewAnalytics(
       });
     }
 
+    const salesPipelines = pipeline.pipelines.filter((item) => item.kind === "sales");
+
     const data: OverviewAnalytics = {
       scope,
       pipeline: {
+        name: salesPipelines.length > 1 ? (pipeline.selectedPipeline?.name ?? null) : null,
         openCount: pipeline.openCount,
         openValue: pipeline.openValue,
         weightedValue: pipeline.weightedValue,
@@ -98,7 +102,7 @@ export async function getOverviewAnalytics(
         wonValue: pipeline.wonValue,
         previousWonValue: pipeline.previousWonValue,
         medianCycleDays: pipeline.medianCycleDays,
-        stalledCount: pipeline.stalled.length,
+        stalledCount: pipeline.stalledCount,
         trend: pipeline.trend,
       },
       proposals: {

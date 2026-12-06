@@ -26,13 +26,13 @@ export function KpiCard({
 }) {
   return (
     <div className="border-border bg-surface-panel flex min-w-0 flex-col gap-1 rounded-lg border px-3.5 py-3">
-      <span className="caption-style text-subtle truncate">{label}</span>
+      <span className="caption-style text-subtle wrap-anywhere">{label}</span>
       <span className={cn("text-[20px] leading-tight font-medium tracking-[-0.02em] tabular-nums", VALUE_TONES[tone])}>
         {value}
       </span>
       {(detail || delta) && (
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          {detail && <span className="caption-style text-subtle truncate">{detail}</span>}
+          {detail && <span className="caption-style text-subtle min-w-0 wrap-anywhere">{detail}</span>}
           {delta && (
             <span
               className={cn(
@@ -129,20 +129,15 @@ export function ColumnBarChart({
           </span>
         )}
       </div>
-      <div role="img" aria-label={ariaLabel} className="flex h-28 items-end gap-[3px] pt-1 sm:h-32">
+      <div role="img" aria-label={ariaLabel} className="flex h-28 items-end gap-[2px] pt-1 sm:h-32 sm:gap-1">
         {points.map((point) => {
           const primaryPct = point.primary > 0 ? Math.max((point.primary / maxVal) * 100, 4) : 0;
-          const secondaryPct = point.secondary && point.secondary > 0 ? Math.max((point.secondary / maxVal) * 100, 5) : 0;
+          const secondaryPct = point.secondary && point.secondary > 0 ? Math.max((point.secondary / maxVal) * 100, 4) : 0;
           return (
-            <span key={point.key} className="relative flex h-full flex-1 items-end" title={point.title}>
-              {primaryPct > 0 && (
-                <span className={cn("w-full rounded-[2px]", primaryClass)} style={{ height: `${primaryPct}%` }} />
-              )}
-              {secondaryPct > 0 && (
-                <span
-                  className={cn("absolute inset-x-0 bottom-0 rounded-[2px]", secondaryClass)}
-                  style={{ height: `${secondaryPct}%` }}
-                />
+            <span key={point.key} className="flex h-full min-w-0 flex-1 items-end" title={point.title}>
+              <span className={cn("min-w-0 flex-1 rounded-t-[2px]", primaryClass)} style={{ height: `${primaryPct}%` }} />
+              {secondaryLabel && (
+                <span className={cn("min-w-0 flex-1 rounded-t-[2px]", secondaryClass)} style={{ height: `${secondaryPct}%` }} />
               )}
             </span>
           );
@@ -153,6 +148,20 @@ export function ColumnBarChart({
         {midLabel && <span>{midLabel}</span>}
         <span>{lastLabel}</span>
       </div>
+      <details className="caption-style text-subtle">
+        <summary className="hit w-fit cursor-pointer rounded-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-ring/60">
+          Values
+        </summary>
+        <ul
+          tabIndex={0}
+          aria-label={`${ariaLabel}, values`}
+          className="mt-2 flex max-h-40 flex-col gap-1 overflow-y-auto rounded-sm tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        >
+          {points.map((point) => (
+            <li key={point.key}>{point.title}</li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }

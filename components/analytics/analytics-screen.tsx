@@ -52,8 +52,8 @@ function buildAnalyticsHref(params: {
   const search = new URLSearchParams();
   if (params.tab !== "overview") search.set("tab", params.tab);
   if (params.range !== "30d") search.set("range", params.range);
-  if (params.tab !== "work" && params.member && params.member !== "me") search.set("member", params.member);
-  if (params.tab === "pipeline" && params.pipelineId) search.set("pipeline", params.pipelineId);
+  if (params.member && params.member !== "me") search.set("member", params.member);
+  if (params.pipelineId) search.set("pipeline", params.pipelineId);
   if (params.tab === "campaigns" && params.channel && params.channel !== "all") search.set("channel", params.channel);
   const query = search.toString();
   return query ? `/analytics?${query}` : "/analytics";
@@ -64,6 +64,8 @@ export default function AnalyticsScreen({
   tab,
   scope,
   members,
+  member,
+  pipelineId,
   overview,
   pipeline,
   proposals,
@@ -76,6 +78,8 @@ export default function AnalyticsScreen({
   tab: AnalyticsTab;
   scope: ResolvedAnalyticsScope;
   members: AnalyticsMemberOption[];
+  member: string;
+  pipelineId: string | null;
   overview: OverviewAnalytics | null;
   pipeline: PipelineAnalytics | null;
   proposals: ProposalAnalytics | null;
@@ -85,7 +89,11 @@ export default function AnalyticsScreen({
   systems: SystemsAnalytics | null;
 }) {
   const router = useRouter();
-  const selectedPipelineId = pipeline?.selectedPipeline?.isDefault ? null : (pipeline?.selectedPipeline?.id ?? null);
+  const selectedPipelineId = !pipeline
+    ? pipelineId
+    : pipeline.selectedPipeline && !pipeline.selectedPipeline.isDefault
+      ? pipeline.selectedPipeline.id
+      : null;
   const selectedChannel = campaigns?.channelFilter ?? "all";
 
   function navigate(
@@ -100,7 +108,7 @@ export default function AnalyticsScreen({
     const target = buildAnalyticsHref({
       tab: next.tab ?? tab,
       range: next.range ?? scope.range,
-      member: next.member ?? scope.memberFilter,
+      member: next.member ?? member,
       pipelineId: next.pipelineId !== undefined ? next.pipelineId : selectedPipelineId,
       channel: next.channel !== undefined ? next.channel : selectedChannel,
     });
@@ -110,7 +118,8 @@ export default function AnalyticsScreen({
   const proposalsHref = buildAnalyticsHref({
     tab: "proposals",
     range: scope.range,
-    member: scope.memberFilter,
+    member,
+    pipelineId: selectedPipelineId,
   });
 
   const controls = (
@@ -124,7 +133,7 @@ export default function AnalyticsScreen({
           <NativeSelect
             aria-label="Filter by person"
             value={scope.memberFilter}
-            onChange={(event) => navigate({ member: event.target.value })}
+            onChange={(event) => navigate({ member: event.target.value, channel: "all" })}
             className="h-[30px] w-auto max-w-[12rem] py-0 text-[13px]"
           >
             <option value="me">{viewer.name} (You)</option>
@@ -155,7 +164,8 @@ export default function AnalyticsScreen({
                   href={buildAnalyticsHref({
                     tab: item,
                     range: scope.range,
-                    member: scope.memberFilter,
+                    member,
+                    pipelineId: selectedPipelineId,
                   })}
                   aria-current={tab === item ? "page" : undefined}
                   className={cn(

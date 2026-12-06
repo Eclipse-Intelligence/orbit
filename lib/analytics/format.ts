@@ -27,7 +27,7 @@ export function formatCurrencyAmount(amount: number, currency: string, compact =
   const symbol = CURRENCY_SYMBOLS[code];
   const absolute = Math.abs(amount);
   const sign = amount < 0 ? "-" : "";
-  if (compact && absolute >= 1_000_000) {
+  if (compact && absolute >= 999_500) {
     const scaled = (absolute / 1_000_000).toFixed(absolute >= 10_000_000 ? 0 : 1).replace(/\.0$/, "");
     return symbol ? `${sign}${symbol}${scaled}m` : `${sign}${scaled}m ${code}`;
   }
@@ -49,7 +49,8 @@ export function formatPercent(rate: number | null) {
   if (rate === null || !Number.isFinite(rate)) return "None";
   const value = rate * 100;
   if (value === 0) return "0%";
-  return value < 10 ? `${value.toFixed(1)}%` : `${Math.round(value)}%`;
+  if (value > 0 && value < 0.05) return "<0.1%";
+  return value < 9.95 ? `${value.toFixed(1)}%` : `${Math.round(value)}%`;
 }
 
 export function formatRateDelta(current: number | null, previous: number | null) {
@@ -64,12 +65,11 @@ export function formatRateDelta(current: number | null, previous: number | null)
 
 export function formatCountDelta(current: number, previous: number) {
   if (previous <= 0) return null;
-  const diff = current - previous;
-  if (diff === 0) return { text: "Flat vs prior", tone: "neutral" as const };
-  const pct = Math.round((diff / previous) * 100);
+  const pct = Math.round(((current - previous) / previous) * 100);
+  if (pct === 0) return { text: "Flat vs prior", tone: "neutral" as const };
   return {
     text: `${pct > 0 ? "+" : ""}${pct}% vs prior`,
-    tone: diff > 0 ? ("positive" as const) : ("negative" as const),
+    tone: pct > 0 ? ("positive" as const) : ("negative" as const),
   };
 }
 
