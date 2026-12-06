@@ -128,13 +128,12 @@ describe("systems and growth analytics count what really happened", () => {
     }
 
     const { enrichment } = await systems();
-    assert.equal(enrichment.totalLookups, 5);
-    assert.equal(enrichment.foundCount, 3);
+    assert.equal(enrichment.totalLookups, 6);
+    assert.equal(enrichment.foundCount, 4);
     const fields = Object.fromEntries(enrichment.fields.map((row) => [row.field, [row.lookups, row.found]]));
-    assert.deepEqual(fields, { email: [2, 1], linkedin: [1, 1], email_check: [2, 1] });
+    assert.deepEqual(fields, { email: [3, 2], linkedin: [1, 1], email_check: [2, 1] });
     const providers = Object.fromEntries(enrichment.providers.map((row) => [row.provider, [row.lookups, row.found]]));
-    const contextHit = profile.provider === "context" ? 1 : 0;
-    assert.deepEqual(providers, { Context: [3, contextHit], Hunter: [5 - contextHit, 3 - contextHit] });
+    assert.deepEqual(providers, { Context: [4, 1], Hunter: [5, 3] });
   });
 
   it("keeps skipped runs out of the rates, times work rather than waiting, and lists deleted workflows with runs", async () => {

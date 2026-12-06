@@ -198,19 +198,6 @@ export async function getSystemsAnalytics(
            and l.created_at <= $3::timestamptz
            and not (l.field = 'email_check' and coalesce(l.provider, '') in ('smartlead', 'heyreach'))
            and not (l.field = 'linkedin' and l.status = 'found' and jsonb_array_length(l.attempts) = 0)
-           and not (
-             l.field = 'email' and l.status = 'found' and jsonb_array_length(l.attempts) = 1
-             and exists (
-               select 1 from crm.enrichment_lookups searched
-               where searched.workspace_id = l.workspace_id
-                 and searched.record_type = l.record_type
-                 and searched.record_id = l.record_id
-                 and searched.field in ('linkedin', 'phone')
-                 and searched.attempts @> jsonb_build_array(jsonb_build_object('provider', l.provider))
-                 and searched.created_at > l.created_at
-                 and searched.created_at <= l.created_at + interval '2 seconds'
-             )
-           )
            ${lookupOwnerClause}`,
         lookupParams,
       )
