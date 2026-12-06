@@ -220,6 +220,7 @@ export type CampaignBreakdownRow = {
   replyRate: number | null;
   positive: number;
   opportunities: number;
+  lostOpportunities: number;
   opportunityValue: MoneyTotal[];
 };
 
@@ -279,6 +280,7 @@ export type CampaignAnalytics = {
   unsubscribedCount: number;
   attributedOpportunityCount: number;
   attributedWonCount: number;
+  attributedLostCount: number;
   attributedPipelineValue: MoneyTotal[];
   attributedWonValue: MoneyTotal[];
   needsReplyCount: number;
