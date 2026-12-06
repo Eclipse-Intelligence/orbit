@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { NativeSelect } from "@/components/_ui/native-select";
+import CampaignsTab from "@/components/analytics/campaigns-tab";
+import GrowthTab from "@/components/analytics/growth-tab";
 import OverviewTab from "@/components/analytics/overview-tab";
 import PipelineTab from "@/components/analytics/pipeline-tab";
 import ProposalsTab from "@/components/analytics/proposals-tab";
@@ -16,17 +18,22 @@ import {
   type AnalyticsMemberOption,
   type AnalyticsRange,
   type AnalyticsTab,
+  type CampaignAnalytics,
+  type GrowthAnalytics,
   type OverviewAnalytics,
   type PipelineAnalytics,
   type ProposalAnalytics,
   type ResolvedAnalyticsScope,
 } from "@/lib/analytics/types";
+import type { CampaignChannel } from "@/lib/campaigns/types";
 import { cn } from "@/lib/utils";
 
 const TAB_LABELS: Record<AnalyticsTab, string> = {
   overview: "Overview",
   pipeline: "Pipeline",
   proposals: "Proposals",
+  campaigns: "Campaigns",
+  growth: "Growth",
 };
 
 function buildAnalyticsHref(params: {
@@ -34,12 +41,14 @@ function buildAnalyticsHref(params: {
   range: AnalyticsRange;
   member: string;
   pipelineId?: string | null;
+  channel?: "all" | CampaignChannel;
 }) {
   const search = new URLSearchParams();
   if (params.tab !== "overview") search.set("tab", params.tab);
   if (params.range !== "30d") search.set("range", params.range);
   if (params.member && params.member !== "me") search.set("member", params.member);
   if (params.tab === "pipeline" && params.pipelineId) search.set("pipeline", params.pipelineId);
+  if (params.tab === "campaigns" && params.channel && params.channel !== "all") search.set("channel", params.channel);
   const query = search.toString();
   return query ? `/analytics?${query}` : "/analytics";
 }
@@ -52,6 +61,8 @@ export default function AnalyticsScreen({
   overview,
   pipeline,
   proposals,
+  campaigns,
+  growth,
 }: {
   viewer: Viewer;
   tab: AnalyticsTab;
@@ -60,16 +71,28 @@ export default function AnalyticsScreen({
   overview: OverviewAnalytics | null;
   pipeline: PipelineAnalytics | null;
   proposals: ProposalAnalytics | null;
+  campaigns: CampaignAnalytics | null;
+  growth: GrowthAnalytics | null;
 }) {
   const router = useRouter();
   const selectedPipelineId = pipeline?.selectedPipeline?.isDefault ? null : (pipeline?.selectedPipeline?.id ?? null);
+  const selectedChannel = campaigns?.channelFilter ?? "all";
 
-  function navigate(next: Partial<{ tab: AnalyticsTab; range: AnalyticsRange; member: string; pipelineId: string | null }>) {
+  function navigate(
+    next: Partial<{
+      tab: AnalyticsTab;
+      range: AnalyticsRange;
+      member: string;
+      pipelineId: string | null;
+      channel: "all" | CampaignChannel;
+    }>,
+  ) {
     const target = buildAnalyticsHref({
       tab: next.tab ?? tab,
       range: next.range ?? scope.range,
       member: next.member ?? scope.memberFilter,
       pipelineId: next.pipelineId !== undefined ? next.pipelineId : selectedPipelineId,
+      channel: next.channel !== undefined ? next.channel : selectedChannel,
     });
     router.push(target);
   }
@@ -109,7 +132,7 @@ export default function AnalyticsScreen({
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="mx-auto flex w-full max-w-[66em] flex-col gap-6 px-4 py-6 pb-24">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <nav aria-label="Analytics sections" className="flex items-center gap-1">
+            <nav aria-label="Analytics sections" className="flex flex-wrap items-center gap-1">
               {ANALYTICS_TABS.map((item) => (
                 <Link
                   key={item}
@@ -120,8 +143,10 @@ export default function AnalyticsScreen({
                   })}
                   aria-current={tab === item ? "page" : undefined}
                   className={cn(
-                    "ease-power3-out hit rounded-full px-3 py-1.5 text-[13.5px] transition-colors duration-150",
-                    tab === item ? "bg-secondary text-foreground" : "text-subtle hover:text-foreground",
+                    "ui-style rounded-full px-3 py-1.5 transition-colors",
+                    tab === item
+                      ? "bg-surface-active text-foreground"
+                      : "text-subtle hover:bg-surface-hover hover:text-foreground",
                   )}
                 >
                   {TAB_LABELS[item]}
@@ -129,14 +154,14 @@ export default function AnalyticsScreen({
               ))}
             </nav>
 
-            <div role="group" aria-label="Date range" className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Date range">
               {ANALYTICS_RANGES.map((item) => (
                 <Button
                   key={item}
                   variant={scope.range === item ? "secondary" : "ghost"}
                   size="sm"
-                  aria-pressed={scope.range === item}
                   onClick={() => navigate({ range: item })}
+                  aria-pressed={scope.range === item}
                 >
                   {RANGE_SHORT_LABELS[item]}
                 </Button>
@@ -144,20 +169,21 @@ export default function AnalyticsScreen({
             </div>
           </div>
 
-          {scope.canFilterMembers && scope.memberFilter !== "me" && (
-            <p role="status" className="caption-style text-subtle border-border bg-surface-panel rounded-lg border px-3.5 py-2">
-              Showing shared CRM analytics for {scope.memberLabel} in {viewer.workspaceName}.
-            </p>
-          )}
-
           {tab === "overview" && overview && <OverviewTab data={overview} proposalsHref={proposalsHref} />}
           {tab === "pipeline" && pipeline && (
             <PipelineTab
               data={pipeline}
-              onSelectPipeline={(pipelineId) => navigate({ tab: "pipeline", pipelineId })}
+              onSelectPipeline={(id) => {
+                const chosen = pipeline.pipelines.find((item) => item.id === id);
+                navigate({ pipelineId: chosen?.isDefault ? null : id });
+              }}
             />
           )}
           {tab === "proposals" && proposals && <ProposalsTab data={proposals} />}
+          {tab === "campaigns" && campaigns && (
+            <CampaignsTab data={campaigns} onSelectChannel={(channel) => navigate({ channel })} />
+          )}
+          {tab === "growth" && growth && <GrowthTab data={growth} />}
         </div>
       </div>
     </section>

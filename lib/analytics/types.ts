@@ -1,8 +1,9 @@
-import type { BoardKind, OpportunityStatus } from "@/lib/crm/types";
+import type { CampaignChannel, CampaignProviderId, CampaignStatus } from "@/lib/campaigns/types";
+import type { BoardKind, Lifecycle, OpportunityStatus } from "@/lib/crm/types";
 import type { StageReport, StalledDeal } from "@/lib/crm/pipeline-history";
 import type { DocumentKind, DocumentStatus } from "@/lib/proposals/model";
 
-export const ANALYTICS_TABS = ["overview", "pipeline", "proposals"] as const;
+export const ANALYTICS_TABS = ["overview", "pipeline", "proposals", "campaigns", "growth"] as const;
 export type AnalyticsTab = (typeof ANALYTICS_TABS)[number];
 
 export const ANALYTICS_RANGES = ["7d", "30d", "90d", "quarter", "ytd"] as const;
@@ -184,16 +185,164 @@ export type ProposalAnalytics = {
 
 export type AttentionItem = {
   id: string;
-  kind: "proposal" | "opportunity";
+  kind: "proposal" | "opportunity" | "campaign";
   title: string;
   href: string;
   companyName: string;
-  companyHref: string;
+  companyHref: string | null;
   signal: string;
   valueLabel: string;
   ownerName: string | null;
   urgency: "high" | "medium";
-  status?: DocumentStatus | "expired" | OpportunityStatus;
+  status?: DocumentStatus | "expired" | OpportunityStatus | CampaignStatus;
+};
+
+export type CampaignTrendPoint = {
+  key: string;
+  label: string;
+  outreach: number;
+  accepted: number;
+  replied: number;
+};
+
+export type CampaignBreakdownRow = {
+  id: string;
+  name: string;
+  href: string;
+  provider: CampaignProviderId;
+  channel: CampaignChannel;
+  status: CampaignStatus;
+  contacted: number;
+  outreachEvents: number;
+  acceptedOrOpened: number;
+  acceptedOrOpenedRate: number | null;
+  replied: number;
+  replyRate: number | null;
+  positive: number;
+  opportunities: number;
+  opportunityValue: MoneyTotal[];
+};
+
+export type CampaignSenderRow = {
+  key: string;
+  name: string;
+  detail: string | null;
+  channel: CampaignChannel;
+  ownerName: string | null;
+  contacted: number;
+  outreachEvents: number;
+  acceptedOrOpened: number;
+  acceptedOrOpenedRate: number | null;
+  replied: number;
+  replyRate: number | null;
+};
+
+export type CampaignWaitingReply = {
+  prospectId: string;
+  name: string;
+  companyName: string | null;
+  campaignName: string;
+  channel: CampaignChannel;
+  category: string | null;
+  lastInboundAt: string;
+  href: string;
+};
+
+export type CampaignAnalytics = {
+  scope: ResolvedAnalyticsScope;
+  channelFilter: "all" | CampaignChannel;
+  hasEmail: boolean;
+  hasLinkedin: boolean;
+  activeCampaigns: number;
+  totalCampaigns: number;
+  outreachEvents: number;
+  previousOutreachEvents: number;
+  warmupEvents: number;
+  emailSent: number;
+  linkedinInvites: number;
+  linkedinMessages: number;
+  contactedCount: number;
+  previousContactedCount: number;
+  inviteSentProspects: number;
+  inviteAcceptedProspects: number;
+  acceptanceRate: number | null;
+  previousAcceptanceRate: number | null;
+  emailSentProspects: number;
+  emailOpenedProspects: number;
+  emailOpenRate: number | null;
+  repliedCount: number;
+  previousRepliedCount: number;
+  replyRate: number | null;
+  previousReplyRate: number | null;
+  positiveCount: number;
+  bouncedCount: number;
+  unsubscribedCount: number;
+  attributedOpportunityCount: number;
+  attributedWonCount: number;
+  attributedPipelineValue: MoneyTotal[];
+  attributedWonValue: MoneyTotal[];
+  needsReplyCount: number;
+  waitingReplies: CampaignWaitingReply[];
+  trend: CampaignTrendPoint[];
+  campaigns: CampaignBreakdownRow[];
+  senders: CampaignSenderRow[];
+};
+
+export type GrowthTrendPoint = {
+  key: string;
+  label: string;
+  companies: number;
+  contacts: number;
+};
+
+export type GrowthLifecycleRow = {
+  lifecycle: Lifecycle;
+  label: string;
+  count: number;
+  addedInPeriod: number;
+};
+
+export type GrowthHealthSummary = {
+  healthy: number;
+  watch: number;
+  atRisk: number;
+  unset: number;
+};
+
+export type GrowthSourceRow = {
+  source: string;
+  addedInPeriod: number;
+  total: number;
+  prospectsAndCustomers: number;
+  enrichedCount: number;
+  enrichedRate: number | null;
+  openOpportunities: number;
+};
+
+export type GrowthActivityTypeRow = {
+  type: "meeting" | "note" | "research" | "call" | "linkedin" | "agent_update" | "other";
+  label: string;
+  count: number;
+  previousCount: number;
+};
+
+export type GrowthAnalytics = {
+  scope: ResolvedAnalyticsScope;
+  companiesAdded: number;
+  previousCompaniesAdded: number;
+  totalCompanies: number;
+  contactsAdded: number;
+  previousContactsAdded: number;
+  totalContacts: number;
+  enrichedCompanies: number;
+  enrichedRate: number | null;
+  activityCount: number;
+  previousActivityCount: number;
+  trend: GrowthTrendPoint[];
+  lifecycles: GrowthLifecycleRow[];
+  health: GrowthHealthSummary;
+  sources: GrowthSourceRow[];
+  activities: GrowthActivityTypeRow[];
 };
 
 export type OverviewAnalytics = {
@@ -225,6 +374,17 @@ export type OverviewAnalytics = {
     averageReadingSeconds: number | null;
     trend: ProposalTrendPoint[];
     topTabs: ProposalTabDwell[];
+  };
+  campaigns: {
+    activeCampaigns: number;
+    outreachEvents: number;
+    contactedCount: number;
+    repliedCount: number;
+    replyRate: number | null;
+    previousReplyRate: number | null;
+    acceptanceRate: number | null;
+    needsReplyCount: number;
+    attributedOpportunityCount: number;
   };
   attention: AttentionItem[];
 };

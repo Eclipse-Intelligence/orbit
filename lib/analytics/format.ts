@@ -62,6 +62,17 @@ export function formatRateDelta(current: number | null, previous: number | null)
   };
 }
 
+export function formatCountDelta(current: number, previous: number) {
+  if (previous <= 0) return null;
+  const diff = current - previous;
+  if (diff === 0) return { text: "Flat vs prior", tone: "neutral" as const };
+  const pct = Math.round((diff / previous) * 100);
+  return {
+    text: `${pct > 0 ? "+" : ""}${pct}% vs prior`,
+    tone: diff > 0 ? ("positive" as const) : ("negative" as const),
+  };
+}
+
 export function formatDurationShort(seconds: number | null) {
   if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return "0s";
   const total = Math.round(seconds);
