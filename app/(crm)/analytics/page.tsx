@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
 import AnalyticsScreen from "@/components/analytics/analytics-screen";
+import { getCampaignAnalytics } from "@/lib/analytics/campaigns";
+import { getGrowthAnalytics } from "@/lib/analytics/growth";
 import { getOverviewAnalytics } from "@/lib/analytics/overview";
 import { getPipelineAnalytics } from "@/lib/analytics/pipeline";
 import { getProposalAnalytics } from "@/lib/analytics/proposals";
@@ -28,6 +30,7 @@ export default async function AnalyticsPage({
   const range = firstParam(resolved.range);
   const member = firstParam(resolved.member);
   const pipelineId = firstParam(resolved.pipeline);
+  const channel = firstParam(resolved.channel);
 
   const viewer = {
     id: user.userId,
@@ -49,6 +52,8 @@ export default async function AnalyticsPage({
         overview={null}
         pipeline={data}
         proposals={null}
+        campaigns={null}
+        growth={null}
       />
     );
   }
@@ -64,6 +69,42 @@ export default async function AnalyticsPage({
         overview={null}
         pipeline={null}
         proposals={data}
+        campaigns={null}
+        growth={null}
+      />
+    );
+  }
+
+  if (tab === "campaigns") {
+    const { data, members } = await getCampaignAnalytics(user, { range, member, channel });
+    return (
+      <AnalyticsScreen
+        viewer={viewer}
+        tab={tab}
+        scope={data.scope}
+        members={data.scope.canFilterMembers ? members : []}
+        overview={null}
+        pipeline={null}
+        proposals={null}
+        campaigns={data}
+        growth={null}
+      />
+    );
+  }
+
+  if (tab === "growth") {
+    const { data, members } = await getGrowthAnalytics(user, { range, member });
+    return (
+      <AnalyticsScreen
+        viewer={viewer}
+        tab={tab}
+        scope={data.scope}
+        members={data.scope.canFilterMembers ? members : []}
+        overview={null}
+        pipeline={null}
+        proposals={null}
+        campaigns={null}
+        growth={data}
       />
     );
   }
@@ -78,6 +119,8 @@ export default async function AnalyticsPage({
       overview={data}
       pipeline={null}
       proposals={null}
+      campaigns={null}
+      growth={null}
     />
   );
 }

@@ -1,3 +1,4 @@
+import { getCampaignAnalyticsInDb } from "@/lib/analytics/campaigns";
 import { formatCurrencyAmount, formatDurationShort } from "@/lib/analytics/format";
 import { getPipelineAnalyticsInDb, listAnalyticsMembersInDb } from "@/lib/analytics/pipeline";
 import { getProposalAnalyticsInDb } from "@/lib/analytics/proposals";
@@ -18,6 +19,7 @@ export async function getOverviewAnalytics(
     const scope = resolveAnalyticsScope(actor, options, members);
     const pipeline = await getPipelineAnalyticsInDb(db, actor, scope);
     const proposals = await getProposalAnalyticsInDb(db, actor, scope);
+    const campaigns = await getCampaignAnalyticsInDb(db, actor, scope);
 
     const attention: AttentionItem[] = [];
 
@@ -46,6 +48,23 @@ export async function getOverviewAnalytics(
         ownerName: proposal.ownerName,
         urgency: proposal.status === "client_signed" || proposal.viewCount >= 3 ? "high" : "medium",
         status: proposal.status,
+      });
+    }
+
+    for (const reply of campaigns.waitingReplies.slice(0, 4)) {
+      attention.push({
+        id: `campaign:${reply.prospectId}`,
+        kind: "campaign",
+        title: reply.name,
+        href: reply.href,
+        companyName: reply.companyName ?? reply.campaignName,
+        companyHref: null,
+        signal: reply.category
+          ? `Waiting for reply on ${reply.campaignName} (${reply.category})`
+          : `Waiting for reply on ${reply.campaignName}`,
+        valueLabel: reply.channel === "linkedin" ? "LinkedIn" : "Email",
+        ownerName: null,
+        urgency: "high",
       });
     }
 
@@ -95,6 +114,17 @@ export async function getOverviewAnalytics(
         averageReadingSeconds: proposals.averageReadingSeconds,
         trend: proposals.trend,
         topTabs: proposals.tabDwell.slice(0, 5),
+      },
+      campaigns: {
+        activeCampaigns: campaigns.activeCampaigns,
+        outreachEvents: campaigns.outreachEvents,
+        contactedCount: campaigns.contactedCount,
+        repliedCount: campaigns.repliedCount,
+        replyRate: campaigns.replyRate,
+        previousReplyRate: campaigns.previousReplyRate,
+        acceptanceRate: campaigns.acceptanceRate,
+        needsReplyCount: campaigns.needsReplyCount,
+        attributedOpportunityCount: campaigns.attributedOpportunityCount,
       },
       attention,
     };
