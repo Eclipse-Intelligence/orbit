@@ -22,7 +22,16 @@ import { assertScope } from "@/lib/crm/scopes";
 import type { Actor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { documentHref, isExpired } from "@/lib/proposals/documents";
-import { readingTotals, totalLabel, totalsOf, type Currency, type DocumentKind, type DocumentStatus, type Item } from "@/lib/proposals/model";
+import {
+  firstYearValue,
+  readingTotals,
+  totalLabel,
+  totalsOf,
+  type Currency,
+  type DocumentKind,
+  type DocumentStatus,
+  type Item,
+} from "@/lib/proposals/model";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
@@ -73,6 +82,7 @@ type DocRow = {
 type DocEventRow = {
   document_id: string;
   type: string;
+  actor: string;
   data: Record<string, unknown> | null;
   occurred_at: Date;
 };
@@ -82,6 +92,41 @@ type StepCountRow = {
   total: number;
   done: number;
 };
+
+function within(at: Date | null, from: Date, before: Date): at is Date {
+  return at !== null && at >= from && at < before;
+}
+
+function firstOpenBetween(doc: DocRow, events: DocEventRow[], from: Date, before: Date) {
+  const clientTimes = events.filter((item) => item.actor === "client").map((item) => item.occurred_at);
+  const times = [doc.first_viewed_at, doc.client_signed_at, ...clientTimes]
+    .filter((at) => within(at, from, before))
+    .map((at) => at.getTime());
+  return times.length > 0 ? new Date(Math.min(...times)) : null;
+}
+
+function sendAsAt(doc: DocRow, events: DocEventRow[], before: Date) {
+  if (!doc.sent_at || doc.sent_at < before) return doc.sent_at;
+  return events.findLast((item) => item.type === "sent" && item.occurred_at < before)?.occurred_at ?? null;
+}
+
+function signedAsAt(events: DocEventRow[], sentAt: Date, before: Date) {
+  const last = events.findLast(
+    (item) => (item.type === "client_signed" || item.type === "withdrawn") && within(item.occurred_at, sentAt, before),
+  );
+  return last?.type === "client_signed";
+}
+
+function readingOf(events: DocEventRow[]) {
+  const tabs = Object.entries(readingTotals(events.map((item) => ({ type: item.type, data: item.data ?? {} })))).sort(
+    (a, b) => b[1] - a[1],
+  );
+  return { tabs, seconds: tabs.reduce((sum, [, secs]) => sum + secs, 0) };
+}
+
+function isDownload(event: DocEventRow) {
+  return event.type === "downloaded" || event.type === "downloaded_signed";
+}
 
 export async function getProposalAnalyticsInDb(
   db: Db,
@@ -99,13 +144,15 @@ export async function getProposalAnalyticsInDb(
       `select d.id, d.kind, d.template_id, t.name as template_name, d.title, d.status,
          d.company_id, co.name as company_name, d.owner_id,
          coalesce(nullif(btrim(p.full_name), ''), p.email) as owner_name,
-         d.currency, d.items, to_char(d.valid_until, 'YYYY-MM-DD') as valid_until,
+         coalesce(v.content->>'currency', d.currency) as currency, coalesce(v.content->'items', d.items) as items,
+         to_char(d.valid_until, 'YYYY-MM-DD') as valid_until,
          d.sent_at, d.first_viewed_at, d.last_viewed_at, d.view_count,
          d.client_signed_at, d.completed_at, d.declined_at, d.decline_reason, d.withdrawn_at, d.updated_at
        from crm.documents d
        join crm.companies co on co.id = d.company_id
        left join crm.profiles p on p.id = d.owner_id
        left join crm.document_templates t on t.id = d.template_id
+       left join crm.document_versions v on v.id = d.current_version_id
        where d.workspace_id = $1
          and d.archived_at is null
          and ($2::uuid is null or d.owner_id = $2::uuid)
@@ -121,11 +168,11 @@ export async function getProposalAnalyticsInDb(
   if (docIds.length > 0) {
     const events = (
       await db.query<DocEventRow>(
-        `select document_id, type, data, occurred_at
+        `select document_id, type, actor, data, occurred_at
          from crm.document_events
          where workspace_id = $1
            and document_id = any($2::uuid[])
-           and type in ('reading', 'document_opened', 'downloaded', 'downloaded_signed', 'viewed')
+           and (actor = 'client' or type in ('sent', 'withdrawn'))
          order by occurred_at asc`,
         [actor.workspaceId, docIds],
       )
@@ -201,44 +248,38 @@ export async function getProposalAnalyticsInDb(
 
   for (const doc of docs) {
     const status: DocumentStatus | "expired" = isExpired(doc.status, doc.valid_until) ? "expired" : doc.status;
-    if (status === "draft") {
+    if (!doc.sent_at) {
       draftCount += 1;
       continue;
     }
 
     const items = Array.isArray(doc.items) ? doc.items : [];
     const totals = totalsOf(items);
-    const totalAmount = totals.one_off + totals.monthly + totals.yearly;
+    const totalAmount = firstYearValue(totals);
     const formattedTotal = doc.kind === "nda" && totalAmount === 0 ? "NDA" : totalLabel(totals, doc.currency);
 
     const docEvents = eventsByDoc.get(doc.id) ?? [];
-    const tabSeconds = readingTotals(
-      docEvents.map((item) => ({ type: item.type, data: item.data ?? {} })),
-    );
-    const sortedTabs = Object.entries(tabSeconds).sort((a, b) => b[1] - a[1]);
-    const readingSeconds = sortedTabs.reduce((sum, [, secs]) => sum + secs, 0);
-    const topTab = sortedTabs[0] ?? null;
+    const { tabs: allTabs, seconds: readingSeconds } = readingOf(docEvents);
+    const topTab = allTabs[0] ?? null;
 
     const docFileOpens = docEvents.filter((item) => item.type === "document_opened").length;
-    const docDownloads = docEvents.filter((item) => item.type === "downloaded" || item.type === "downloaded_signed").length;
+    const docDownloads = docEvents.filter(isDownload).length;
     const docSteps = stepsByDoc.get(doc.id) ?? { total: 0, done: 0 };
 
-    const signedAt = doc.client_signed_at ?? doc.completed_at;
+    const periodEvents = docEvents.filter((item) => item.occurred_at >= since && item.occurred_at <= until);
     const isSigned = status === "client_signed" || status === "completed";
-    const isOpened = Boolean(doc.first_viewed_at) || doc.view_count > 0 || isSigned;
+    const signedAt = isSigned ? (doc.client_signed_at ?? doc.completed_at) : null;
+    const openedAt = firstOpenBetween(doc, docEvents, doc.sent_at, until);
 
-    const sentInPeriod = Boolean(doc.sent_at && doc.sent_at >= since && doc.sent_at <= until);
-    const activeInPeriod =
-      sentInPeriod ||
-      Boolean(doc.last_viewed_at && doc.last_viewed_at >= since && doc.last_viewed_at <= until) ||
-      Boolean(signedAt && signedAt >= since && signedAt <= until);
+    const sentInPeriod = doc.sent_at >= since && doc.sent_at <= until;
+    const activeInPeriod = sentInPeriod || periodEvents.some((item) => item.actor === "client");
 
-    if (doc.sent_at && doc.sent_at >= since && doc.sent_at <= until) {
+    if (sentInPeriod) {
       const point = trendMap.get(bucketKeyFor(doc.sent_at, scope.bucket));
       if (point) point.sent += 1;
     }
-    if (doc.first_viewed_at && doc.first_viewed_at >= since && doc.first_viewed_at <= until) {
-      const point = trendMap.get(bucketKeyFor(doc.first_viewed_at, scope.bucket));
+    if (openedAt && openedAt >= since) {
+      const point = trendMap.get(bucketKeyFor(openedAt, scope.bucket));
       if (point) point.opened += 1;
     }
     if (signedAt && signedAt >= since && signedAt <= until) {
@@ -249,8 +290,11 @@ export async function getProposalAnalyticsInDb(
     if (sentInPeriod) {
       sentCount += 1;
       addMoney(sentMoney, doc.currency, totalAmount);
-      if (isOpened) openedCount += 1;
-      if (readingSeconds >= 30 || docFileOpens > 0 || docDownloads > 0) engagedCount += 1;
+      if (openedAt) openedCount += 1;
+      const sinceSent = docEvents.filter((item) => item.occurred_at >= doc.sent_at!);
+      if (readingOf(sinceSent).seconds >= 30 || sinceSent.some((item) => item.type === "document_opened" || isDownload(item))) {
+        engagedCount += 1;
+      }
       if (status === "client_signed") clientSignedCount += 1;
       if (status === "completed") completedCount += 1;
       if (isSigned) {
@@ -261,12 +305,8 @@ export async function getProposalAnalyticsInDb(
       if (status === "expired") expiredCount += 1;
       if (status === "withdrawn") withdrawnCount += 1;
 
-      if (doc.sent_at && doc.first_viewed_at && doc.first_viewed_at >= doc.sent_at) {
-        hoursToOpen.push((doc.first_viewed_at.getTime() - doc.sent_at.getTime()) / HOUR_MS);
-      }
-      if (doc.sent_at && signedAt && signedAt >= doc.sent_at) {
-        daysToSign.push((signedAt.getTime() - doc.sent_at.getTime()) / DAY_MS);
-      }
+      if (openedAt) hoursToOpen.push((openedAt.getTime() - doc.sent_at.getTime()) / HOUR_MS);
+      if (signedAt) daysToSign.push((signedAt.getTime() - doc.sent_at.getTime()) / DAY_MS);
 
       const tplKey = doc.template_id ?? "__none__";
       const tpl = templateMap.get(tplKey) ?? {
@@ -278,40 +318,37 @@ export async function getProposalAnalyticsInDb(
         signedMoney: new Map<string, number>(),
       };
       tpl.sent += 1;
-      if (isOpened) tpl.opened += 1;
+      if (openedAt) tpl.opened += 1;
       if (isSigned) {
         tpl.signed += 1;
         addMoney(tpl.signedMoney, doc.currency, totalAmount);
       }
       templateMap.set(tplKey, tpl);
-    } else if (doc.sent_at && doc.sent_at >= previousSince && doc.sent_at < previousUntil) {
+    }
+
+    const previousSentAt = sendAsAt(doc, docEvents, previousUntil);
+    if (previousSentAt && previousSentAt >= previousSince) {
       previousSentCount += 1;
-      if (isOpened) previousOpenedCount += 1;
-      if (isSigned) {
+      if (firstOpenBetween(doc, docEvents, previousSentAt, previousUntil)) previousOpenedCount += 1;
+      if (signedAsAt(docEvents, previousSentAt, previousUntil)) {
         previousSignedCount += 1;
         addMoney(previousSignedMoney, doc.currency, totalAmount);
       }
     }
 
     if (activeInPeriod) {
-      knowledgeFileOpens += docEvents.filter(
-        (item) => item.type === "document_opened" && item.occurred_at >= since && item.occurred_at <= until,
-      ).length;
-      pdfDownloads += docEvents.filter(
-        (item) =>
-          (item.type === "downloaded" || item.type === "downloaded_signed") &&
-          item.occurred_at >= since &&
-          item.occurred_at <= until,
-      ).length;
+      knowledgeFileOpens += periodEvents.filter((item) => item.type === "document_opened").length;
+      pdfDownloads += periodEvents.filter(isDownload).length;
       stepsDone += docSteps.done;
       stepsTotal += docSteps.total;
 
-      if (readingSeconds > 0) {
-        allReadingDocs.push(readingSeconds);
-        if (isSigned) signedReadingDocs.push(readingSeconds);
-        else unsignedReadingDocs.push(readingSeconds);
+      const periodReading = readingOf(periodEvents);
+      if (periodReading.seconds > 0) {
+        allReadingDocs.push(periodReading.seconds);
+        if (isSigned) signedReadingDocs.push(periodReading.seconds);
+        else unsignedReadingDocs.push(periodReading.seconds);
 
-        for (const [label, secs] of sortedTabs) {
+        for (const [label, secs] of periodReading.tabs) {
           const acc = tabMap.get(label) ?? { totalSeconds: 0, docs: [], signedDocs: [], unsignedDocs: [] };
           acc.totalSeconds += secs;
           acc.docs.push(secs);
@@ -342,7 +379,7 @@ export async function getProposalAnalyticsInDb(
         currency: doc.currency,
         totalLabel: formattedTotal,
         totalAmount,
-        sentAt: doc.sent_at?.toISOString() ?? null,
+        sentAt: doc.sent_at.toISOString(),
         firstViewedAt: doc.first_viewed_at?.toISOString() ?? null,
         lastViewedAt: doc.last_viewed_at?.toISOString() ?? null,
         completedAt: doc.completed_at?.toISOString() ?? null,
@@ -430,6 +467,7 @@ export async function getProposalAnalyticsInDb(
     trend,
     templates,
     documents: engagementRows.slice(0, 40),
+    hotCount: hotProposals.length,
     hotProposals: hotProposals.slice(0, 10),
   };
 }

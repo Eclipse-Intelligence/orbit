@@ -52,22 +52,19 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
   const dwellRows = data.tabDwell.map((row) => ({
     id: row.label,
     label: row.label,
-    primary: hasSignedVsUnsigned ? (row.signedAverageSeconds ?? row.averageSeconds) : row.averageSeconds,
-    primaryText: hasSignedVsUnsigned && row.signedAverageSeconds !== null
-      ? `Signed ${formatDurationShort(row.signedAverageSeconds)}`
+    primary: hasSignedVsUnsigned ? (row.signedAverageSeconds ?? 0) : row.averageSeconds,
+    primaryText: hasSignedVsUnsigned
+      ? `Signed ${row.signedAverageSeconds !== null ? formatDurationShort(row.signedAverageSeconds) : "none"}`
       : `Avg ${formatDurationShort(row.averageSeconds)}`,
     secondary: hasSignedVsUnsigned ? (row.unsignedAverageSeconds ?? 0) : undefined,
-    secondaryText:
-      hasSignedVsUnsigned && row.unsignedAverageSeconds !== null
-        ? `Unsigned ${formatDurationShort(row.unsignedAverageSeconds)}`
-        : undefined,
+    secondaryText: hasSignedVsUnsigned
+      ? `Unsigned ${row.unsignedAverageSeconds !== null ? formatDurationShort(row.unsignedAverageSeconds) : "none"}`
+      : undefined,
     meta: `${row.documentCount} ${row.documentCount === 1 ? "doc" : "docs"}`,
   }));
 
-  const waitingCount = Math.max(
-    0,
-    data.sentCount - data.signedCount - data.declinedCount - data.expiredCount - data.withdrawnCount,
-  );
+  const waitingCount =
+    data.sentCount - data.signedCount - data.declinedCount - data.expiredCount - data.withdrawnCount;
 
   return (
     <div className="flex flex-col gap-6">
@@ -75,10 +72,10 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
         <KpiCard
           label={`Sent (${data.scope.rangeLabel.toLowerCase()})`}
           value={String(data.sentCount)}
-          detail={`Value ${formatMoneyTotals(data.sentValue, true)} · ${data.draftCount} ${data.draftCount === 1 ? "draft" : "drafts"}`}
+          detail={`${formatMoneyTotals(data.sentValue, true)} first year · ${data.draftCount} ${data.draftCount === 1 ? "draft" : "drafts"}`}
         />
         <KpiCard
-          label="Open rate"
+          label="Open rate (of sent)"
           value={formatPercent(data.openRate)}
           detail={
             data.medianHoursToOpen !== null
@@ -88,7 +85,7 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
           delta={openDelta}
         />
         <KpiCard
-          label="Sign rate"
+          label="Sign rate (of sent)"
           value={formatPercent(data.signRate)}
           detail={
             data.medianDaysToSign !== null
@@ -109,7 +106,7 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
         <Panel
           title="Per-tab dwell time"
           trailing={<span className="caption-style text-subtle">{data.scope.rangeLabel}</span>}
-          caption="Average client reading time by tab from live proposal sessions."
+          caption="Average client reading time by tab in this period, whenever sent."
         >
           <HorizontalComparisonBars
             rows={dwellRows}
@@ -126,8 +123,8 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
           trailing={<span className="caption-style text-subtle">{data.sentCount} sent</span>}
           caption={
             data.stepsTotal > 0
-              ? `Action steps completed: ${data.stepsDone} of ${data.stepsTotal}.`
-              : "Documents sent in this period by furthest stage reached."
+              ? `Documents sent in this period. Steps done on all active documents: ${data.stepsDone} of ${data.stepsTotal}.`
+              : "Documents sent in this period."
           }
         >
           <HorizontalComparisonBars
@@ -142,6 +139,7 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
               { id: "waiting", label: "Waiting", value: waitingCount, colorClass: "bg-primary" },
               { id: "declined", label: "Declined", value: data.declinedCount, colorClass: "bg-danger" },
               { id: "expired", label: "Expired", value: data.expiredCount, colorClass: "bg-warning" },
+              { id: "withdrawn", label: "Withdrawn", value: data.withdrawnCount, colorClass: "bg-foreground/30" },
             ]}
           />
         </Panel>
@@ -158,7 +156,7 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Sent</th>
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Open rate</th>
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Sign rate</th>
-                  <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Signed value</th>
+                  <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Signed first-year value</th>
                 </tr>
               </thead>
               <tbody>
@@ -186,7 +184,7 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2>Proposal engagement</h2>
-          <span className="caption-style text-subtle">Sorted by hot activity and recent views</span>
+          <span className="caption-style text-subtle">All-time views and read time, hot first</span>
         </div>
         {data.documents.length === 0 ? (
           <div className="border-border bg-surface-panel rounded-lg border px-4 py-6">

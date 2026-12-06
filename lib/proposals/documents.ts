@@ -16,6 +16,7 @@ import { getTemplate, parseBlocks, readBlocks, readSettings } from "@/lib/propos
 import {
   consentText,
   CURRENCIES,
+  firstYearValue,
   missingMessage,
   senderCompany,
   fieldValues,
@@ -681,7 +682,6 @@ export async function sendDocument(
       );
     }
     if (row.kind === "proposal") {
-      const totals = totalsOf(row.items);
       const placed = await moveToProposalStageInDb(
         db,
         actor,
@@ -690,7 +690,7 @@ export async function sendDocument(
           contactId: row.contact_id,
           companyName: row.company_name,
           opportunityId: row.opportunity_id,
-          value: Math.round((totals.one_off + totals.monthly * 12 + totals.yearly) * 100) / 100,
+          value: firstYearValue(totalsOf(row.items)),
           currency: row.currency,
           ownerId: row.owner_id,
         },
