@@ -1,5 +1,16 @@
-export const AI_FIELD_KINDS = ["yes_no", "number", "text", "pick"] as const;
+import { formatDateLabel } from "@/lib/date-input";
+
+export const AI_FIELD_KINDS = ["yes_no", "number", "text", "pick", "date"] as const;
 export type AiFieldKind = (typeof AI_FIELD_KINDS)[number];
+
+export const AI_FIELD_SOURCES = ["web", "conversations"] as const;
+export type AiFieldSource = (typeof AI_FIELD_SOURCES)[number];
+
+export const AI_FIELD_OBJECTS = ["company", "opportunity"] as const;
+export type AiFieldObject = (typeof AI_FIELD_OBJECTS)[number];
+
+export const AI_FIELD_READS = ["calls", "notes", "campaigns"] as const;
+export type AiFieldRead = (typeof AI_FIELD_READS)[number];
 
 export const AI_FIELD_SCOPES = ["all", "view", "fit"] as const;
 export type AiFieldScope = (typeof AI_FIELD_SCOPES)[number];
@@ -12,6 +23,7 @@ export const AI_FIELD_KIND_LABELS: Record<AiFieldKind, string> = {
   number: "Number",
   text: "Short text",
   pick: "Pick from list",
+  date: "Date",
 };
 
 export const AI_FIELD_REFRESH_LABELS: Record<AiFieldRefresh, string> = {
@@ -34,6 +46,9 @@ export type AiField = {
   kind: AiFieldKind;
   options: string[];
   multiple: boolean;
+  source: AiFieldSource;
+  object: AiFieldObject;
+  reads: AiFieldRead[];
   scope: AiFieldScope;
   scopeViewId: string | null;
   scopeViewName: string | null;
@@ -93,6 +108,7 @@ export function displayAiValue(field: Pick<AiField, "kind">, value: AiValue): st
   if (value === null || value === undefined) return "";
   if (field.kind === "yes_no") return value === true ? "Yes" : value === false ? "No" : "";
   if (field.kind === "number") return typeof value === "number" ? value.toLocaleString("en-GB", { maximumFractionDigits: 2 }) : String(value);
+  if (field.kind === "date") return typeof value === "string" ? formatDateLabel(value) : "";
   if (Array.isArray(value)) return value.join(", ");
   return String(value);
 }
