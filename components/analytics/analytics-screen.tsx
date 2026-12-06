@@ -9,6 +9,8 @@ import GrowthTab from "@/components/analytics/growth-tab";
 import OverviewTab from "@/components/analytics/overview-tab";
 import PipelineTab from "@/components/analytics/pipeline-tab";
 import ProposalsTab from "@/components/analytics/proposals-tab";
+import SystemsTab from "@/components/analytics/systems-tab";
+import WorkTab from "@/components/analytics/work-tab";
 import SectionHeader from "@/components/crm/section-header";
 import type { Viewer } from "@/components/crm/viewer";
 import { RANGE_SHORT_LABELS } from "@/lib/analytics/format";
@@ -24,6 +26,8 @@ import {
   type PipelineAnalytics,
   type ProposalAnalytics,
   type ResolvedAnalyticsScope,
+  type SystemsAnalytics,
+  type WorkAnalytics,
 } from "@/lib/analytics/types";
 import type { CampaignChannel } from "@/lib/campaigns/types";
 import { cn } from "@/lib/utils";
@@ -34,6 +38,8 @@ const TAB_LABELS: Record<AnalyticsTab, string> = {
   proposals: "Proposals",
   campaigns: "Campaigns",
   growth: "Growth",
+  work: "My work",
+  systems: "Systems",
 };
 
 function buildAnalyticsHref(params: {
@@ -46,7 +52,7 @@ function buildAnalyticsHref(params: {
   const search = new URLSearchParams();
   if (params.tab !== "overview") search.set("tab", params.tab);
   if (params.range !== "30d") search.set("range", params.range);
-  if (params.member && params.member !== "me") search.set("member", params.member);
+  if (params.tab !== "work" && params.member && params.member !== "me") search.set("member", params.member);
   if (params.tab === "pipeline" && params.pipelineId) search.set("pipeline", params.pipelineId);
   if (params.tab === "campaigns" && params.channel && params.channel !== "all") search.set("channel", params.channel);
   const query = search.toString();
@@ -63,6 +69,8 @@ export default function AnalyticsScreen({
   proposals,
   campaigns,
   growth,
+  work,
+  systems,
 }: {
   viewer: Viewer;
   tab: AnalyticsTab;
@@ -73,6 +81,8 @@ export default function AnalyticsScreen({
   proposals: ProposalAnalytics | null;
   campaigns: CampaignAnalytics | null;
   growth: GrowthAnalytics | null;
+  work: WorkAnalytics | null;
+  systems: SystemsAnalytics | null;
 }) {
   const router = useRouter();
   const selectedPipelineId = pipeline?.selectedPipeline?.isDefault ? null : (pipeline?.selectedPipeline?.id ?? null);
@@ -105,23 +115,29 @@ export default function AnalyticsScreen({
 
   const controls = (
     <div className="flex flex-wrap items-center justify-end gap-1.5">
-      {scope.canFilterMembers && (
-        <NativeSelect
-          aria-label="Filter by person"
-          value={scope.memberFilter}
-          onChange={(event) => navigate({ member: event.target.value })}
-          className="h-[30px] w-auto max-w-[12rem] py-0 text-[13px]"
-        >
-          <option value="me">{viewer.name} (You)</option>
-          <option value="all">All workspace</option>
-          {members
-            .filter((item) => item.id !== viewer.id)
-            .map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-        </NativeSelect>
+      {tab === "work" ? (
+        <span className="caption-style text-subtle rounded-full bg-surface-hover px-2.5 py-1">
+          Private to you
+        </span>
+      ) : (
+        scope.canFilterMembers && (
+          <NativeSelect
+            aria-label="Filter by person"
+            value={scope.memberFilter}
+            onChange={(event) => navigate({ member: event.target.value })}
+            className="h-[30px] w-auto max-w-[12rem] py-0 text-[13px]"
+          >
+            <option value="me">{viewer.name} (You)</option>
+            <option value="all">All workspace</option>
+            {members
+              .filter((item) => item.id !== viewer.id)
+              .map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+          </NativeSelect>
+        )
       )}
     </div>
   );
@@ -184,6 +200,8 @@ export default function AnalyticsScreen({
             <CampaignsTab data={campaigns} onSelectChannel={(channel) => navigate({ channel })} />
           )}
           {tab === "growth" && growth && <GrowthTab data={growth} />}
+          {tab === "work" && work && <WorkTab data={work} />}
+          {tab === "systems" && systems && <SystemsTab data={systems} />}
         </div>
       </div>
     </section>

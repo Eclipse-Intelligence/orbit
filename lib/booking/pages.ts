@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+import { appSecret } from "@/lib/auth/config";
 import { withActor } from "@/lib/crm/context";
 import { memberActor } from "@/lib/crm/conversations";
 import { CrmError, isPgError } from "@/lib/crm/errors";
@@ -563,4 +565,32 @@ export async function loadBookingOwner(raw: string): Promise<UserActor | null> {
   }>("select * from private.booking_page_owner($1)", [slug]);
   const row = result.rows[0];
   return row ? memberActor(row) : null;
+}
+
+const BOOKING_BOT_PATTERN =
+  /bot|crawler|spider|preview|headless|slurp|facebookexternalhit|linkedinbot|slackbot|whatsapp|twitterbot|discordbot|telegrambot|curl|wget|python-requests/i;
+
+export function isBookingViewBot(headerList: Headers) {
+  const purpose = (headerList.get("sec-purpose") ?? headerList.get("purpose") ?? "").toLowerCase();
+  if (purpose.includes("prefetch") || purpose.includes("preview")) return true;
+  if (headerList.get("next-router-prefetch")) return true;
+  const userAgent = headerList.get("user-agent") ?? "";
+  if (!userAgent || BOOKING_BOT_PATTERN.test(userAgent)) return true;
+  return false;
+}
+
+export function bookingVisitorHash(headerList: Headers, now = new Date()) {
+  const forwarded = headerList.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
+  const ip = forwarded || headerList.get("x-real-ip")?.trim() || "";
+  const userAgent = headerList.get("user-agent")?.trim() ?? "";
+  if (!ip && !userAgent) return null;
+  const day = now.toISOString().slice(0, 10);
+  return createHmac("sha256", appSecret())
+    .update(`booking-view:${day}:${ip}:${userAgent}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+export async function recordBookingPageView(pageId: string, visitorHash: string | null) {
+  await query("select private.record_booking_page_view($1, $2)", [pageId, visitorHash]);
 }

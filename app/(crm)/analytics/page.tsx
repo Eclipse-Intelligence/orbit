@@ -6,6 +6,8 @@ import { getOverviewAnalytics } from "@/lib/analytics/overview";
 import { getPipelineAnalytics } from "@/lib/analytics/pipeline";
 import { getProposalAnalytics } from "@/lib/analytics/proposals";
 import { parseAnalyticsTab } from "@/lib/analytics/scope";
+import { getSystemsAnalytics } from "@/lib/analytics/systems";
+import { getWorkAnalytics } from "@/lib/analytics/work";
 import { getUserActor } from "@/lib/auth/user";
 
 export const dynamic = "force-dynamic";
@@ -54,6 +56,8 @@ export default async function AnalyticsPage({
         proposals={null}
         campaigns={null}
         growth={null}
+        work={null}
+        systems={null}
       />
     );
   }
@@ -71,6 +75,8 @@ export default async function AnalyticsPage({
         proposals={data}
         campaigns={null}
         growth={null}
+        work={null}
+        systems={null}
       />
     );
   }
@@ -88,6 +94,8 @@ export default async function AnalyticsPage({
         proposals={null}
         campaigns={data}
         growth={null}
+        work={null}
+        systems={null}
       />
     );
   }
@@ -105,6 +113,46 @@ export default async function AnalyticsPage({
         proposals={null}
         campaigns={null}
         growth={data}
+        work={null}
+        systems={null}
+      />
+    );
+  }
+
+  if (tab === "work") {
+    const { data } = await getWorkAnalytics(user, { range });
+    return (
+      <AnalyticsScreen
+        viewer={viewer}
+        tab={tab}
+        scope={data.scope}
+        members={[]}
+        overview={null}
+        pipeline={null}
+        proposals={null}
+        campaigns={null}
+        growth={null}
+        work={data}
+        systems={null}
+      />
+    );
+  }
+
+  if (tab === "systems") {
+    const { data, members } = await getSystemsAnalytics(user, { range, member });
+    return (
+      <AnalyticsScreen
+        viewer={viewer}
+        tab={tab}
+        scope={data.scope}
+        members={data.scope.canFilterMembers ? members : []}
+        overview={null}
+        pipeline={null}
+        proposals={null}
+        campaigns={null}
+        growth={null}
+        work={null}
+        systems={data}
       />
     );
   }
@@ -121,6 +169,8 @@ export default async function AnalyticsPage({
       proposals={null}
       campaigns={null}
       growth={null}
+      work={null}
+      systems={null}
     />
   );
 }
