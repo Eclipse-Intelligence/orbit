@@ -100,7 +100,8 @@ export type StalledOptions = {
   pipelineId?: string | null;
   forMember?: string | null;
   ownerId?: string | null;
-  limit?: number;
+  ignoreTasks?: boolean;
+  limit?: number | null;
   now?: Date;
 };
 
@@ -311,19 +312,22 @@ type StalledRow = {
 
 const ACTIVITY_WORDS: Record<string, string> = { email: "email", call: "call", meeting: "meeting", note: "note", linkedin: "LinkedIn message" };
 
-function stalledReason(row: StalledRow, now: Date) {
+function stalledReason(row: StalledRow, now: Date, ignoreTasks: boolean) {
   const inStage = wholeDays(row.entered_at, now);
   if (!row.last_activity_at || row.last_activity_at < row.entered_at) {
-    return `No activity or email since moving to ${row.stage_name} ${inStage} days ago, and no task due.`;
+    const quiet = `No activity or email since moving to ${row.stage_name} ${inStage} days ago`;
+    return ignoreTasks ? `${quiet}.` : `${quiet}, and no task due.`;
   }
   const word = ACTIVITY_WORDS[row.last_activity_type ?? ""] ?? "activity";
-  return `Last ${word} ${wholeDays(row.last_activity_at, now)} days ago, ${inStage} days in ${row.stage_name}, and no task due.`;
+  const last = `Last ${word} ${wholeDays(row.last_activity_at, now)} days ago, ${inStage} days in ${row.stage_name}`;
+  return ignoreTasks ? `${last}.` : `${last}, and no task due.`;
 }
 
 export async function stalledDealsInDb(db: Db, actor: Actor, options: StalledOptions = {}): Promise<StalledDeal[]> {
   const now = options.now ?? new Date();
   const quietDays = Math.min(3650, Math.max(1, Math.trunc(options.days ?? STALLED_DAYS)));
-  const limit = Math.min(1000, Math.max(1, Math.trunc(options.limit ?? 50)));
+  const limit = options.limit === null ? null : Math.min(1000, Math.max(1, Math.trunc(options.limit ?? 50)));
+  const ignoreTasks = options.ignoreTasks ?? false;
   if (options.pipelineId && !isUuid(options.pipelineId)) throw notFound("board");
   const stageIds = options.stageIds?.length ? options.stageIds.filter(isUuid) : null;
   if (options.stageIds?.length && !stageIds?.length) return [];
@@ -368,16 +372,16 @@ export async function stalledDealsInDb(db: Db, actor: Actor, options: StalledOpt
        order by touch.occurred_at desc limit 1
      ) last on true
      where greatest(d.entered_at, coalesce(last.occurred_at, d.entered_at)) <= $5::timestamptz - make_interval(days => $6::int)
-       and not exists (
+       and ($9::boolean or not exists (
          select 1 from crm.tasks t
          where t.workspace_id = $1 and t.completed_at is null and t.archived_at is null and t.due_at is not null
            and ${directTaskSql("t")}
            and t.due_at >= $5::timestamptz - make_interval(days => $6::int)
            and (t.opportunity_id = d.id or t.company_id = d.company_id or (d.primary_contact_id is not null and t.contact_id = d.primary_contact_id))
-       )
+       ))
      order by greatest(d.entered_at, coalesce(last.occurred_at, d.entered_at)) asc, d.id
      limit $7`,
-    [actor.workspaceId, options.pipelineId ?? null, stageIds, options.forMember ?? null, now, quietDays, limit, ownerId],
+    [actor.workspaceId, options.pipelineId ?? null, stageIds, options.forMember ?? null, now, quietDays, limit, ownerId, ignoreTasks],
   );
   return result.rows.map((row) => {
     const quietSince = row.last_activity_at && row.last_activity_at > row.entered_at ? row.last_activity_at : row.entered_at;
@@ -401,7 +405,7 @@ export async function stalledDealsInDb(db: Db, actor: Actor, options: StalledOpt
       lastActivityAt: iso(row.last_activity_at),
       lastActivityType: row.last_activity_type,
       daysQuiet: wholeDays(quietSince, now),
-      reason: stalledReason(row, now),
+      reason: stalledReason(row, now, ignoreTasks),
     };
   });
 }

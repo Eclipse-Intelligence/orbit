@@ -24,6 +24,7 @@ import type { Actor, BoardKind, OpportunityStatus } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 
 const DAY_MS = 86_400_000;
+const STALLED_LIST_LIMIT = 50;
 
 function addMoney(map: Map<string, number>, currency: string | null | undefined, raw: number) {
   if (!Number.isFinite(raw) || raw <= 0) return;
@@ -52,6 +53,15 @@ export async function listAnalyticsMembersInDb(db: Db, workspaceId: string): Pro
     [workspaceId],
   );
   return result.rows;
+}
+
+export async function resolveAnalyticsMember(actor: Actor, member: unknown) {
+  if (!member) return "me";
+  assertScope(actor.scopes, "crm:read");
+  return withActor(actor, async (db) => {
+    const members = await listAnalyticsMembersInDb(db, actor.workspaceId);
+    return resolveAnalyticsScope(actor, { member }, members).memberFilter;
+  });
 }
 
 type PipelineRow = {
@@ -137,6 +147,7 @@ export async function getPipelineAnalyticsInDb(
       trend: buckets.map((b) => ({ key: b.key, label: b.label, wonCount: 0, lostCount: 0, wonValue: [] })),
       sources: [],
       stalled: [],
+      stalledCount: 0,
     };
   }
 
@@ -153,13 +164,16 @@ export async function getPipelineAnalyticsInDb(
     ownerId: scope.ownerId,
   });
 
-  const stalled = await stalledDealsInDb(db, actor, {
+  const stalledDeals = await stalledDealsInDb(db, actor, {
     pipelineId: selectedPipeline.id,
     days: stalledDays,
     ownerId: scope.ownerId,
     now,
-    limit: 50,
+    ignoreTasks: scope.memberFilter !== "me",
+    limit: null,
   });
+  const stalledByStage = new Map<string, number>();
+  for (const deal of stalledDeals) stalledByStage.set(deal.stageId, (stalledByStage.get(deal.stageId) ?? 0) + 1);
 
   const stageMoneyRows = (
     await db.query<OpenStageMoneyRow>(
@@ -219,6 +233,27 @@ export async function getPipelineAnalyticsInDb(
            when o.status in ('won', 'lost') or coalesce(s.is_won, false) or coalesce(s.is_lost, false) then
              coalesce(
                (
+                 select run.at
+                 from (
+                   select moves.*, first_value(moves.after_status) over (order by moves.at desc, moves.id desc) as latest_status
+                   from (
+                     select a.id,
+                       case when a.event_type = 'opportunity.created' then o.created_at else a.created_at end as at,
+                       a.changes->'before'->>'status' as before_status,
+                       a.changes->'after'->>'status' as after_status
+                     from crm.audit_events a
+                     where a.workspace_id = any(array(select w.id from crm.workspaces w))
+                       and a.entity_type = 'opportunity' and a.entity_id = o.id
+                       and a.event_type in ('opportunity.created', 'opportunity.stage_changed')
+                   ) moves
+                 ) run
+                 where run.latest_status = outcome.status
+                   and run.after_status = outcome.status
+                   and run.before_status is distinct from outcome.status
+                 order by run.at desc, run.id desc
+                 limit 1
+               ),
+               (
                  select e.entered_at from crm.opportunity_stage_entries e
                  where e.opportunity_id = o.id and e.stage_id = o.stage_id
                  order by e.entered_at desc, e.id desc
@@ -238,6 +273,9 @@ export async function getPipelineAnalyticsInDb(
          end as closed_at
        from crm.opportunities o
        left join crm.pipeline_stages s on s.id = o.stage_id
+       cross join lateral (
+         select case when o.status = 'won' or coalesce(s.is_won, false) then 'won' else 'lost' end as status
+       ) outcome
        where o.workspace_id = $1
          and o.pipeline_id = $2
          and o.archived_at is null
@@ -333,6 +371,8 @@ export async function getPipelineAnalyticsInDb(
 
   const stages: PipelineStageAnalytics[] = report.stages.map((stage) => ({
     ...stage,
+    outcomes: { ...stage.outcomes, stalled: stalledByStage.get(stage.stageId) ?? 0 },
+    conversionToWon: stage.conversionToWon === null ? null : ratioOf(stage.reachedWon, stage.dealsEntered),
     openValue: toMoneyTotals(stageOpenMaps.get(stage.stageId) ?? new Map()),
     weightedValue: toMoneyTotals(stageWeightedMaps.get(stage.stageId) ?? new Map()),
   }));
@@ -382,7 +422,8 @@ export async function getPipelineAnalyticsInDb(
     stages,
     trend,
     sources,
-    stalled,
+    stalled: stalledDeals.slice(0, STALLED_LIST_LIMIT),
+    stalledCount: stalledDeals.length,
   };
 }
 

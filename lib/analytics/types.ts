@@ -86,6 +86,7 @@ export type PipelineAnalytics = {
   trend: PipelineTrendPoint[];
   sources: PipelineSourceRow[];
   stalled: StalledDeal[];
+  stalledCount: number;
 };
 
 export type ProposalTabDwell = {
@@ -348,6 +349,7 @@ export type GrowthAnalytics = {
 export type OverviewAnalytics = {
   scope: ResolvedAnalyticsScope;
   pipeline: {
+    name: string | null;
     openCount: number;
     openValue: MoneyTotal[];
     weightedValue: MoneyTotal[];
