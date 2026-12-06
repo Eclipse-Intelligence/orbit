@@ -180,6 +180,7 @@ export type ProposalAnalytics = {
   trend: ProposalTrendPoint[];
   templates: ProposalTemplateRow[];
   documents: ProposalEngagementRow[];
+  hotCount: number;
   hotProposals: ProposalEngagementRow[];
 };
 

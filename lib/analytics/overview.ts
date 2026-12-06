@@ -110,7 +110,7 @@ export async function getOverviewAnalytics(
         previousOpenRate: proposals.previousOpenRate,
         previousSignRate: proposals.previousSignRate,
         signedValue: proposals.signedValue,
-        hotCount: proposals.hotProposals.length,
+        hotCount: proposals.hotCount,
         averageReadingSeconds: proposals.averageReadingSeconds,
         trend: proposals.trend,
         topTabs: proposals.tabDwell.slice(0, 5),

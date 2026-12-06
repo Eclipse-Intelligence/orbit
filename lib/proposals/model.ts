@@ -291,6 +291,10 @@ export function totalsOf(items: Item[]): Totals {
   return totals;
 }
 
+export function firstYearValue(totals: Totals) {
+  return Math.round((totals.one_off + totals.monthly * 12 + totals.yearly) * 100) / 100;
+}
+
 export function totalLabel(totals: Totals, currency: Currency) {
   const parts = [
     totals.one_off ? `${formatMoney(totals.one_off, currency)} one-off` : "",
