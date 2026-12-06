@@ -176,7 +176,7 @@ export async function getPipelineAnalyticsInDb(
          and o.status = 'open'
          and not coalesce(s.is_won, false)
          and not coalesce(s.is_lost, false)
-         and ($3::uuid is null or o.owner_id = $3::uuid)
+         and ($3::uuid is null or coalesce(o.owner_id, o.created_by_user_id) = $3::uuid)
        group by o.stage_id, o.currency`,
       [actor.workspaceId, selectedPipeline.id, scope.ownerId],
     )
@@ -241,7 +241,7 @@ export async function getPipelineAnalyticsInDb(
        where o.workspace_id = $1
          and o.pipeline_id = $2
          and o.archived_at is null
-         and ($3::uuid is null or o.owner_id = $3::uuid)`,
+         and ($3::uuid is null or coalesce(o.owner_id, o.created_by_user_id) = $3::uuid)`,
       [actor.workspaceId, selectedPipeline.id, scope.ownerId],
     )
   ).rows;

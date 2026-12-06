@@ -81,7 +81,7 @@ export async function getGrowthAnalyticsInDb(
                 and o.company_id = c.id
                 and o.archived_at is null
                 and o.status = 'open'
-                and ($2::uuid is null or o.owner_id = $2::uuid)
+                and ($2::uuid is null or coalesce(o.owner_id, o.created_by_user_id) = $2::uuid)
             ) as open_opportunities
      from crm.companies c
      where c.workspace_id = $1

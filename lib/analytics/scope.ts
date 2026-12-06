@@ -100,6 +100,8 @@ export function resolveAnalyticsScope(
         memberLabel = matched.id === viewerId ? viewerName : matched.name;
       }
     }
+  } else if (admin && members.length === 1) {
+    ownerId = null;
   } else if (actor.type !== "user") {
     ownerId = null;
     memberFilter = "all";
@@ -153,25 +155,18 @@ export type TimeBucket = {
   label: string;
 };
 
-export function buildTimeBuckets(sinceIso: string, untilIso: string, bucket: "day" | "week"): TimeBucket[] {
-  const timeZone = appTimeZone();
-  const since = new Date(sinceIso);
-  const until = new Date(untilIso);
-  const buckets: TimeBucket[] = [];
-  const seen = new Set<string>();
-  const stepMs = bucket === "day" ? DAY_MS : 7 * DAY_MS;
+function addDaysToKey(key: string, days: number) {
+  const date = new Date(`${key}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
 
-  for (let cursor = since.getTime(); cursor <= until.getTime(); cursor += stepMs) {
-    const current = new Date(cursor);
-    const key = bucket === "day" ? dayKey(current, timeZone) : weekStartKey(current, timeZone);
-    if (!seen.has(key)) {
-      seen.add(key);
-      buckets.push({ key, label: shortDateLabel(key) });
-    }
-  }
-  const endKey = bucket === "day" ? dayKey(until, timeZone) : weekStartKey(until, timeZone);
-  if (!seen.has(endKey)) {
-    buckets.push({ key: endKey, label: shortDateLabel(endKey) });
+export function buildTimeBuckets(sinceIso: string, untilIso: string, bucket: "day" | "week"): TimeBucket[] {
+  const lastKey = bucketKeyFor(new Date(untilIso), bucket);
+  const step = bucket === "day" ? 1 : 7;
+  const buckets: TimeBucket[] = [];
+  for (let key = bucketKeyFor(new Date(sinceIso), bucket); key <= lastKey; key = addDaysToKey(key, step)) {
+    buckets.push({ key, label: shortDateLabel(key) });
   }
   return buckets;
 }
