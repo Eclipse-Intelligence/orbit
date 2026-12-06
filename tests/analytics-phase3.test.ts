@@ -199,6 +199,10 @@ describe("analytics phase 3 (my work and systems)", () => {
     );
 
     await admin.query(
+      `update crm.calendar_events set attendees = '[{"email":"guest@client.test"}]'::jsonb where provider_event_id = 'prov-sam'`,
+    );
+
+    await admin.query(
       `insert into crm.activities (
          workspace_id, company_id, contact_id, type, title, occurred_at, created_at, actor_user_id, metadata
        ) values
@@ -423,6 +427,10 @@ describe("analytics phase 3 (my work and systems)", () => {
           contact_ids: [],
           company_ids: [],
           created_by_orbit: false,
+          organizer: null,
+          attendees: [],
+          has_join_link: false,
+          in_workspace: true,
         },
         {
           id: "cal-2",
@@ -433,6 +441,10 @@ describe("analytics phase 3 (my work and systems)", () => {
           contact_ids: ["c1"],
           company_ids: [],
           created_by_orbit: false,
+          organizer: null,
+          attendees: [],
+          has_join_link: false,
+          in_workspace: true,
         },
       ],
       [
@@ -472,14 +484,14 @@ describe("analytics phase 3 (my work and systems)", () => {
     assert.equal(data.tasks.dueTrackedCompleted, 3);
     assert.equal(data.tasks.onTimeRate, 0.667);
 
-    assert.equal(data.meetings.count, 4);
-    assert.equal(data.meetings.previousCount, 1);
-    assert.equal(data.meetings.crmLinkedCount, 4);
+    assert.equal(data.meetings.count, 3);
+    assert.equal(data.meetings.previousCount, null);
+    assert.equal(data.meetings.crmLinkedCount, 3);
     const sourceCounts = new Map(data.meetings.sources.map((row) => [row.source, row.count]));
     assert.equal(sourceCounts.get("booking"), 1);
     assert.equal(sourceCounts.get("calendar"), 1);
     assert.equal(sourceCounts.get("granola"), 1);
-    assert.equal(sourceCounts.get("orbit"), 1);
+    assert.equal(sourceCounts.get("orbit"), undefined);
 
     assert.equal(data.booking.exists, true);
     assert.equal(data.booking.enabled, true);

@@ -350,7 +350,7 @@ export async function stalledDealsInDb(db: Db, actor: Actor, options: StalledOpt
          and (case when $2::uuid is null then pl.kind = 'sales' else pl.id = $2::uuid end)
          and ($3::uuid[] is null or o.stage_id = any($3::uuid[]))
          and ($4::uuid is null or o.owner_id = $4::uuid or o.owner_id is null)
-         and ($8::uuid is null or o.owner_id = $8::uuid)
+         and ($8::uuid is null or coalesce(o.owner_id, o.created_by_user_id) = $8::uuid)
      )
      select d.id, d.name, d.company_id, d.company_name, d.pipeline_id, d.pipeline_name, d.pipeline_kind, d.stage_id, d.stage_name,
        d.value, d.currency, d.owner_id, d.owner_name, d.entered_at, last.occurred_at as last_activity_at, last.type as last_activity_type
@@ -448,7 +448,7 @@ export async function pipelineReportInDb(
   const counts = await db.query<{ stage_id: string; total: number }>(
     `select stage_id, count(*)::int as total from crm.opportunities
      where workspace_id = $1 and pipeline_id = $2 and archived_at is null
-       and ($3::uuid is null or owner_id = $3::uuid)
+       and ($3::uuid is null or coalesce(owner_id, created_by_user_id) = $3::uuid)
      group by stage_id`,
     [actor.workspaceId, pipeline.id, ownerId],
   );
@@ -458,7 +458,7 @@ export async function pipelineReportInDb(
       `select o.id, o.stage_id, s.name as stage_name, o.status, o.created_at
        from crm.opportunities o left join crm.pipeline_stages s on s.id = o.stage_id
        where o.workspace_id = $1 and o.pipeline_id = $2 and o.archived_at is null
-         and ($4::uuid is null or o.owner_id = $4::uuid)
+         and ($4::uuid is null or coalesce(o.owner_id, o.created_by_user_id) = $4::uuid)
          and (o.status = 'open' or o.updated_at >= $3)`,
       [actor.workspaceId, pipeline.id, since, ownerId],
     )

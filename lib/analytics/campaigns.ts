@@ -609,7 +609,7 @@ export async function getCampaignAnalyticsInDb(
        from crm.opportunities
        where workspace_id = $1
          and archived_at is null
-         and ($2::uuid is null or owner_id = $2::uuid)
+         and ($2::uuid is null or coalesce(owner_id, created_by_user_id) = $2::uuid)
          and (
            (cardinality($3::uuid[]) > 0 and primary_contact_id = any($3::uuid[]))
            or (cardinality($4::uuid[]) > 0 and company_id = any($4::uuid[]))
