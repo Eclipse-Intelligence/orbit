@@ -87,13 +87,9 @@ export default function OverviewTab({
           tone={pipeline.winRate !== null && pipeline.winRate >= 0.35 ? "success" : "default"}
         />
         <KpiCard
-          label="Campaign replies"
-          value={campaigns.repliedCount.toLocaleString("en-GB")}
-          detail={
-            campaigns.contactedCount > 0
-              ? `${formatPercent(campaigns.replyRate)} of ${campaigns.contactedCount.toLocaleString("en-GB")} contacted${campaigns.needsReplyCount > 0 ? ` · ${campaigns.needsReplyCount} waiting` : ""}`
-              : `${campaigns.activeCampaigns} active ${campaigns.activeCampaigns === 1 ? "campaign" : "campaigns"}`
-          }
+          label="Campaign reply rate"
+          value={formatPercent(campaigns.replyRate)}
+          detail={`${campaigns.repliedCount.toLocaleString("en-GB")} of ${campaigns.contactedCount.toLocaleString("en-GB")} contacted${campaigns.needsReplyCount > 0 ? ` · ${campaigns.needsReplyCount} waiting` : ""}`}
           delta={replyDelta}
           tone={campaigns.repliedCount > 0 ? "success" : "default"}
         />
@@ -156,7 +152,7 @@ export default function OverviewTab({
               Full proposal analytics
             </Link>
           }
-          caption="Average client dwell time per tab across active proposals."
+          caption="Average client reading time by tab in this period, whenever sent."
         >
           <HorizontalComparisonBars rows={tabRows} primaryClass="bg-primary" />
         </Panel>
