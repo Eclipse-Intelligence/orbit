@@ -277,6 +277,26 @@ describe("systems and growth analytics count what really happened", () => {
     assert.equal((await growth(new Date(instant(7)))).activityCount, 2);
   });
 
+  it("counts a meeting once when Granola and the pad both log it, and keeps separate logs apart", async () => {
+    const log = (minute: number, source: string) =>
+      createActivity(owner, {
+        type: "meeting",
+        title: "Call",
+        contactId: jane,
+        companyId: company,
+        occurredAt: new Date(Date.UTC(2026, 0, 15, 10, minute)).toISOString(),
+        metadata: { source },
+      });
+    const meetings = async () => (await growth(new Date("2026-01-20T12:00:00Z"))).activityCount;
+    await log(0, "granola");
+    await log(10, "pad");
+    assert.equal(await meetings(), 1);
+    await log(14, "pad");
+    assert.equal(await meetings(), 1);
+    await log(40, "pad");
+    assert.equal(await meetings(), 2);
+  });
+
   it("leaves campaign, Meta lead and workflow rows out of CRM touches", async () => {
     const campaign = { campaignId: randomUUID(), campaignName: "Founders", prospectId: randomUUID(), contactId: jane };
     await withActor(owner, async (db) => {

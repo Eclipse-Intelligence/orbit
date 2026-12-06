@@ -367,13 +367,13 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
         >
           <div className="flex flex-col gap-3">
             <div className="border-border flex items-baseline justify-between border-b pb-2.5">
-              <span className="caption-style text-subtle">AI decisions</span>
+              <span className="caption-style text-subtle">Yes/no and pick checks</span>
               <span className="ui-style text-foreground font-medium tabular-nums">
                 {data.aiFields.decisions.toLocaleString("en-GB")}
               </span>
             </div>
             <div className="flex items-baseline justify-between">
-              <span className="caption-style text-subtle">Web checks run</span>
+              <span className="caption-style text-subtle">Other web checks</span>
               <span className="ui-style text-foreground font-medium tabular-nums">
                 {data.aiFields.tasks.toLocaleString("en-GB")}
               </span>

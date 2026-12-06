@@ -40,6 +40,7 @@ type MeetingRow = {
   actor_id: string | null;
   contact_id: string | null;
   company_id: string | null;
+  source: string | null;
   kind: string | null;
   event_id: string | null;
   starts_at: string | null;
@@ -54,7 +55,7 @@ type EventRow = {
 type Meeting = {
   at: Date;
   eventId: string | null;
-  actorId: string | null;
+  loggedBy: string;
   recordIds: Set<string>;
 };
 
@@ -72,9 +73,8 @@ const ACTIVITY_TYPES: { type: GrowthActivityTypeRow["type"]; label: string }[] =
 
 function sameMeeting(a: Meeting, b: Meeting) {
   if (a.eventId && b.eventId) return a.eventId === b.eventId;
-  if (!a.eventId && !b.eventId) return false;
   return (
-    a.actorId === b.actorId &&
+    a.loggedBy !== b.loggedBy &&
     Math.abs(a.at.getTime() - b.at.getTime()) <= SAME_MEETING_MS &&
     [...a.recordIds].some((id) => b.recordIds.has(id))
   );
@@ -88,6 +88,7 @@ function meetingTimes(rows: MeetingRow[], events: EventRow[]) {
   const invited = new Map<string, Meeting>();
 
   for (const row of rows) {
+    const loggedBy = `${row.actor_id}:${row.source}`;
     const recordIds = [row.contact_id, row.company_id].filter((id): id is string => id !== null);
     const startsAt = row.starts_at && Number.isFinite(Date.parse(row.starts_at)) ? new Date(row.starts_at) : null;
     if (row.kind === "cancel") {
@@ -103,12 +104,12 @@ function meetingTimes(rows: MeetingRow[], events: EventRow[]) {
         invited.set(row.event_id, {
           at: startsAt ?? row.occurred_at,
           eventId: row.event_id,
-          actorId: row.actor_id,
+          loggedBy,
           recordIds: new Set(recordIds),
         });
       }
     } else {
-      logged.push({ at: row.occurred_at, eventId: row.event_id, actorId: row.actor_id, recordIds: new Set(recordIds) });
+      logged.push({ at: row.occurred_at, eventId: row.event_id, loggedBy, recordIds: new Set(recordIds) });
     }
   }
 
@@ -198,6 +199,7 @@ export async function getGrowthAnalyticsInDb(
             coalesce(a.actor_user_id, a.actor_agent_id) as actor_id,
             a.contact_id,
             a.company_id,
+            a.metadata->>'source' as source,
             a.metadata->>'kind' as kind,
             a.metadata->>'eventId' as event_id,
             a.metadata->>'startsAt' as starts_at
