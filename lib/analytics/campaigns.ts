@@ -61,12 +61,6 @@ type ProspectRow = {
   added_by_user_id: string | null;
 };
 
-type OutboundRow = {
-  prospect_id: string;
-  from_address: string | null;
-  sent_by_user_id: string | null;
-};
-
 type AttributedRow = {
   opportunity_id: string;
   status: "open" | "won" | "lost";
@@ -283,20 +277,6 @@ export async function getCampaignAnalyticsInDb(
       [actor.workspaceId, prospectIds],
     )
   ).rows;
-  const outbound = (
-    await db.query<OutboundRow>(
-      `select prospect_id, from_address, sent_by_user_id
-       from crm.campaign_messages
-       where workspace_id = $1
-         and prospect_id = any($2::uuid[])
-         and channel = 'email'
-         and direction = 'outbound'
-         and coalesce(send_state, 'sent') <> 'failed'
-       order by sent_at desc, id`,
-      [actor.workspaceId, prospectIds],
-    )
-  ).rows;
-
   const campaignById = new Map(allCampaigns.map((item) => [item.id, item]));
   const senderByKey = new Map(senders.map((item) => [`${item.provider}:${item.external_id}`, item]));
   const ownerByAddress = new Map<string, { userId: string; name: string }>();
@@ -311,15 +291,6 @@ export async function getCampaignAnalyticsInDb(
     const address = extractAddress(row.from_address);
     if (address) campaignMailboxes.set(row.campaign_id, (campaignMailboxes.get(row.campaign_id) ?? new Set()).add(address));
   }
-  const outboundByProspect = new Map<string, OutboundRow[]>();
-  for (const row of outbound) {
-    outboundByProspect.set(row.prospect_id, [...(outboundByProspect.get(row.prospect_id) ?? []), row]);
-  }
-
-  function mailboxOwner(address: string | null) {
-    return address ? (ownerByAddress.get(address)?.userId ?? null) : null;
-  }
-
   function linkedinOwner(campaign: CampaignRow, senderId: string) {
     return senderByKey.get(`${campaign.provider}:${senderId}`)?.user_id ?? null;
   }
@@ -327,24 +298,19 @@ export async function getCampaignAnalyticsInDb(
   function campaignOwner(campaign: CampaignRow) {
     return campaign.channel === "linkedin"
       ? onlyOne(campaign.sender_ids.map((id) => linkedinOwner(campaign, id)))
-      : onlyOne([...(campaignMailboxes.get(campaign.id) ?? [])].map(mailboxOwner));
+      : onlyOne([...(campaignMailboxes.get(campaign.id) ?? [])].map((address) => ownerByAddress.get(address)?.userId ?? null));
   }
 
-  function ownersOf(prospect: ProspectRow, campaign: CampaignRow): (string | null)[] {
-    if (campaign.channel === "linkedin") {
-      return [prospect.sender_id ? linkedinOwner(campaign, prospect.sender_id) : campaignOwner(campaign)];
-    }
-    const sentBy = (outboundByProspect.get(prospect.id) ?? [])
-      .map((row) => row.sent_by_user_id ?? mailboxOwner(extractAddress(row.from_address)))
-      .filter((id) => id !== null);
-    return sentBy.length > 0 ? sentBy : [campaignOwner(campaign) ?? prospect.added_by_user_id];
+  function ownerOf(prospect: ProspectRow, campaign: CampaignRow) {
+    if (campaign.channel === "email") return campaignOwner(campaign) ?? prospect.added_by_user_id;
+    return prospect.sender_id ? linkedinOwner(campaign, prospect.sender_id) : campaignOwner(campaign);
   }
 
   const ownedProspects = new Map<string, { prospect: ProspectRow; campaign: CampaignRow }>();
   for (const prospect of prospects) {
     const campaign = campaignById.get(prospect.campaign_id);
     if (!campaign) continue;
-    if (scope.ownerId && !ownersOf(prospect, campaign).includes(scope.ownerId)) continue;
+    if (scope.ownerId && ownerOf(prospect, campaign) !== scope.ownerId) continue;
     ownedProspects.set(prospect.id, { prospect, campaign });
   }
 
@@ -388,9 +354,18 @@ export async function getCampaignAnalyticsInDb(
         ownerName: sender?.owner_name ?? null,
       };
     }
-    const own = (outboundByProspect.get(prospect.id) ?? []).map((row) => extractAddress(row.from_address)).find((address) => address !== null);
-    const address = own ?? onlyOne(campaignMailboxes.get(campaign.id) ?? []);
-    if (!address) return { key: "email:unknown", name: "Unknown mailbox", detail: null, channel: "email", ownerName: null };
+    const addresses = campaignMailboxes.get(campaign.id) ?? new Set<string>();
+    const address = onlyOne(addresses);
+    if (!address) {
+      const several = addresses.size > 1;
+      return {
+        key: several ? "email:several" : "email:unknown",
+        name: several ? "Several mailboxes" : "Unknown mailbox",
+        detail: null,
+        channel: "email",
+        ownerName: null,
+      };
+    }
     return { key: `email:${address}`, name: address, detail: null, channel: "email", ownerName: ownerByAddress.get(address)?.name ?? null };
   }
 

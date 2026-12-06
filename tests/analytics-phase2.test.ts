@@ -273,19 +273,19 @@ describe("analytics phase 2 (campaigns and growth)", () => {
 
     const pMarkEm = (
       await admin.query<{ id: string }>(
-        `insert into crm.campaign_prospects (workspace_id, campaign_id, contact_id, email, state, lead)
-         values ($1, $2, $3, 'ben@betamedia.test', 'pushed', '{"firstName":"Ben","lastName":"Cole"}'::jsonb)
+        `insert into crm.campaign_prospects (workspace_id, campaign_id, contact_id, email, state, lead, added_by_user_id)
+         values ($1, $2, $3, 'ben@betamedia.test', 'pushed', '{"firstName":"Ben","lastName":"Cole"}'::jsonb, $4)
          returning id`,
-        [owner.workspaceId, emailCampaignId, markContact2],
+        [owner.workspaceId, emailCampaignId, markContact2, owner.userId],
       )
     ).rows[0].id;
 
     const pSamEm = (
       await admin.query<{ id: string }>(
-        `insert into crm.campaign_prospects (workspace_id, campaign_id, email, state, lead)
-         values ($1, $2, 'lead@samemail.test', 'pushed', '{"firstName":"SamLead","lastName":"One"}'::jsonb)
+        `insert into crm.campaign_prospects (workspace_id, campaign_id, email, state, lead, added_by_user_id)
+         values ($1, $2, 'lead@samemail.test', 'pushed', '{"firstName":"SamLead","lastName":"One"}'::jsonb, $3)
          returning id`,
-        [owner.workspaceId, emailCampaignId],
+        [owner.workspaceId, emailCampaignId, member.userId],
       )
     ).rows[0].id;
 
@@ -431,7 +431,8 @@ describe("analytics phase 2 (campaigns and growth)", () => {
     assert.equal(allWorkspace.data.repliedCount, 2);
     assert.equal(allWorkspace.data.needsReplyCount, 2);
     assert.equal(allWorkspace.data.attributedOpportunityCount, 2);
-    assert.equal(allWorkspace.data.senders.length, 4);
+    assert.deepEqual(allWorkspace.data.senders.filter((row) => row.channel === "email").map((row) => row.name), ["Several mailboxes"]);
+    assert.equal(allWorkspace.data.senders.length, 3);
     assert.ok(!allWorkspace.data.campaigns.some((item) => item.name.includes("Outsider")));
   });
 

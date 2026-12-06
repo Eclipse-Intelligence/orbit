@@ -145,7 +145,8 @@ describe("campaign analytics numbers", () => {
       const id = await lead(shared, name);
       await happened(shared, name, "sent", 10);
       if (from.length > 0) await thread(shared, id, from.map((out, index) => ({ out, days: 10 - index })));
-      if (name === "sharedAdded") await sql("update crm.campaign_prospects set added_by_user_id = $2 where id = $1", [id, sam.userId]);
+      const addedBy = { sharedMark: mark.userId, sharedSam: mark.userId, sharedBoth: mark.userId, sharedAdded: sam.userId }[name];
+      if (addedBy) await sql("update crm.campaign_prospects set added_by_user_id = $2 where id = $1", [id, addedBy]);
     }
     await happened(shared, "sharedMark", "opened", 9);
 
@@ -172,13 +173,13 @@ describe("campaign analytics numbers", () => {
     await getAdminPool().end();
   });
 
-  it("credits an email prospect to who sent it, then the campaign's only owner, then who added it", async () => {
+  it("credits an email prospect to the campaign's only mailbox owner, else who added it, whether or not they replied", async () => {
     const own = await view("me", "email");
     assert.equal(rowFor(own, "Solo mailbox").contacted, 10);
     assert.equal(rowFor(own, "Solo mailbox").replyRate, 0.1);
-    assert.equal(rowFor(own, "Shared mailboxes").contacted, 2);
+    assert.equal(rowFor(own, "Shared mailboxes").contacted, 3);
     const theirs = await view(sam.userId, "email");
-    assert.deepEqual(theirs.campaigns.map((row) => [row.name, row.contacted]), [["Shared mailboxes", 3]]);
+    assert.deepEqual(theirs.campaigns.map((row) => [row.name, row.contacted]), [["Shared mailboxes", 1]]);
     const all = await view("all", "email");
     assert.equal(all.contactedCount, 15);
     assert.equal(rowFor(all, "Shared mailboxes").contacted, 5);
@@ -191,7 +192,7 @@ describe("campaign analytics numbers", () => {
       }
     }
     const senders = new Map((await view("all")).senders.map((row) => [row.name, row.contacted]));
-    assert.deepEqual(Object.fromEntries(senders), { "mark@ancamp.test": 11, [SAM]: 2, "Unknown mailbox": 2, "Mark LinkedIn": 1, "Sam LinkedIn": 1, "Unknown sender": 1 });
+    assert.deepEqual(Object.fromEntries(senders), { "mark@ancamp.test": 10, "Several mailboxes": 5, "Mark LinkedIn": 1, "Sam LinkedIn": 1, "Unknown sender": 1 });
     assert.deepEqual((await view(sam.userId, "linkedin")).senders.map((row) => row.name), ["Sam LinkedIn"]);
   });
 
