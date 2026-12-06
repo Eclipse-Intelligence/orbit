@@ -3,7 +3,7 @@ import type { BoardKind, Lifecycle, OpportunityStatus } from "@/lib/crm/types";
 import type { StageReport, StalledDeal } from "@/lib/crm/pipeline-history";
 import type { DocumentKind, DocumentStatus } from "@/lib/proposals/model";
 
-export const ANALYTICS_TABS = ["overview", "pipeline", "proposals", "campaigns", "growth"] as const;
+export const ANALYTICS_TABS = ["overview", "pipeline", "proposals", "campaigns", "growth", "work", "systems"] as const;
 export type AnalyticsTab = (typeof ANALYTICS_TABS)[number];
 
 export const ANALYTICS_RANGES = ["7d", "30d", "90d", "quarter", "ytd"] as const;
@@ -387,4 +387,158 @@ export type OverviewAnalytics = {
     attributedOpportunityCount: number;
   };
   attention: AttentionItem[];
+};
+
+export type WorkTrendPoint = {
+  key: string;
+  label: string;
+  tasksCompleted: number;
+  meetings: number;
+};
+
+export type WorkTaskPriorityRow = {
+  priority: "high" | "normal" | "low";
+  label: string;
+  open: number;
+  overdue: number;
+  completedInPeriod: number;
+};
+
+export type WorkMeetingSourceRow = {
+  source: "calendar" | "booking" | "orbit" | "granola" | "logged";
+  label: string;
+  count: number;
+};
+
+export type WorkBookingPageSummary = {
+  exists: boolean;
+  slug: string | null;
+  title: string | null;
+  enabled: boolean;
+  views: number;
+  previousViews: number;
+  uniqueVisitors: number;
+  bookings: number;
+  previousBookings: number;
+  conversionRate: number | null;
+};
+
+export type WorkAnalytics = {
+  scope: ResolvedAnalyticsScope;
+  tasks: {
+    completedInPeriod: number;
+    previousCompleted: number;
+    createdInPeriod: number;
+    openCount: number;
+    overdueCount: number;
+    onTimeCount: number;
+    dueTrackedCompleted: number;
+    onTimeRate: number | null;
+    priorities: WorkTaskPriorityRow[];
+  };
+  meetings: {
+    count: number;
+    previousCount: number;
+    totalHours: number;
+    crmLinkedCount: number;
+    sources: WorkMeetingSourceRow[];
+  };
+  booking: WorkBookingPageSummary;
+  trend: WorkTrendPoint[];
+};
+
+export type SystemsWorkflowTrendPoint = {
+  key: string;
+  label: string;
+  succeeded: number;
+  failed: number;
+};
+
+export type SystemsWorkflowRow = {
+  id: string;
+  name: string;
+  href: string;
+  status: "active" | "paused" | "draft";
+  triggerType: string;
+  runs: number;
+  succeeded: number;
+  failed: number;
+  waiting: number;
+  successRate: number | null;
+  lastRunAt: string | null;
+};
+
+export type SystemsSpendTrendPoint = {
+  key: string;
+  label: string;
+  spendUsd: number;
+  lookups: number;
+};
+
+export type SystemsUsageProviderRow = {
+  provider: string;
+  agent: string;
+  calls: number;
+  rows: number;
+  spendUsd: number;
+};
+
+export type SystemsEnrichmentProviderRow = {
+  provider: string;
+  lookups: number;
+  found: number;
+  failed: number;
+  hitRate: number | null;
+};
+
+export type SystemsEnrichmentFieldRow = {
+  field: string;
+  label: string;
+  lookups: number;
+  found: number;
+  hitRate: number | null;
+};
+
+export type SystemsAnalytics = {
+  scope: ResolvedAnalyticsScope;
+  workflows: {
+    scopedToViewerOnly: boolean;
+    activeCount: number;
+    pausedCount: number;
+    draftCount: number;
+    runsInPeriod: number;
+    previousRuns: number;
+    succeededCount: number;
+    failedCount: number;
+    waitingCount: number;
+    cancelledCount: number;
+    successRate: number | null;
+    previousSuccessRate: number | null;
+    medianDurationSeconds: number | null;
+    trend: SystemsWorkflowTrendPoint[];
+    rows: SystemsWorkflowRow[];
+  };
+  usage: {
+    totalSpendUsd: number;
+    previousSpendUsd: number;
+    totalCalls: number;
+    totalRows: number;
+    providers: SystemsUsageProviderRow[];
+  };
+  enrichment: {
+    totalLookups: number;
+    previousLookups: number;
+    foundCount: number;
+    failedCount: number;
+    hitRate: number | null;
+    previousHitRate: number | null;
+    fields: SystemsEnrichmentFieldRow[];
+    providers: SystemsEnrichmentProviderRow[];
+  };
+  aiFields: {
+    decisions: number;
+    tasks: number;
+    monthsCount: number;
+  };
+  spendTrend: SystemsSpendTrendPoint[];
 };

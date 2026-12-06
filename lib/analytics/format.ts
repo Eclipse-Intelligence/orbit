@@ -103,3 +103,10 @@ export function primaryCurrencyOf(totals: MoneyTotal[]) {
   if (totals.length === 0) return "GBP";
   return [...totals].sort((a, b) => b.amount - a.amount)[0].currency;
 }
+
+export function formatUsdSpend(amount: number) {
+  if (!Number.isFinite(amount) || amount <= 0) return "$0.00";
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  if (amount < 100) return `$${amount.toFixed(2)}`;
+  return `$${Math.round(amount).toLocaleString("en-GB")}`;
+}
