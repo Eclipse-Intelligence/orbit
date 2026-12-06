@@ -357,33 +357,42 @@ describe("AI fields from conversations", () => {
     assert.equal((await answer(inHouse.id, opportunity)).value_bool, false);
   });
 
-  it("tries again later when the AI fails, and stops after five tries", async () => {
-    const { company } = await scene();
-    await field();
+  it("waits longer after each failure, keeps the company through a long outage, and gives up after 20 tries", async () => {
+    const { company, opportunity } = await scene();
+    const inHouse = await field();
     await log(company, HIRE);
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      assert.equal((await drain(gateway(() => "fail"))).retried, 1);
+    const waits: number[] = [];
+    const failOnce = async () => {
+      assert.equal((await drain(gateway(() => "down"))).retried, 1);
       assert.equal((await drain()).companies, 0);
+      const row = (await admin().query<{ wait: number }>("select round(extract(epoch from max(next_attempt_at) - now()) / 60)::int as wait from crm.conversation_field_queue")).rows[0];
       await admin().query("update crm.conversation_field_queue set next_attempt_at = now()");
-    }
+      return row.wait;
+    };
+    for (let attempt = 0; attempt < 7; attempt += 1) waits.push(await failOnce());
+    assert.deepEqual(waits, [1, 5, 15, 60, 360, 360, 360]);
+    await drain();
+    assert.equal((await answer(inHouse.id, opportunity)).value_bool, true);
+    await log(company, NO_HIRE, { days: 0.5 });
+    await admin().query("update crm.conversation_field_queue set attempts = 19");
+    await failOnce();
     assert.equal((await drain()).companies, 0);
     assert.equal((await admin().query("select 1 from crm.conversation_field_queue")).rows.length, 0);
   });
 
-  it("keeps every company queued while the AI is down, however long that lasts, and stops the pass", async () => {
-    const first = await scene();
-    const second = await scene();
+  it("goes on to other companies when one fails, and ends the pass after three failures in a row", async () => {
+    const scenes = [await scene(), await scene(), await scene(), await scene()];
     const inHouse = await field();
-    await log(first.company, HIRE);
-    await log(second.company, HIRE);
-    for (let attempt = 0; attempt < 7; attempt += 1) {
-      const down = await drain(gateway(() => "down"));
-      assert.equal(down.retried, 1);
-      await admin().query("update crm.conversation_field_queue set next_attempt_at = now()");
-    }
-    await drain();
-    assert.equal((await answer(inHouse.id, first.opportunity)).value_bool, true);
-    assert.equal((await answer(inHouse.id, second.opportunity)).value_bool, true);
+    for (const item of scenes) await log(item.company, HIRE);
+    const slow = `Scene ${counter - 3}`;
+    const one = await drain(gateway((asked) => (asked.about.company === slow ? "fail" : hiring(asked))));
+    assert.deepEqual([one.retried, one.companies], [1, 3]);
+    assert.equal((await answer(inHouse.id, scenes[3].opportunity)).value_bool, true);
+    await checkFieldAgain(mark, inHouse.id);
+    await admin().query("update crm.conversation_field_queue set next_attempt_at = now()");
+    const all = await drain(gateway(() => "down"));
+    assert.equal(all.retried, 3);
+    assert.equal(all.requests.length, 3);
   });
 
   it("reads a new call before the backlog of a field that was just added", async () => {

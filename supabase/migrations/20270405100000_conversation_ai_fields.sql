@@ -249,7 +249,7 @@ declare
 begin
   perform pg_advisory_xact_lock(hashtextextended('conversation-fields-claim', 0));
   delete from crm.conversation_field_queue q
-  where q.attempts >= 5 and (q.claimed_at is null or q.claimed_at <= now() - interval '5 minutes');
+  where q.attempts >= 20 and (q.claimed_at is null or q.claimed_at <= now() - interval '5 minutes');
   select q.company_id into v_company
   from crm.conversation_field_queue q
   where q.next_attempt_at <= now()

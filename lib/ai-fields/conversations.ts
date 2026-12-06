@@ -5,7 +5,7 @@ import { memberActor } from "@/lib/crm/conversations";
 import type { Provenance, UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { parseDateValue } from "@/lib/date-input";
 import { query, type Db } from "@/lib/db/pool";
-import { completeJson, failedOnTheInput, LlmError, MODEL_WINDOW_CHARS } from "@/lib/llm";
+import { completeJson, LlmError, MODEL_WINDOW_CHARS } from "@/lib/llm";
 import { stripQuoted } from "@/lib/mail/format";
 import { dayKeyIn, appTimeZone } from "@/lib/time";
 import { recordAnswerChange } from "@/lib/ai-fields/answers";
@@ -16,9 +16,9 @@ const PROVENANCE: Provenance = { operation: "ai_field", source: "conversations",
 export const CONVERSATION_MODEL = "claude-opus-5-5";
 const DRAIN_BUDGET_MS = 180_000;
 const MODEL_TIMEOUT_MS = 60_000;
-const MODEL_MIN_MS = 45_000;
-const RETRY_SECONDS = [60, 300, 900, 3600];
-const OUTAGE_RETRY_SECONDS = 600;
+const MODEL_MIN_MS = MODEL_TIMEOUT_MS + 5_000;
+const RETRY_SECONDS = [60, 300, 900, 3600, 21_600];
+const FAILURES_IN_A_ROW = 3;
 const CHECK_AGAIN = ".again";
 const QUOTE_MIN_WORDS = 3;
 const QUOTE_MAX = 600;
@@ -201,6 +201,7 @@ async function askModel(subject: Subject, company: string, us: string[], fields:
     model: CONVERSATION_MODEL,
     deadline: options.deadline,
     timeoutMs: MODEL_TIMEOUT_MS,
+    attempts: 1,
     fetchImpl: options.fetchImpl,
   });
   const readings = new Map<string, Reading>();
@@ -431,6 +432,7 @@ export async function drainConversationFields(options: { deadline?: number; fetc
   const totals = { companies: 0, asked: 0, changed: 0, retried: 0 };
   if (!conversationFieldsConfigured()) return totals;
   const deadline = options.deadline ?? Date.now() + DRAIN_BUDGET_MS;
+  let failures = 0;
   while (deadline - Date.now() > MODEL_MIN_MS) {
     const claimed = (await query<Claimed>("select * from private.claim_conversation_fields()")).rows[0];
     if (!claimed) break;
@@ -445,15 +447,14 @@ export async function drainConversationFields(options: { deadline?: number; fetc
       }
       await query("select private.finish_conversation_fields($1)", [claimed.claim_token]);
       totals.companies += 1;
+      if (report?.asked) failures = 0;
     } catch (error) {
       console.error("AI fields from conversations failed", error instanceof LlmError ? error.message : error);
       totals.retried += 1;
-      if (error instanceof LlmError && !failedOnTheInput(error)) {
-        await query("select private.retry_conversation_fields($1, $2, false)", [claimed.claim_token, deadline - Date.now() < MODEL_MIN_MS ? 0 : OUTAGE_RETRY_SECONDS]);
-        break;
-      }
+      failures += 1;
       const delay = RETRY_SECONDS[Math.min(claimed.attempts, RETRY_SECONDS.length) - 1] ?? RETRY_SECONDS[0];
       await query("select private.retry_conversation_fields($1, $2, true)", [claimed.claim_token, delay]);
+      if (failures >= FAILURES_IN_A_ROW) break;
     }
   }
   return totals;
