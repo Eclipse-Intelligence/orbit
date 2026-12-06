@@ -421,6 +421,7 @@ export type WorkBookingPageSummary = {
   bookings: number;
   previousBookings: number;
   conversionRate: number | null;
+  viewsSince: string | null;
 };
 
 export type WorkAnalytics = {
@@ -438,7 +439,8 @@ export type WorkAnalytics = {
   };
   meetings: {
     count: number;
-    previousCount: number;
+    previousCount: number | null;
+    lastThirtyDaysOnly: boolean;
     totalHours: number;
     crmLinkedCount: number;
     sources: WorkMeetingSourceRow[];

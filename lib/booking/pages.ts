@@ -573,7 +573,6 @@ const BOOKING_BOT_PATTERN =
 export function isBookingViewBot(headerList: Headers) {
   const purpose = (headerList.get("sec-purpose") ?? headerList.get("purpose") ?? "").toLowerCase();
   if (purpose.includes("prefetch") || purpose.includes("preview")) return true;
-  if (headerList.get("next-router-prefetch")) return true;
   const userAgent = headerList.get("user-agent") ?? "";
   if (!userAgent || BOOKING_BOT_PATTERN.test(userAgent)) return true;
   return false;

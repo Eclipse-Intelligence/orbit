@@ -7,11 +7,17 @@ import {
 } from "@/components/analytics/charts";
 import { formatCountDelta, formatPercent } from "@/lib/analytics/format";
 import type { WorkAnalytics } from "@/lib/analytics/types";
+import { appTimeZone } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 export default function WorkTab({ data }: { data: WorkAnalytics }) {
   const tasksDelta = formatCountDelta(data.tasks.completedInPeriod, data.tasks.previousCompleted);
-  const meetingsDelta = formatCountDelta(data.meetings.count, data.meetings.previousCount);
+  const meetingsDelta =
+    data.meetings.previousCount === null ? null : formatCountDelta(data.meetings.count, data.meetings.previousCount);
+  const meetingsNote = data.meetings.lastThirtyDaysOnly ? " Meetings cover the last 30 days only." : "";
+  const viewsNote = data.booking.viewsSince
+    ? ` Views and conversion start on ${new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: appTimeZone() }).format(new Date(data.booking.viewsSince))}.`
+    : "";
   const bookingsDelta = formatCountDelta(data.booking.bookings, data.booking.previousBookings);
 
   const trendPoints = data.trend.map((point) => ({
@@ -80,7 +86,7 @@ export default function WorkTab({ data }: { data: WorkAnalytics }) {
           }
         />
         <KpiCard
-          label="Meetings"
+          label={data.meetings.lastThirtyDaysOnly ? "Meetings (last 30 days)" : "Meetings"}
           value={data.meetings.count.toLocaleString("en-GB")}
           detail={crmLinkedDetail}
           delta={meetingsDelta}
@@ -101,7 +107,7 @@ export default function WorkTab({ data }: { data: WorkAnalytics }) {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel
           title="Tasks and meetings over time"
-          caption={`Private to you. Completed tasks and deduplicated meetings in ${data.scope.rangeLabel.toLowerCase()}.`}
+          caption={`Private to you. Completed tasks and meetings in ${data.scope.rangeLabel.toLowerCase()}.${meetingsNote}`}
           trailing={
             <div className="flex items-center gap-3">
               <Link href="/tasks" className="caption-style text-subtle hover:text-foreground transition-colors">
@@ -126,7 +132,7 @@ export default function WorkTab({ data }: { data: WorkAnalytics }) {
 
         <Panel
           title="Meetings by source"
-          caption="Deduplicated across synced calendars, booking pages, Orbit invites, and Granola notes."
+          caption={`Each meeting counts once. Hidden calendars and events with nobody else are left out.${meetingsNote}`}
         >
           <HorizontalComparisonBars
             rows={meetingSourceRows}
@@ -191,7 +197,7 @@ export default function WorkTab({ data }: { data: WorkAnalytics }) {
               {data.booking.exists ? "Settings" : "Set up"}
             </Link>
           }
-          caption="Views exclude bots and prefetches. Conversion compares bookings created against unique daily visitors."
+          caption={`Views leave out bots and anyone signed in to Orbit. Conversion is bookings per unique daily visitor.${viewsNote}`}
         >
           {!data.booking.exists ? (
             <p className="caption-style text-subtle py-4 text-center">

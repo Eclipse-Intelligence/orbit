@@ -50,7 +50,7 @@ import {
 } from "@/lib/microsoft/oauth";
 
 const DAY_MS = 86_400_000;
-const CALENDAR_BACK_MS = 30 * DAY_MS;
+export const CALENDAR_BACK_MS = 30 * DAY_MS;
 const CALENDAR_AHEAD_MS = 60 * DAY_MS;
 const SYNC_GAP_MS = 5 * 60 * 1000;
 export const BLOCK_WRITE_MARGIN_MS = 2 * 60 * 1000;

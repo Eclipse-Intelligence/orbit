@@ -11,7 +11,9 @@ import type {
   WorkMeetingSourceRow,
   WorkTaskPriorityRow,
 } from "@/lib/analytics/types";
+import { CALENDAR_BACK_MS, myAddresses, readPeople, readPerson } from "@/lib/crm/calendar";
 import { withActor } from "@/lib/crm/context";
+import { mineFilter } from "@/lib/crm/tasks";
 import type { Actor } from "@/lib/crm/types";
 import { appTimeZone } from "@/lib/time";
 
@@ -33,6 +35,9 @@ type CalendarEventRow = {
   contact_ids: string[] | null;
   company_ids: string[] | null;
   created_by_orbit: boolean | null;
+  organizer: unknown;
+  attendees: unknown;
+  has_join_link: boolean;
 };
 
 type MeetingActivityRow = {
@@ -100,122 +105,123 @@ function isTaskOnTime(completedMs: number, dueMs: number, dueHasTime: boolean, t
   return dayKey(new Date(completedMs), timeZone) <= dayKey(new Date(dueMs), timeZone);
 }
 
+const MINUTE_MS = 60_000;
+const NOTE_START_TOLERANCE_MS = 15 * MINUTE_MS;
+const NOTE_BEFORE_MS = 30 * MINUTE_MS;
+const NOTE_AFTER_MS = 120 * MINUTE_MS;
+
+type CalendarMeeting = CanonicalMeeting & {
+  endsMs: number;
+  withOthers: boolean;
+  records: Set<string>;
+  notes: Set<string>;
+};
+
+function hasOtherPeople(row: CalendarEventRow, own: Set<string>) {
+  return [readPerson(row.organizer), ...readPeople(row.attendees)].some((person) => person && !own.has(person.email));
+}
+
+function noteDistance(meeting: CalendarMeeting, atMs: number, records: string[]) {
+  const shared = records.some((id) => meeting.records.has(id));
+  const distance = Math.abs(meeting.startsMs - atMs);
+  if (shared) {
+    return atMs >= meeting.startsMs - NOTE_BEFORE_MS && atMs <= meeting.endsMs + NOTE_AFTER_MS ? distance : null;
+  }
+  if (records.length > 0 && meeting.records.size > 0) return null;
+  return distance <= NOTE_START_TOLERANCE_MS ? distance : null;
+}
+
 export function deduplicateMeetings(
   calendarRows: CalendarEventRow[],
   activityRows: MeetingActivityRow[],
+  own: Set<string> = new Set(),
 ): CanonicalMeeting[] {
-  const byKey = new Map<string, CanonicalMeeting>();
-  const eventIdToKey = new Map<string, string>();
-  const providerIdToKey = new Map<string, string>();
-  const calendarKeys: string[] = [];
+  const byKey = new Map<string, CalendarMeeting>();
+  const byEventId = new Map<string, CalendarMeeting>();
+  const byProviderId = new Map<string, CalendarMeeting>();
 
   for (const row of calendarRows) {
     const startsMs = toMs(row.starts_at);
-    const endsMs = toMs(row.ends_at);
     if (startsMs === null) continue;
-    const minuteBucket = Math.floor(startsMs / 60_000);
+    const endsMs = Math.max(toMs(row.ends_at) ?? startsMs, startsMs);
     const icalUid = row.ical_uid?.trim();
-    const key = icalUid ? `uid:${icalUid}|${minuteBucket}` : `cal:${row.id}`;
-    const rawDuration = endsMs !== null && endsMs > startsMs ? (endsMs - startsMs) / 60_000 : 30;
-    const durationMinutes = Math.min(Math.max(rawDuration, 5), 480);
-    const linked = (row.contact_ids?.length ?? 0) > 0 || (row.company_ids?.length ?? 0) > 0;
-
-    const existing = byKey.get(key);
-    if (existing) {
-      existing.crmLinked = existing.crmLinked || linked;
-      if (row.created_by_orbit && existing.source === "calendar") {
-        existing.source = "orbit";
-      }
-    } else {
-      byKey.set(key, {
-        key,
-        startsMs,
-        durationMinutes,
-        source: row.created_by_orbit ? "orbit" : "calendar",
-        crmLinked: linked,
-      });
-      calendarKeys.push(key);
-    }
-    eventIdToKey.set(row.id, key);
-    if (row.provider_event_id?.trim()) {
-      providerIdToKey.set(row.provider_event_id.trim(), key);
-    }
+    const key = icalUid ? `uid:${icalUid}|${Math.floor(startsMs / MINUTE_MS)}` : `cal:${row.id}`;
+    const records = [...(row.contact_ids ?? []), ...(row.company_ids ?? [])];
+    const meeting = byKey.get(key) ?? {
+      key,
+      startsMs,
+      endsMs,
+      durationMinutes: Math.min(Math.max(endsMs > startsMs ? (endsMs - startsMs) / MINUTE_MS : 30, 5), 480),
+      source: "calendar" as const,
+      crmLinked: false,
+      withOthers: false,
+      records: new Set<string>(),
+      notes: new Set<string>(),
+    };
+    byKey.set(key, meeting);
+    if (row.created_by_orbit) meeting.source = "orbit";
+    for (const id of records) meeting.records.add(id);
+    meeting.crmLinked = meeting.records.size > 0;
+    meeting.withOthers = meeting.withOthers || records.length > 0 || row.has_join_link || hasOtherPeople(row, own);
+    byEventId.set(row.id, meeting);
+    const providerId = row.provider_event_id?.trim();
+    if (providerId) byProviderId.set(providerId, meeting);
   }
 
+  const notes: { row: MeetingActivityRow; source: "granola" | "logged"; atMs: number; records: string[] }[] = [];
   for (const row of activityRows) {
     const kind = readString(row.metadata, "kind");
-    if (kind === "cancel" || kind === "response") continue;
-
     const rawSource = readString(row.metadata, "source");
+    const fromOrbit = rawSource === "booking" || rawSource === "orbit";
+    if (fromOrbit && (kind === "cancel" || kind === "response")) continue;
+
     const eventId = readString(row.metadata, "eventId");
     const providerEventId = readString(row.metadata, "providerEventId");
-    const metaStartsMs = toMs(readString(row.metadata, "startsAt"));
-    const occurredMs = metaStartsMs ?? toMs(row.occurred_at);
-    if (occurredMs === null) continue;
-
-    const linked = Boolean(row.contact_id || row.company_id);
-
-    let matchedKey: string | undefined;
-    if (eventId) matchedKey = eventIdToKey.get(eventId);
-    if (!matchedKey && providerEventId) matchedKey = providerIdToKey.get(providerEventId);
-
-    if (!matchedKey) {
-      const toleranceMs = rawSource === "booking" || rawSource === "orbit" ? 5 * 60_000 : 15 * 60_000;
-      for (const candidateKey of calendarKeys) {
-        const candidate = byKey.get(candidateKey);
-        if (candidate && Math.abs(candidate.startsMs - occurredMs) <= toleranceMs) {
-          matchedKey = candidateKey;
-          break;
-        }
-      }
-    }
-
-    if (matchedKey) {
-      const target = byKey.get(matchedKey);
-      if (target) {
-        target.crmLinked = target.crmLinked || linked;
-        if (rawSource === "booking") {
-          target.source = "booking";
-        } else if (rawSource === "orbit" && target.source === "calendar") {
-          target.source = "orbit";
-        }
-      }
+    const meeting =
+      (eventId ? byEventId.get(eventId) : undefined) ?? (providerEventId ? byProviderId.get(providerEventId) : undefined);
+    const records = [row.contact_id, row.company_id].filter((id): id is string => Boolean(id));
+    if (meeting) {
+      meeting.crmLinked = meeting.crmLinked || records.length > 0;
+      meeting.withOthers = true;
+      if (rawSource === "booking") meeting.source = "booking";
+      else if (fromOrbit && meeting.source === "calendar") meeting.source = "orbit";
+      else if (!fromOrbit) meeting.notes.add(rawSource === "granola" ? "granola" : "logged");
       continue;
     }
-
-    const mappedSource: WorkMeetingSourceRow["source"] =
-      rawSource === "booking"
-        ? "booking"
-        : rawSource === "orbit"
-          ? "orbit"
-          : rawSource === "granola"
-            ? "granola"
-            : "logged";
-
-    const dedupeKey =
-      rawSource === "booking" || rawSource === "orbit"
-        ? eventId
-          ? `act-evt:${eventId}`
-          : providerEventId
-            ? `act-prv:${providerEventId}`
-            : `act-${rawSource}:${Math.floor(occurredMs / 60_000)}`
-        : `act:${row.id}`;
-
-    const existing = byKey.get(dedupeKey);
-    if (existing) {
-      existing.crmLinked = existing.crmLinked || linked;
-    } else {
-      byKey.set(dedupeKey, {
-        key: dedupeKey,
-        startsMs: occurredMs,
-        durationMinutes: 30,
-        source: mappedSource,
-        crmLinked: linked,
-      });
-    }
+    if (fromOrbit) continue;
+    const atMs = toMs(row.occurred_at);
+    if (atMs !== null) notes.push({ row, source: rawSource === "granola" ? "granola" : "logged", atMs, records });
   }
 
-  return [...byKey.values()];
+  const meetings = [...byKey.values()].filter((meeting) => meeting.withOthers);
+  const matches = notes
+    .flatMap((note) =>
+      meetings.flatMap((meeting) => {
+        const distance = noteDistance(meeting, note.atMs, note.records);
+        return distance === null ? [] : [{ note, meeting, distance }];
+      }),
+    )
+    .sort((a, b) => a.distance - b.distance);
+  const placed = new Set<string>();
+  for (const { note, meeting } of matches) {
+    if (placed.has(note.row.id) || meeting.notes.has(note.source)) continue;
+    placed.add(note.row.id);
+    meeting.notes.add(note.source);
+    meeting.crmLinked = meeting.crmLinked || note.records.length > 0;
+  }
+
+  return [
+    ...meetings,
+    ...notes
+      .filter((note) => !placed.has(note.row.id))
+      .map((note) => ({
+        key: `act:${note.row.id}`,
+        startsMs: note.atMs,
+        durationMinutes: 30,
+        source: note.source,
+        crmLinked: note.records.length > 0,
+      })),
+  ];
 }
 
 function deduplicateBookingCreatedMs(activityRows: MeetingActivityRow[]) {
@@ -276,7 +282,8 @@ export async function getWorkAnalytics(
         },
         meetings: {
           count: 0,
-          previousCount: 0,
+          previousCount: null,
+          lastThirtyDaysOnly: false,
           totalHours: 0,
           crmLinkedCount: 0,
           sources: [],
@@ -292,6 +299,7 @@ export async function getWorkAnalytics(
           bookings: 0,
           previousBookings: 0,
           conversionRate: null,
+          viewsSince: null,
         },
         trend: emptyBuckets.map((bucket) => ({
           key: bucket.key,
@@ -310,37 +318,47 @@ export async function getWorkAnalytics(
   const previousUntilMs = Date.parse(scope.previousUntil);
   const nowMs = now.getTime();
   const todayKey = dayKey(now, timeZone);
+  const calendarSinceMs = nowMs - CALENDAR_BACK_MS;
+  const meetingsSinceMs = Math.max(sinceMs, calendarSinceMs);
+  const comparesMeetings = previousSinceMs >= calendarSinceMs;
+  const meetingsFrom = new Date(comparesMeetings ? previousSinceMs : meetingsSinceMs).toISOString();
 
   return withActor(actor, async (db) => {
+    const taskValues: unknown[] = [actor.workspaceId, scope.previousSince, scope.until, scope.since];
+    const mine = mineFilter(actor, taskValues);
     const taskRows = (
       await db.query<TaskRow>(
-        `select id, priority, due_at, due_has_time, completed_at, created_at
-         from crm.tasks
-         where workspace_id = $1
-           and owner_id = $2
-           and archived_at is null
+        `select t.id, t.priority, t.due_at, t.due_has_time, t.completed_at, t.created_at
+         from crm.tasks t
+         where t.workspace_id = $1
+           and ${mine}
+           and t.archived_at is null
            and (
-             completed_at is null
-             or (completed_at >= $3::timestamptz and completed_at <= $4::timestamptz)
-             or (created_at >= $5::timestamptz and created_at <= $4::timestamptz)
+             t.completed_at is null
+             or (t.completed_at >= $2::timestamptz and t.completed_at <= $3::timestamptz)
+             or (t.created_at >= $4::timestamptz and t.created_at <= $3::timestamptz)
            )`,
-        [actor.workspaceId, actor.userId, scope.previousSince, scope.until, scope.since],
+        taskValues,
       )
     ).rows;
 
     const calendarRows = (
       await db.query<CalendarEventRow>(
-        `select id, ical_uid, provider_event_id, starts_at, ends_at, contact_ids, company_ids, created_by_orbit
-         from crm.calendar_events
-         where user_id = $1
-           and not is_cancelled
-           and not is_all_day
-           and task_id is null
-           and reminder_id is null
-           and coalesce(response_status, '') <> 'declined'
-           and starts_at >= $2::timestamptz
-           and starts_at <= $3::timestamptz`,
-        [actor.userId, scope.previousSince, scope.until],
+        `select e.id, e.ical_uid, e.provider_event_id, e.starts_at, e.ends_at, e.contact_ids, e.company_ids,
+                e.created_by_orbit, e.organizer, e.attendees,
+                (e.online_meeting_url is not null or l.join_url is not null) as has_join_link
+         from crm.calendar_events e
+         join crm.calendars c on c.id = e.calendar_id and c.is_visible
+         left join crm.calendar_event_links l on l.event_id = e.id and l.user_id = e.user_id
+         where e.user_id = $1
+           and not e.is_cancelled
+           and not e.is_all_day
+           and e.task_id is null
+           and e.reminder_id is null
+           and coalesce(e.response_status, '') <> 'declined'
+           and e.starts_at >= $2::timestamptz
+           and e.starts_at <= $3::timestamptz`,
+        [actor.userId, meetingsFrom, scope.until],
       )
     ).rows;
 
@@ -353,10 +371,18 @@ export async function getWorkAnalytics(
            and archived_at is null
            and type = 'meeting'
            and (
-             (occurred_at >= $3::timestamptz and occurred_at <= $4::timestamptz)
+             (occurred_at >= $5::timestamptz and occurred_at <= $4::timestamptz)
              or (metadata->>'source' = 'booking' and created_at >= $3::timestamptz and created_at <= $4::timestamptz)
+             or metadata->>'eventId' = any($6::text[])
            )`,
-        [actor.workspaceId, actor.userId, scope.previousSince, scope.until],
+        [
+          actor.workspaceId,
+          actor.userId,
+          scope.previousSince,
+          scope.until,
+          meetingsFrom,
+          calendarRows.map((row) => row.id),
+        ],
       )
     ).rows;
 
@@ -377,15 +403,23 @@ export async function getWorkAnalytics(
           await db.query<BookingViewRow>(
             `select visitor_hash, viewed_at
              from crm.booking_page_views
-             where workspace_id = $1
-               and user_id = $2
-               and booking_page_id = $3
-               and viewed_at >= $4::timestamptz
-               and viewed_at <= $5::timestamptz`,
-            [actor.workspaceId, actor.userId, pageRow.id, scope.previousSince, scope.until],
+             where user_id = $1
+               and booking_page_id = $2
+               and viewed_at >= $3::timestamptz
+               and viewed_at <= $4::timestamptz`,
+            [actor.userId, pageRow.id, scope.previousSince, scope.until],
           )
         ).rows
       : [];
+    const firstView = pageRow
+      ? (
+          await db.query<{ first_view: Date | null }>(
+            "select min(viewed_at) as first_view from crm.booking_page_views where user_id = $1 and booking_page_id = $2",
+            [actor.userId, pageRow.id],
+          )
+        ).rows[0].first_view
+      : null;
+    const viewsSinceMs = Math.max(sinceMs, toMs(firstView) ?? Number.POSITIVE_INFINITY);
 
     const buckets = buildTimeBuckets(scope.since, scope.until, scope.bucket);
     const trendByBucket = new Map(
@@ -424,7 +458,7 @@ export async function getWorkAnalytics(
         openCount += 1;
         priorityRow.open += 1;
         if (dueMs !== null) {
-          const overdue = row.due_has_time ? dueMs < nowMs : dayKey(new Date(dueMs), timeZone) < todayKey;
+          const overdue = dayKey(new Date(dueMs), timeZone) < todayKey;
           if (overdue) {
             overdueCount += 1;
             priorityRow.overdue += 1;
@@ -446,7 +480,7 @@ export async function getWorkAnalytics(
       }
     }
 
-    const meetings = deduplicateMeetings(calendarRows, meetingActivityRows);
+    const meetings = deduplicateMeetings(calendarRows, meetingActivityRows, await myAddresses(db, actor));
     let meetingCount = 0;
     let previousMeetingCount = 0;
     let totalMinutes = 0;
@@ -454,7 +488,7 @@ export async function getWorkAnalytics(
     const sourceCounts = new Map<WorkMeetingSourceRow["source"], number>();
 
     for (const meeting of meetings) {
-      if (meeting.startsMs >= sinceMs && meeting.startsMs <= untilMs) {
+      if (meeting.startsMs >= meetingsSinceMs && meeting.startsMs <= untilMs) {
         meetingCount += 1;
         totalMinutes += meeting.durationMinutes;
         if (meeting.crmLinked) crmLinkedCount += 1;
@@ -498,12 +532,12 @@ export async function getWorkAnalytics(
     const bookingCreatedMs = deduplicateBookingCreatedMs(meetingActivityRows);
     let bookings = 0;
     let previousBookings = 0;
+    let bookingsSinceViews = 0;
     for (const createdMs of bookingCreatedMs) {
+      if (createdMs >= viewsSinceMs && createdMs <= untilMs) bookingsSinceViews += 1;
       if (createdMs >= sinceMs && createdMs <= untilMs) bookings += 1;
       else if (createdMs >= previousSinceMs && createdMs < previousUntilMs) previousBookings += 1;
     }
-
-    const conversionDenominator = uniqueVisitors > 0 ? uniqueVisitors : views;
 
     return {
       members: [],
@@ -524,7 +558,8 @@ export async function getWorkAnalytics(
         },
         meetings: {
           count: meetingCount,
-          previousCount: previousMeetingCount,
+          previousCount: comparesMeetings ? previousMeetingCount : null,
+          lastThirtyDaysOnly: sinceMs < calendarSinceMs,
           totalHours: Math.round((totalMinutes / 60) * 10) / 10,
           crmLinkedCount,
           sources,
@@ -539,7 +574,8 @@ export async function getWorkAnalytics(
           uniqueVisitors,
           bookings,
           previousBookings,
-          conversionRate: conversionDenominator > 0 ? Math.min(1, ratioOf(bookings, conversionDenominator) ?? 0) : null,
+          conversionRate: ratioOf(bookingsSinceViews, uniqueVisitors),
+          viewsSince: viewsSinceMs > sinceMs && firstView ? new Date(viewsSinceMs).toISOString() : null,
         },
         trend: [...trendByBucket.values()],
       },
