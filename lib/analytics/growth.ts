@@ -7,16 +7,19 @@ import type {
   GrowthSourceRow,
   ResolvedAnalyticsScope,
 } from "@/lib/analytics/types";
+import { lifecycleLabel } from "@/lib/companies";
 import { withActor } from "@/lib/crm/context";
+import { isUuid } from "@/lib/crm/mutate";
 import { assertScope } from "@/lib/crm/scopes";
-import type { Actor, Lifecycle } from "@/lib/crm/types";
+import { LIFECYCLES, type Actor, type Lifecycle } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 
 type CompanyRow = {
   id: string;
   lifecycle: Lifecycle;
   source: string | null;
-  enriched_at: Date | null;
+  enrichable: boolean;
+  enriched: boolean;
   health: string | null;
   created_at: Date;
   open_opportunities: number;
@@ -31,21 +34,32 @@ type ActivityRow = {
   occurred_at: Date;
 };
 
-const BUILTIN_LIFECYCLES: { lifecycle: Lifecycle; label: string }[] = [
-  { lifecycle: "lead", label: "Lead" },
-  { lifecycle: "prospect", label: "Prospect" },
-  { lifecycle: "customer", label: "Customer" },
-  { lifecycle: "churned", label: "Churned" },
-];
+type MeetingRow = {
+  occurred_at: Date;
+  archived: boolean;
+  actor_id: string | null;
+  contact_id: string | null;
+  company_id: string | null;
+  source: string | null;
+  kind: string | null;
+  event_id: string | null;
+  starts_at: string | null;
+};
 
-function lifecycleLabel(value: string) {
-  const builtin = BUILTIN_LIFECYCLES.find((item) => item.lifecycle === value);
-  if (builtin) return builtin.label;
-  return value
-    .replace(/[_-]+/g, " ")
-    .trim()
-    .replace(/\b\w/g, (ch) => ch.toUpperCase()) || "Other";
-}
+type EventRow = {
+  id: string;
+  starts_at: Date;
+  is_cancelled: boolean;
+};
+
+type Meeting = {
+  at: Date;
+  eventId: string | null;
+  loggedBy: string;
+  recordIds: Set<string>;
+};
+
+const SAME_MEETING_MS = 15 * 60_000;
 
 const ACTIVITY_TYPES: { type: GrowthActivityTypeRow["type"]; label: string }[] = [
   { type: "meeting", label: "Meetings" },
@@ -56,6 +70,61 @@ const ACTIVITY_TYPES: { type: GrowthActivityTypeRow["type"]; label: string }[] =
   { type: "agent_update", label: "Agent updates" },
   { type: "other", label: "Other" },
 ];
+
+function sameMeeting(a: Meeting, b: Meeting) {
+  if (a.eventId && b.eventId) return a.eventId === b.eventId;
+  return (
+    a.loggedBy !== b.loggedBy &&
+    Math.abs(a.at.getTime() - b.at.getTime()) <= SAME_MEETING_MS &&
+    [...a.recordIds].some((id) => b.recordIds.has(id))
+  );
+}
+
+function meetingTimes(rows: MeetingRow[], events: EventRow[]) {
+  const eventById = new Map(events.map((event) => [event.id, event]));
+  const cancelled = new Set(events.filter((event) => event.is_cancelled).map((event) => event.id));
+  const movedTo = new Map<string, Date>();
+  const logged: Meeting[] = [];
+  const invited = new Map<string, Meeting>();
+
+  for (const row of rows) {
+    const loggedBy = `${row.actor_id}:${row.source}`;
+    const recordIds = [row.contact_id, row.company_id].filter((id): id is string => id !== null);
+    const startsAt = row.starts_at && Number.isFinite(Date.parse(row.starts_at)) ? new Date(row.starts_at) : null;
+    if (row.kind === "cancel") {
+      if (row.event_id) cancelled.add(row.event_id);
+    } else if (row.kind === "move") {
+      if (row.event_id && startsAt) movedTo.set(row.event_id, startsAt);
+    } else if (row.archived || row.kind === "response") {
+      continue;
+    } else if (row.event_id && (row.kind === "invite" || row.kind === "booking")) {
+      const meeting = invited.get(row.event_id);
+      if (meeting) recordIds.forEach((id) => meeting.recordIds.add(id));
+      else {
+        invited.set(row.event_id, {
+          at: startsAt ?? row.occurred_at,
+          eventId: row.event_id,
+          loggedBy,
+          recordIds: new Set(recordIds),
+        });
+      }
+    } else {
+      logged.push({ at: row.occurred_at, eventId: row.event_id, loggedBy, recordIds: new Set(recordIds) });
+    }
+  }
+
+  const held = [...invited.entries()]
+    .filter(([eventId]) => !cancelled.has(eventId))
+    .map(([eventId, meeting]) => ({
+      ...meeting,
+      at: eventById.get(eventId)?.starts_at ?? movedTo.get(eventId) ?? meeting.at,
+    }));
+  const meetings: Meeting[] = [];
+  for (const meeting of [...logged, ...held]) {
+    if (!meetings.some((item) => sameMeeting(item, meeting))) meetings.push(meeting);
+  }
+  return meetings.map((meeting) => meeting.at);
+}
 
 export async function getGrowthAnalyticsInDb(
   db: Db,
@@ -71,7 +140,18 @@ export async function getGrowthAnalyticsInDb(
     `select c.id,
             c.lifecycle,
             c.source,
-            c.enriched_at,
+            (nullif(trim(c.domain), '') is not null or nullif(trim(c.website), '') is not null) as enrichable,
+            (
+              c.brand is not null
+              or exists (
+                select 1 from crm.enrichment_lookups l
+                where l.workspace_id = c.workspace_id
+                  and l.record_type = 'company'
+                  and l.record_id = c.id
+                  and l.field = 'company'
+                  and l.status = 'found'
+              )
+            ) as enriched,
             c.health,
             c.created_at,
             (
@@ -104,12 +184,44 @@ export async function getGrowthAnalyticsInDb(
      from crm.activities a
      where a.workspace_id = $1
        and a.archived_at is null
-       and a.type <> 'email'
+       and a.type not in ('email', 'meeting')
+       and not (a.metadata ?| array['campaignAddedProspectId', 'campaignMessageId'])
+       and coalesce(a.metadata->>'source', '') not in ('meta_lead_ad', 'workflow')
        and a.occurred_at >= $2
        and a.occurred_at <= $3
        and ($4::uuid is null or a.actor_user_id = $4::uuid)`,
     [actor.workspaceId, scope.previousSince, scope.until, scope.ownerId],
   );
+
+  const meetingsRes = await db.query<MeetingRow>(
+    `select a.occurred_at,
+            a.archived_at is not null as archived,
+            coalesce(a.actor_user_id, a.actor_agent_id) as actor_id,
+            a.contact_id,
+            a.company_id,
+            a.metadata->>'source' as source,
+            a.metadata->>'kind' as kind,
+            a.metadata->>'eventId' as event_id,
+            a.metadata->>'startsAt' as starts_at
+     from crm.activities a
+     where a.workspace_id = $1
+       and a.type = 'meeting'
+       and (a.archived_at is null or a.metadata->>'kind' in ('cancel', 'move'))
+       and (a.metadata->>'eventId' is not null or a.occurred_at >= $2)
+       and a.occurred_at <= $3
+       and ($4::uuid is null or a.actor_user_id = $4::uuid)
+     order by a.created_at, a.id`,
+    [actor.workspaceId, scope.previousSince, scope.until, scope.ownerId],
+  );
+  const eventIds = [...new Set(meetingsRes.rows.map((row) => row.event_id))].filter((id) => id !== null && isUuid(id));
+  const eventsRes = await db.query<EventRow>(
+    "select id, starts_at, is_cancelled from crm.calendar_events where id = any($1::uuid[])",
+    [eventIds],
+  );
+  const touches: ActivityRow[] = [
+    ...activitiesRes.rows,
+    ...meetingTimes(meetingsRes.rows, eventsRes.rows).map((at) => ({ type: "meeting" as const, occurred_at: at })),
+  ];
 
   const buckets = buildTimeBuckets(scope.since, scope.until, scope.bucket);
   const trendMap = new Map(
@@ -118,10 +230,11 @@ export async function getGrowthAnalyticsInDb(
 
   let companiesAdded = 0;
   let previousCompaniesAdded = 0;
+  let enrichableCompanies = 0;
   let enrichedCompanies = 0;
 
   const lifecycleMap = new Map<Lifecycle, { count: number; addedInPeriod: number }>(
-    BUILTIN_LIFECYCLES.map((item) => [item.lifecycle, { count: 0, addedInPeriod: 0 }]),
+    LIFECYCLES.map((lifecycle) => [lifecycle, { count: 0, addedInPeriod: 0 }]),
   );
 
   const health = { healthy: 0, watch: 0, atRisk: 0, unset: 0 };
@@ -131,6 +244,7 @@ export async function getGrowthAnalyticsInDb(
     addedInPeriod: number;
     total: number;
     prospectsAndCustomers: number;
+    enrichableCount: number;
     enrichedCount: number;
     openOpportunities: number;
   };
@@ -148,7 +262,9 @@ export async function getGrowthAnalyticsInDb(
       previousCompaniesAdded += 1;
     }
 
-    if (company.enriched_at) enrichedCompanies += 1;
+    const enriched = company.enrichable && company.enriched;
+    if (company.enrichable) enrichableCompanies += 1;
+    if (enriched) enrichedCompanies += 1;
 
     const lc = lifecycleMap.get(company.lifecycle) ?? { count: 0, addedInPeriod: 0 };
     lc.count += 1;
@@ -167,13 +283,15 @@ export async function getGrowthAnalyticsInDb(
       addedInPeriod: 0,
       total: 0,
       prospectsAndCustomers: 0,
+      enrichableCount: 0,
       enrichedCount: 0,
       openOpportunities: 0,
     };
     src.total += 1;
     if (inPeriod) src.addedInPeriod += 1;
     if (company.lifecycle === "prospect" || company.lifecycle === "customer") src.prospectsAndCustomers += 1;
-    if (company.enriched_at) src.enrichedCount += 1;
+    if (company.enrichable) src.enrichableCount += 1;
+    if (enriched) src.enrichedCount += 1;
     src.openOpportunities += company.open_opportunities;
     sourceMap.set(sourceLabel, src);
   }
@@ -196,7 +314,7 @@ export async function getGrowthAnalyticsInDb(
     ACTIVITY_TYPES.map((item) => [item.type, { count: 0, previousCount: 0 }]),
   );
 
-  for (const activity of activitiesRes.rows) {
+  for (const activity of touches) {
     const bucket = activityCounts.get(activity.type) ?? activityCounts.get("other")!;
     if (activity.occurred_at >= since && activity.occurred_at <= until) {
       activityCount += 1;
@@ -215,9 +333,9 @@ export async function getGrowthAnalyticsInDb(
   }));
 
   const sources: GrowthSourceRow[] = [...sourceMap.values()]
-    .map((item) => ({
+    .map(({ enrichableCount, ...item }) => ({
       ...item,
-      enrichedRate: ratioOf(item.enrichedCount, item.total),
+      enrichedRate: ratioOf(item.enrichedCount, enrichableCount),
     }))
     .sort((a, b) => b.addedInPeriod - a.addedInPeriod || b.total - a.total || a.source.localeCompare(b.source))
     .slice(0, 10);
@@ -242,8 +360,9 @@ export async function getGrowthAnalyticsInDb(
     contactsAdded,
     previousContactsAdded,
     totalContacts: contactsRes.rows.length,
+    enrichableCompanies,
     enrichedCompanies,
-    enrichedRate: ratioOf(enrichedCompanies, companiesRes.rows.length),
+    enrichedRate: ratioOf(enrichedCompanies, enrichableCompanies),
     activityCount,
     previousActivityCount,
     trend: buckets.map((b) => trendMap.get(b.key)!),

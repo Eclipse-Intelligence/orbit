@@ -76,7 +76,7 @@ export default function GrowthTab({ data }: { data: GrowthAnalytics }) {
         <KpiCard
           label="Enriched companies"
           value={formatPercent(data.enrichedRate)}
-          detail={`${data.enrichedCompanies.toLocaleString("en-GB")} of ${data.totalCompanies.toLocaleString("en-GB")} companies`}
+          detail={`${data.enrichedCompanies.toLocaleString("en-GB")} of ${data.enrichableCompanies.toLocaleString("en-GB")} with a website`}
           tone={data.enrichedRate !== null && data.enrichedRate >= 0.7 ? "success" : "default"}
         />
         <KpiCard

@@ -335,6 +335,7 @@ export type GrowthAnalytics = {
   contactsAdded: number;
   previousContactsAdded: number;
   totalContacts: number;
+  enrichableCompanies: number;
   enrichedCompanies: number;
   enrichedRate: number | null;
   activityCount: number;
@@ -460,8 +461,8 @@ export type SystemsWorkflowTrendPoint = {
 export type SystemsWorkflowRow = {
   id: string;
   name: string;
-  href: string;
-  status: "active" | "paused" | "draft";
+  href: string | null;
+  status: "active" | "paused" | "draft" | "deleted";
   triggerType: string;
   runs: number;
   succeeded: number;
@@ -514,6 +515,7 @@ export type SystemsAnalytics = {
     succeededCount: number;
     failedCount: number;
     waitingCount: number;
+    skippedCount: number;
     cancelledCount: number;
     successRate: number | null;
     previousSuccessRate: number | null;
@@ -541,7 +543,6 @@ export type SystemsAnalytics = {
   aiFields: {
     decisions: number;
     tasks: number;
-    monthsCount: number;
   };
   spendTrend: SystemsSpendTrendPoint[];
 };

@@ -336,6 +336,12 @@ describe("analytics phase 3 (my work and systems)", () => {
     );
 
     await admin.query(
+      `insert into crm.workflow_run_steps (workspace_id, run_id, owner_id, step_id, step_type, status, started_at, finished_at)
+       select workspace_id, id, owner_id, 'note', 'add_note', 'succeeded', started_at, finished_at
+       from crm.workflow_runs where finished_at is not null and parent_run_id is null`,
+    );
+
+    await admin.query(
       `insert into crm.data_usage (workspace_id, provider, agent, rows, cost_usd, user_id, source, created_at)
        values
          ($1, 'mindcase', 'linkedin/posts', 20, 0.04000, $2, 'workflow', $4),
@@ -374,7 +380,7 @@ describe("analytics phase 3 (my work and systems)", () => {
 
     await admin.query(
       `insert into crm.ai_field_spend (workspace_id, month, decisions, tasks)
-       values ($1, '2026-12-01', 14, 3)`,
+       values ($1, date_trunc('month', now())::date, 14, 3)`,
       [owner.workspaceId],
     );
   });
