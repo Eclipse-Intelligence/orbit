@@ -6,6 +6,7 @@ import { formatCountDelta, formatMoneyTotals, formatPercent, formatRateDelta } f
 import type { CampaignAnalytics } from "@/lib/analytics/types";
 import { STATUS_LABELS } from "@/lib/campaigns/format";
 import type { CampaignChannel, CampaignStatus } from "@/lib/campaigns/types";
+import { appTimeZone, dayKeyIn } from "@/lib/time";
 
 function campaignStatusTone(status: CampaignStatus) {
   if (status === "active") return "green" as const;
@@ -15,12 +16,17 @@ function campaignStatusTone(status: CampaignStatus) {
   return "neutral" as const;
 }
 
-function relativeTimeLabel(iso: string) {
-  const diffDays = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
-  if (diffDays <= 0) return "Today";
-  if (diffDays === 1) return "Yesterday";
-  if (diffDays < 30) return `${diffDays} days ago`;
-  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(new Date(iso));
+function receivedLabel(iso: string, nowIso: string) {
+  const received = new Date(iso);
+  const days = (Date.parse(dayKeyIn(new Date(nowIso))) - Date.parse(dayKeyIn(received))) / 86_400_000;
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 30) return `${days} days ago`;
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: appTimeZone() }).format(received);
+}
+
+function outcomeParts(won: number, lost: number) {
+  return [...(won > 0 ? [`${won} won`] : []), ...(lost > 0 ? [`${lost} lost`] : [])];
 }
 
 export default function CampaignsTab({
@@ -34,7 +40,8 @@ export default function CampaignsTab({
   const replyDelta = formatRateDelta(data.replyRate, data.previousReplyRate);
   const acceptDelta = formatRateDelta(data.acceptanceRate, data.previousAcceptanceRate);
 
-  const showLinkedinRate = data.channelFilter !== "email" && (data.inviteSentProspects > 0 || data.hasLinkedin);
+  const showLinkedin = data.channelFilter === "linkedin" || (data.channelFilter === "all" && data.hasLinkedin);
+  const showEmail = data.channelFilter === "email" || (data.channelFilter === "all" && data.hasEmail);
 
   const outreachDetailParts: string[] = [];
   if (data.linkedinInvites > 0) {
@@ -63,7 +70,9 @@ export default function CampaignsTab({
     title: `${point.label}: ${point.outreach} sent, ${point.accepted} accepted, ${point.replied} replied`,
   }));
 
+  const repliesInPeriod = data.trend.reduce((sum, point) => sum + point.replied, 0);
   const acceptedOrOpenedTotal = data.inviteAcceptedProspects + data.emailOpenedProspects;
+  const opportunityOutcomes = outcomeParts(data.attributedWonCount, data.attributedLostCount);
   const funnelRows = [
     {
       id: "contacted",
@@ -73,14 +82,12 @@ export default function CampaignsTab({
     },
     {
       id: "accepted",
-      label: showLinkedinRate && !data.hasEmail ? "Invites accepted" : data.hasLinkedin && data.hasEmail ? "Accepted or opened" : "Opened",
+      label: showLinkedin && showEmail ? "Accepted or opened" : showLinkedin ? "Invites accepted" : "Opened",
       primary: acceptedOrOpenedTotal,
       primaryText:
-        showLinkedinRate && !data.hasEmail
-          ? `${data.inviteAcceptedProspects.toLocaleString("en-GB")} (${formatPercent(data.acceptanceRate)})`
-          : data.hasEmail && !data.hasLinkedin
-            ? `${data.emailOpenedProspects.toLocaleString("en-GB")} (${formatPercent(data.emailOpenRate)})`
-            : acceptedOrOpenedTotal.toLocaleString("en-GB"),
+        showLinkedin && showEmail
+          ? acceptedOrOpenedTotal.toLocaleString("en-GB")
+          : `${acceptedOrOpenedTotal.toLocaleString("en-GB")} (${formatPercent(showLinkedin ? data.acceptanceRate : data.emailOpenRate)})`,
     },
     {
       id: "replied",
@@ -99,13 +106,13 @@ export default function CampaignsTab({
       label: "Opportunities created",
       primary: data.attributedOpportunityCount,
       primaryText:
-        data.attributedWonCount > 0
-          ? `${data.attributedOpportunityCount} (${data.attributedWonCount} won)`
+        opportunityOutcomes.length > 0
+          ? `${data.attributedOpportunityCount} (${opportunityOutcomes.join(", ")})`
           : String(data.attributedOpportunityCount),
     },
   ];
 
-  const showChannelPicker = data.hasEmail && data.hasLinkedin;
+  const showChannelPicker = data.channelFilter !== "all" || (data.hasEmail && data.hasLinkedin);
 
   return (
     <div className="flex flex-col gap-6">
@@ -143,14 +150,14 @@ export default function CampaignsTab({
           tone={data.repliedCount > 0 ? "success" : "default"}
         />
         <KpiCard
-          label={showLinkedinRate ? "Invite acceptance" : "Email open rate"}
-          value={formatPercent(showLinkedinRate ? data.acceptanceRate : data.emailOpenRate)}
+          label={showLinkedin ? "Invite acceptance" : "Email open rate"}
+          value={formatPercent(showLinkedin ? data.acceptanceRate : data.emailOpenRate)}
           detail={
-            showLinkedinRate
+            showLinkedin
               ? `${data.inviteAcceptedProspects.toLocaleString("en-GB")} of ${data.inviteSentProspects.toLocaleString("en-GB")} invites`
               : `${data.emailOpenedProspects.toLocaleString("en-GB")} of ${data.emailSentProspects.toLocaleString("en-GB")} sent`
           }
-          delta={showLinkedinRate ? acceptDelta : null}
+          delta={showLinkedin ? acceptDelta : null}
         />
         <KpiCard
           label="Attributed pipeline"
@@ -161,7 +168,7 @@ export default function CampaignsTab({
           }
           detail={
             data.attributedOpportunityCount > 0
-              ? `${data.attributedOpportunityCount} ${data.attributedOpportunityCount === 1 ? "opportunity" : "opportunities"} · ${data.attributedWonCount} won`
+              ? `${data.attributedOpportunityCount - data.attributedWonCount - data.attributedLostCount} open · ${data.attributedWonCount} won`
               : data.needsReplyCount > 0
                 ? `${data.needsReplyCount} ${data.needsReplyCount === 1 ? "reply" : "replies"} waiting`
                 : "Opportunities created after outreach"
@@ -174,7 +181,7 @@ export default function CampaignsTab({
         <Panel
           title="Outreach and replies"
           trailing={<span className="caption-style text-subtle">{data.scope.rangeLabel}</span>}
-          caption="Sent invites, messages, and emails overlaid with replies."
+          caption="By date. Each person's first reply, including to earlier outreach."
         >
           <ColumnBarChart
             points={trendPoints}
@@ -182,7 +189,7 @@ export default function CampaignsTab({
             secondaryLabel="Replied"
             primaryClass="bg-foreground/25"
             secondaryClass="bg-trend"
-            ariaLabel={`${data.scope.rangeLabel}: ${data.outreachEvents} outreach events, ${data.repliedCount} replies`}
+            ariaLabel={`${data.scope.rangeLabel}: ${data.outreachEvents} outreach events, ${repliesInPeriod} people replied`}
             emptyLabel="No campaign outreach recorded in this period."
           />
         </Panel>
@@ -190,11 +197,11 @@ export default function CampaignsTab({
         <Panel
           title="Outreach funnel"
           trailing={<span className="caption-style text-subtle">{data.contactedCount.toLocaleString("en-GB")} contacted</span>}
-          caption={
+          caption={`People contacted in this period${
             data.bouncedCount > 0 || data.unsubscribedCount > 0
-              ? `${data.bouncedCount} bounced · ${data.unsubscribedCount} unsubscribed.`
-              : "Unique prospects progressing from outreach to opportunities."
-          }
+              ? `: ${data.bouncedCount} bounced, ${data.unsubscribedCount} unsubscribed`
+              : ""
+          }. Opportunities can follow earlier outreach.`}
         >
           <HorizontalComparisonBars
             rows={funnelRows}
@@ -207,9 +214,9 @@ export default function CampaignsTab({
       {data.waitingReplies.length > 0 && (
         <section className="flex flex-col gap-3">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2>Waiting for reply</h2>
+            <h2>Waiting for reply ({data.needsReplyCount.toLocaleString("en-GB")})</h2>
             <Link href="/campaigns/conversations" className="caption-style text-subtle hover:text-foreground transition-colors">
-              All conversations ({data.needsReplyCount})
+              All conversations
             </Link>
           </div>
           <div className="border-border bg-surface-panel overflow-x-auto rounded-lg border">
@@ -223,7 +230,7 @@ export default function CampaignsTab({
                 </tr>
               </thead>
               <tbody>
-                {data.waitingReplies.slice(0, 8).map((item) => (
+                {data.waitingReplies.map((item) => (
                   <tr key={item.prospectId} className="border-border hover:bg-surface-hover border-b last:border-b-0">
                     <td className="px-3.5 py-2.5">
                       <Link href={item.href} className="ui-style text-foreground hover:underline">
@@ -238,7 +245,7 @@ export default function CampaignsTab({
                       </Tag>
                     </td>
                     <td className="caption-style text-subtle px-3.5 py-2.5 text-right">
-                      {relativeTimeLabel(item.lastInboundAt)}
+                      {receivedLabel(item.lastInboundAt, data.scope.until)}
                     </td>
                   </tr>
                 ))}
@@ -306,7 +313,7 @@ export default function CampaignsTab({
                     </td>
                     <td className="ui-style text-foreground px-3.5 py-2.5 text-right tabular-nums">
                       {row.opportunities > 0
-                        ? `${row.opportunities} (${formatMoneyTotals(row.opportunityValue, true)})`
+                        ? `${row.opportunities} (${[formatMoneyTotals(row.opportunityValue, true), ...outcomeParts(0, row.lostOpportunities)].join(", ")})`
                         : "0"}
                     </td>
                   </tr>

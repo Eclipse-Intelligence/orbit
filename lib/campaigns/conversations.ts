@@ -5,7 +5,7 @@ import { CrmError } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import { assertScope } from "@/lib/crm/scopes";
 import type { Actor } from "@/lib/crm/types";
-import { query } from "@/lib/db/pool";
+import { query, type Db } from "@/lib/db/pool";
 import { stripQuoted } from "@/lib/mail/format";
 import { signalCampaigns } from "@/lib/sync-signals";
 
@@ -125,7 +125,7 @@ export function needsReplyNow(input: { lastIn: Date | null; lastOut: Date | null
   return !input.lastOut || input.lastIn.getTime() > input.lastOut.getTime();
 }
 
-type Person = Conversation & { search: string; campaignIds: Set<string> };
+type Person = Conversation & { search: string; campaignIds: Set<string>; lastIn: Date | null };
 
 function personOf(rows: Row[], doNotContact: boolean): Person {
   const opened =
@@ -162,6 +162,7 @@ function personOf(rows: Row[], doNotContact: boolean): Person {
     doNotContact,
     search,
     campaignIds: new Set(rows.map((row) => row.campaign_id)),
+    lastIn,
   };
 }
 
@@ -187,24 +188,30 @@ function limitOf(value: number | null | undefined, fallback: number) {
   return Math.min(Math.max(1, Math.floor(value)), CONVERSATION_LIMIT);
 }
 
-async function people(actor: Actor, withLast: boolean) {
-  return withActor(actor, async (db) => {
-    const rows = (await db.query<Row>(rowsSql(withLast), [actor.workspaceId])).rows;
-    const byId = new Map(rows.map((row) => [row.id, row]));
-    const blocked = await db.query<{ contact_id: string | null; kind: string; value: string }>(
-      "select s.contact_id, s.kind, s.value from crm.suppressions s where s.workspace_id = $1 and s.reason <> 'bounced'",
-      [actor.workspaceId],
-    );
-    const suppressed: Suppressed = {
-      contactIds: new Set(blocked.rows.flatMap((row) => (row.contact_id ? [row.contact_id] : []))),
-      emails: new Set(blocked.rows.filter((row) => row.kind === "email").map((row) => row.value)),
-      linkedins: new Set(blocked.rows.filter((row) => row.kind === "linkedin").map((row) => row.value)),
-    };
-    return (await workspacePeople(db, actor.workspaceId)).flatMap((group) => {
-      const talked = group.flatMap((key) => (byId.has(key.id) ? [byId.get(key.id)!] : []));
-      return talked.length > 0 ? [personOf(talked, suppressedPerson(group, suppressed))] : [];
-    });
+async function peopleInDb(db: Db, workspaceId: string, withLast: boolean) {
+  const rows = (await db.query<Row>(rowsSql(withLast), [workspaceId])).rows;
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const blocked = await db.query<{ contact_id: string | null; kind: string; value: string }>(
+    "select s.contact_id, s.kind, s.value from crm.suppressions s where s.workspace_id = $1 and s.reason <> 'bounced'",
+    [workspaceId],
+  );
+  const suppressed: Suppressed = {
+    contactIds: new Set(blocked.rows.flatMap((row) => (row.contact_id ? [row.contact_id] : []))),
+    emails: new Set(blocked.rows.filter((row) => row.kind === "email").map((row) => row.value)),
+    linkedins: new Set(blocked.rows.filter((row) => row.kind === "linkedin").map((row) => row.value)),
+  };
+  return (await workspacePeople(db, workspaceId)).flatMap((group) => {
+    const talked = group.flatMap((key) => (byId.has(key.id) ? [byId.get(key.id)!] : []));
+    return talked.length > 0 ? [personOf(talked, suppressedPerson(group, suppressed))] : [];
   });
+}
+
+export async function waitingPeopleInDb(db: Db, workspaceId: string) {
+  return (await peopleInDb(db, workspaceId, false)).flatMap((person) =>
+    person.needsReply && person.lastIn
+      ? [{ prospectId: person.prospectId, name: person.name, companyName: person.companyName, category: person.category, lastIn: person.lastIn }]
+      : [],
+  );
 }
 
 export async function listConversations(
@@ -219,7 +226,7 @@ export async function listConversations(
   if (channel && !(CAMPAIGN_CHANNELS as readonly string[]).includes(channel)) throw new CrmError("invalid_input", "channel is email or linkedin.", 400, { field: "channel" });
   const words = (filters.search ?? "").trim().toLowerCase().slice(0, 200).split(/\s+/).filter(Boolean);
   const limit = limitOf(filters.limit, options.fallbackLimit ?? CONVERSATION_LIMIT);
-  const scoped = (await people(actor, true)).filter((person) => (!campaignId || person.campaignIds.has(campaignId)) && words.every((word) => person.search.includes(word)));
+  const scoped = (await withActor(actor, (db) => peopleInDb(db, actor.workspaceId, true))).filter((person) => (!campaignId || person.campaignIds.has(campaignId)) && words.every((word) => person.search.includes(word)));
   const inChannel = scoped.filter((person) => !channel || person.channels.includes(channel));
   const shown = inChannel
     .filter((person) => filters.needsReply === false || filters.needsReply === null || person.needsReply)
@@ -234,7 +241,7 @@ export async function listConversations(
 
 export async function conversationsWaiting(actor: Actor) {
   assertScope(actor.scopes, "crm:read");
-  return (await people(actor, false)).filter((person) => person.needsReply).length;
+  return (await withActor(actor, (db) => waitingPeopleInDb(db, actor.workspaceId))).length;
 }
 
 export async function markConversationRead(actor: Actor, prospectId: string) {
