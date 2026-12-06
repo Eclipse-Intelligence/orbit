@@ -5,7 +5,8 @@ import { memberActor } from "@/lib/crm/conversations";
 import type { Provenance, UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { parseDateValue } from "@/lib/date-input";
 import { query, type Db } from "@/lib/db/pool";
-import { completeJson, LlmError, MODEL_WINDOW_CHARS } from "@/lib/llm";
+import { completeJson, failedOnTheInput, LlmError, MODEL_WINDOW_CHARS } from "@/lib/llm";
+import { stripQuoted } from "@/lib/mail/format";
 import { dayKeyIn, appTimeZone } from "@/lib/time";
 import { recordAnswerChange } from "@/lib/ai-fields/answers";
 import { answerTable, readField, readFields, type StoredField } from "@/lib/ai-fields/fields";
@@ -13,10 +14,12 @@ import type { AiFieldRead } from "@/lib/ai-fields/types";
 
 const PROVENANCE: Provenance = { operation: "ai_field", source: "conversations", automatic: true };
 export const CONVERSATION_MODEL = "claude-opus-5-5";
-const DRAIN_BUDGET_MS = 100_000;
+const DRAIN_BUDGET_MS = 180_000;
 const MODEL_TIMEOUT_MS = 60_000;
-const MODEL_MIN_MS = 15_000;
+const MODEL_MIN_MS = 45_000;
 const RETRY_SECONDS = [60, 300, 900, 3600];
+const OUTAGE_RETRY_SECONDS = 600;
+const CHECK_AGAIN = ".again";
 const QUOTE_MIN_WORDS = 3;
 const QUOTE_MAX = 600;
 const TEXT_MAX = 300;
@@ -216,10 +219,12 @@ export function settle(prior: Reading | null, next: Reading): Reading {
   return next.source && next.source.at >= prior.source.at ? next : prior;
 }
 
-function priorReading(field: StoredField, row: PriorRow | undefined, known: ConversationSource[]): Reading | null {
+function priorReading(field: StoredField, row: PriorRow | undefined, subject: Subject, known: ConversationSource[], readable: ConversationSource[]): Reading | null {
   if (!row || row.manual || row.state !== "answered" || !row.reason || !row.basis?.startsWith(`${definitionOf(field)}.`)) return null;
   const source = known.find((item) => (row.source_activity_id ? item.activityId === row.source_activity_id : row.source_message_id !== null && item.messageId === row.source_message_id));
   if (!source || !field.reads.includes(source.read) || !findQuote(source.text, row.reason)) return null;
+  if (subject.object === "opportunity" && source.opportunityId !== null && source.opportunityId !== subject.id) return null;
+  if (row.basis.endsWith(CHECK_AGAIN) && readable.includes(source)) return null;
   return {
     state: "answered",
     bool: row.value_bool,
@@ -261,7 +266,7 @@ async function readSources(db: Db, workspaceId: string, companyId: string) {
     [workspaceId, companyId],
   );
   return result.rows.flatMap((row): ConversationSource[] => {
-    const text = row.text?.trim();
+    const text = (row.message_id && row.text ? stripQuoted(row.text) : row.text)?.trim();
     if (!text) return [];
     return [
       {
@@ -392,7 +397,7 @@ export async function checkConversations(actor: UserActor, companyId: string, op
       const row = prior.get(field.id);
       const sources = readable.filter((source) => field.reads.includes(source.read));
       const basis = basisOf(field, sources);
-      const kept = priorReading(field, row, known);
+      const kept = priorReading(field, row, subject, known, sources);
       if (row?.manual || (sources.length === 0 && !row)) return [];
       if (row?.basis === basis && (kept || row.state !== "answered")) return [];
       return [{ field, row, sources, basis, kept }];
@@ -442,9 +447,13 @@ export async function drainConversationFields(options: { deadline?: number; fetc
       totals.companies += 1;
     } catch (error) {
       console.error("AI fields from conversations failed", error instanceof LlmError ? error.message : error);
+      totals.retried += 1;
+      if (error instanceof LlmError && !failedOnTheInput(error)) {
+        await query("select private.retry_conversation_fields($1, $2, false)", [claimed.claim_token, deadline - Date.now() < MODEL_MIN_MS ? 0 : OUTAGE_RETRY_SECONDS]);
+        break;
+      }
       const delay = RETRY_SECONDS[Math.min(claimed.attempts, RETRY_SECONDS.length) - 1] ?? RETRY_SECONDS[0];
       await query("select private.retry_conversation_fields($1, $2, true)", [claimed.claim_token, delay]);
-      totals.retried += 1;
     }
   }
   return totals;

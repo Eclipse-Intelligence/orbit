@@ -322,8 +322,8 @@ export async function saveAiField(actor: Actor, input: AiFieldInput, link: { web
 
 export async function queueConversations(db: Db, workspaceId: string) {
   await db.query(
-    `insert into crm.conversation_field_queue (company_id)
-     select c.id from crm.companies c
+    `insert into crm.conversation_field_queue (company_id, backlog)
+     select c.id, true from crm.companies c
      where c.workspace_id = $1 and c.archived_at is null and (
        exists (select 1 from crm.activities a where a.company_id = c.id and a.type in ('call', 'meeting', 'note'))
        or exists (select 1 from crm.opportunities o join crm.activities a on a.opportunity_id = o.id where o.company_id = c.id and a.type in ('call', 'meeting', 'note'))
@@ -421,7 +421,7 @@ export async function checkFieldAgain(actor: Actor, id: string) {
     if (!field) throw notFound("AI field");
     if (field.source === "conversations") {
       const { table } = answerTable(field.object);
-      await db.query(`update ${table} set basis = null where field_id = $1 and workspace_id = $2 and not manual`, [id, actor.workspaceId]);
+      await db.query(`update ${table} set basis = split_part(basis, '.', 1) || '.again' where field_id = $1 and workspace_id = $2 and not manual`, [id, actor.workspaceId]);
       await queueConversations(db, actor.workspaceId);
       return field;
     }

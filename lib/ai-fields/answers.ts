@@ -167,6 +167,18 @@ export async function revertToWebAnswer(actor: Actor, fieldId: string, companyId
     if (!field) throw notFound("AI field");
     const current = (await db.query<AnswerRow>(`${ANSWER_SQL} where a.field_id = $1 and a.company_id = $2 and a.workspace_id = $3 for update of a`, [fieldId, companyId, actor.workspaceId])).rows[0];
     if (!current?.manual) return;
+    if (field.source === "conversations") {
+      await db.query(
+        `update crm.ai_field_answers set state = 'pending', value_bool = null, value_number = null, value_text = null, value_options = null, value_date = null,
+           reason = null, source_activity_id = null, source_message_id = null, source_at = null, basis = null, checked_at = null,
+           manual = false, manual_at = null, manual_by = null, web_answer = null
+         where field_id = $1 and company_id = $2`,
+        [fieldId, companyId],
+      );
+      await db.query("insert into crm.conversation_field_queue (company_id) values ($1)", [companyId]);
+      await recordAnswerChange(db, actor, field, companyId, storedFromRow(current), null, MANUAL_PROVENANCE);
+      return;
+    }
     const web = current.web_answer as Record<string, unknown> | null;
     const interval = field.refresh === "weekly" ? 7 : field.refresh === "monthly" ? 30 : null;
     if (web) {

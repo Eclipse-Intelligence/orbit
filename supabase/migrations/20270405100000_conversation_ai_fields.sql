@@ -82,6 +82,7 @@ grant select on crm.ai_field_opportunity_answers to crm_agent;
 create table if not exists crm.conversation_field_queue (
   id uuid primary key default gen_random_uuid(),
   company_id uuid not null references crm.companies (id) on delete cascade,
+  backlog boolean not null default false,
   queued_at timestamptz not null default now(),
   next_attempt_at timestamptz not null default now(),
   attempts integer not null default 0,
@@ -89,7 +90,7 @@ create table if not exists crm.conversation_field_queue (
   claim_token uuid
 );
 
-create index if not exists conversation_field_queue_due_idx on crm.conversation_field_queue (next_attempt_at, id);
+create index if not exists conversation_field_queue_due_idx on crm.conversation_field_queue (backlog, next_attempt_at, id);
 create index if not exists conversation_field_queue_company_idx on crm.conversation_field_queue (company_id);
 create index if not exists conversation_field_queue_token_idx on crm.conversation_field_queue (claim_token) where claim_token is not null;
 
@@ -101,7 +102,7 @@ create policy conversation_field_queue_insert on crm.conversation_field_queue fo
   with check (company_id in (select c.id from crm.companies c where private.is_workspace_admin(c.workspace_id)));
 
 revoke all on crm.conversation_field_queue from anon, authenticated, crm_agent;
-grant insert (company_id) on crm.conversation_field_queue to authenticated;
+grant insert (company_id, backlog) on crm.conversation_field_queue to authenticated;
 
 create or replace function private.queue_conversation_fields(p_workspace uuid, p_company uuid, p_contact uuid, p_opportunity uuid)
 returns void
@@ -256,7 +257,7 @@ begin
       select 1 from crm.conversation_field_queue b
       where b.company_id = q.company_id and b.claimed_at > now() - interval '5 minutes'
     )
-  order by q.next_attempt_at, q.id
+  order by q.backlog, q.next_attempt_at, q.id
   limit 1;
   if v_company is null then
     return;

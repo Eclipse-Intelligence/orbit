@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { checkConversations, drainConversationFields, findQuote, readValue } from "@/lib/ai-fields/conversations";
-import { setManualAnswer } from "@/lib/ai-fields/answers";
+import { revertToWebAnswer, setManualAnswer } from "@/lib/ai-fields/answers";
 import { checkFieldAgain, listAiFields, saveAiField, setAiFieldPaused, type AiFieldInput } from "@/lib/ai-fields/fields";
 import { runAiFields } from "@/lib/ai-fields/runner";
 import { archiveActivity, createActivity, updateActivity } from "@/lib/crm/activities";
@@ -41,7 +41,7 @@ function hiring(asked: Asked): Answer[] {
   });
 }
 
-function gateway(reply: (asked: Asked) => Answer[] | "fail" = hiring, during?: () => Promise<unknown>) {
+function gateway(reply: (asked: Asked) => Answer[] | "fail" | "down" = hiring, during?: () => Promise<unknown>) {
   const requests: Asked[] = [];
   const fetchImpl: typeof fetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body)) as { model: string; messages: { content: string }[] };
@@ -49,6 +49,7 @@ function gateway(reply: (asked: Asked) => Answer[] | "fail" = hiring, during?: (
     requests.push(asked);
     await during?.();
     const answers = reply(asked);
+    if (answers === "down") return new Response("down", { status: 401 });
     if (answers === "fail") return new Response("down", { status: 400 });
     return Response.json({ model: body.model, choices: [{ message: { content: JSON.stringify({ answers }) }, finish_reason: "stop" }] });
   };
@@ -253,7 +254,7 @@ describe("AI fields from conversations", () => {
     await admin().query("delete from crm.conversation_field_queue");
     await message("I am out of the office.", true);
     assert.equal((await drain()).companies, 0);
-    const reply = await message(HIRE, false);
+    const reply = await message(`${HIRE}\n\nOn Mon, 30 Nov 2026 at 09:00, Mark Ridgeon <mark@conversations.test> wrote:\n> Our own words`, false);
     const { requests } = await drain();
     assert.deepEqual(requests[0].conversations.map((item) => [item.kind, item.from, item.text]), [["campaigns", "Ross", HIRE]]);
     assert.equal((await answer(inHouse.id, opportunity)).source_message_id, reply);
@@ -367,6 +368,71 @@ describe("AI fields from conversations", () => {
     }
     assert.equal((await drain()).companies, 0);
     assert.equal((await admin().query("select 1 from crm.conversation_field_queue")).rows.length, 0);
+  });
+
+  it("keeps every company queued while the AI is down, however long that lasts, and stops the pass", async () => {
+    const first = await scene();
+    const second = await scene();
+    const inHouse = await field();
+    await log(first.company, HIRE);
+    await log(second.company, HIRE);
+    for (let attempt = 0; attempt < 7; attempt += 1) {
+      const down = await drain(gateway(() => "down"));
+      assert.equal(down.retried, 1);
+      await admin().query("update crm.conversation_field_queue set next_attempt_at = now()");
+    }
+    await drain();
+    assert.equal((await answer(inHouse.id, first.opportunity)).value_bool, true);
+    assert.equal((await answer(inHouse.id, second.opportunity)).value_bool, true);
+  });
+
+  it("reads a new call before the backlog of a field that was just added", async () => {
+    const old = await scene();
+    const fresh = await scene();
+    await log(old.company, HIRE);
+    await field();
+    await log(fresh.company, HIRE);
+    const { requests } = await drain();
+    assert.deepEqual(requests.map((item) => item.about.company), [`Scene ${counter}`, `Scene ${counter - 1}`]);
+  });
+
+  it("takes an answer off the other opportunities when its call is linked to one", async () => {
+    const { company, opportunity } = await scene();
+    const website = (await createOpportunity(mark, { companyId: company, name: "Website" })).body.opportunity.id;
+    const inHouse = await field();
+    const call = await log(company, HIRE);
+    await drain();
+    assert.equal((await answer(inHouse.id, opportunity)).value_bool, true);
+    await admin().query("update crm.activities set opportunity_id = $2 where id = $1", [call, website]);
+    await drain();
+    assert.equal((await answer(inHouse.id, opportunity)).state, "unknown");
+    assert.equal((await answer(inHouse.id, website)).value_bool, true);
+  });
+
+  it("corrects a wrong answer on Check all again, and keeps one on a won opportunity that nothing counts for any more", async () => {
+    const { company, opportunity } = await scene();
+    const inHouse = await field();
+    await updateOpportunity(mark, opportunity, { status: "won" });
+    await log(company, HIRE);
+    await drain();
+    const open = (await createOpportunity(mark, { companyId: company, name: "Phase two" })).body.opportunity.id;
+    await drain();
+    await checkFieldAgain(mark, inHouse.id);
+    await drain(gateway((asked) => asked.fields.map((item) => ({ id: item.id, value: null }))));
+    assert.equal((await answer(inHouse.id, opportunity)).value_bool, true);
+    assert.equal((await answer(inHouse.id, open)).state, "unknown");
+  });
+
+  it("reads the conversations again when a hand-set answer is cleared", async () => {
+    const { company } = await scene();
+    const onCompany = await field({ object: "company" });
+    await log(company, HIRE);
+    await drain();
+    await setManualAnswer(mark, onCompany.id, company, "no");
+    await revertToWebAnswer(mark, onCompany.id, company);
+    assert.equal((await drain()).asked, 1);
+    const row = (await admin().query("select value_bool, manual from crm.ai_field_answers where field_id = $1 and company_id = $2", [onCompany.id, company])).rows[0];
+    assert.deepEqual(row, { value_bool: true, manual: false });
   });
 
   it("reads the calls already there when a field is added, resumed or checked again, and nothing while paused", async () => {
