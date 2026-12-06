@@ -30,6 +30,7 @@ import ChatIcon from "@/public/assets/images/chat/chat.svg";
 import CalendarIcon from "@/public/assets/images/companies/sidebar/calendar.svg";
 import TargetIcon from "@/public/assets/images/companies/sidebar/target-05.svg";
 import ZapIcon from "@/public/assets/images/companies/sidebar/zap.svg";
+import BarChartIcon from "@/public/assets/images/companies/sidebar/bar-chart.svg";
 import SendIcon from "@/public/assets/images/campaigns/send.svg";
 import MessageIcon from "@/public/assets/images/companies/sidebar/message-question.svg";
 import RemindersIcon from "@/public/assets/images/reminders/list.svg";
@@ -175,6 +176,12 @@ export default function SidebarContent({
               count={campaignsWaiting > 0 ? campaignsWaiting : undefined}
               countLabel="need a reply"
               active={current("/campaigns")}
+            />
+            <SidebarNavItem
+              href="/analytics"
+              icon={BarChartIcon}
+              label="Analytics"
+              active={current("/analytics")}
             />
           </SidebarSection>
           <SidebarDocs />

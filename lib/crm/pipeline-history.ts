@@ -99,6 +99,7 @@ export type StalledOptions = {
   stageIds?: string[] | null;
   pipelineId?: string | null;
   forMember?: string | null;
+  ownerId?: string | null;
   limit?: number;
   now?: Date;
 };
@@ -326,6 +327,8 @@ export async function stalledDealsInDb(db: Db, actor: Actor, options: StalledOpt
   if (options.pipelineId && !isUuid(options.pipelineId)) throw notFound("board");
   const stageIds = options.stageIds?.length ? options.stageIds.filter(isUuid) : null;
   if (options.stageIds?.length && !stageIds?.length) return [];
+  const ownerId = options.ownerId && isUuid(options.ownerId) ? options.ownerId : null;
+  if (options.ownerId && !ownerId) return [];
   const result = await db.query<StalledRow>(
     `with deals as (
        select o.id, o.name, o.company_id, co.name as company_name, o.primary_contact_id, o.pipeline_id, pl.name as pipeline_name,
@@ -347,6 +350,7 @@ export async function stalledDealsInDb(db: Db, actor: Actor, options: StalledOpt
          and (case when $2::uuid is null then pl.kind = 'sales' else pl.id = $2::uuid end)
          and ($3::uuid[] is null or o.stage_id = any($3::uuid[]))
          and ($4::uuid is null or o.owner_id = $4::uuid or o.owner_id is null)
+         and ($8::uuid is null or o.owner_id = $8::uuid)
      )
      select d.id, d.name, d.company_id, d.company_name, d.pipeline_id, d.pipeline_name, d.pipeline_kind, d.stage_id, d.stage_name,
        d.value, d.currency, d.owner_id, d.owner_name, d.entered_at, last.occurred_at as last_activity_at, last.type as last_activity_type
@@ -373,7 +377,7 @@ export async function stalledDealsInDb(db: Db, actor: Actor, options: StalledOpt
        )
      order by greatest(d.entered_at, coalesce(last.occurred_at, d.entered_at)) asc, d.id
      limit $7`,
-    [actor.workspaceId, options.pipelineId ?? null, stageIds, options.forMember ?? null, now, quietDays, limit],
+    [actor.workspaceId, options.pipelineId ?? null, stageIds, options.forMember ?? null, now, quietDays, limit, ownerId],
   );
   return result.rows.map((row) => {
     const quietSince = row.last_activity_at && row.last_activity_at > row.entered_at ? row.last_activity_at : row.entered_at;
@@ -407,120 +411,139 @@ export async function stalledDeals(actor: Actor, options: StalledOptions = {}) {
   return withActor(actor, (db) => stalledDealsInDb(db, actor, options));
 }
 
-export async function pipelineReport(
+export type PipelineReportOptions = {
+  pipelineId?: string | null;
+  since?: Date | string | null;
+  now?: Date;
+  stalledDays?: number;
+  ownerId?: string | null;
+};
+
+export async function pipelineReportInDb(
+  db: Db,
   actor: Actor,
-  options: { pipelineId?: string | null; since?: Date | string | null; now?: Date; stalledDays?: number } = {},
+  options: PipelineReportOptions = {},
 ): Promise<PipelineReport> {
-  assertScope(actor.scopes, "crm:read");
   const now = options.now ?? new Date();
   const since = parseSince(options.since, now);
   const stalledDays = Math.min(3650, Math.max(1, Math.trunc(options.stalledDays ?? STALLED_DAYS)));
   if (options.pipelineId && !isUuid(options.pipelineId)) throw notFound("board");
-  return withActor(actor, async (db) => {
-    const pipeline = (
-      await db.query<{ id: string; name: string; kind: BoardKind }>(
-        `select id, name, kind from crm.pipelines
-         where workspace_id = $1 and archived_at is null and (case when $2::uuid is null then is_default else id = $2::uuid end)
-         limit 1`,
-        [actor.workspaceId, options.pipelineId ?? null],
-      )
-    ).rows[0];
-    if (!pipeline) {
-      if (options.pipelineId) throw notFound("board");
-      throw new CrmError("invalid_input", "This workspace has no pipeline.", 400);
-    }
-    const stageRows = (
-      await db.query<StageRow>("select id, name, position, is_won, is_lost from crm.pipeline_stages where pipeline_id = $1 order by position", [pipeline.id])
-    ).rows;
-    const stages = new Map(stageRows.map((stage) => [stage.id, stage]));
-    const counts = await db.query<{ stage_id: string; total: number }>(
-      `select stage_id, count(*)::int as total from crm.opportunities
-       where workspace_id = $1 and pipeline_id = $2 and archived_at is null group by stage_id`,
-      [actor.workspaceId, pipeline.id],
-    );
-    const inStageNow = new Map(counts.rows.map((row) => [row.stage_id, row.total]));
-    const deals = (
-      await db.query<{ id: string; stage_id: string | null; stage_name: string | null; status: OpportunityStatus; created_at: Date }>(
-        `select o.id, o.stage_id, s.name as stage_name, o.status, o.created_at
-         from crm.opportunities o left join crm.pipeline_stages s on s.id = o.stage_id
-         where o.workspace_id = $1 and o.pipeline_id = $2 and o.archived_at is null and (o.status = 'open' or o.updated_at >= $3)`,
-        [actor.workspaceId, pipeline.id, since],
-      )
-    ).rows;
-    const changes = await loadChanges(db, actor.workspaceId, deals.map((deal) => deal.id));
-    const system: StageActor = { type: "system", userId: null, agentId: null, name: null };
-    const staysByDeal = deals.map((deal) => buildStays(deal, system, changes.get(deal.id) ?? []).filter((stay) => stay.enteredAt <= now));
-    const stalled = await stalledDealsInDb(db, actor, { days: stalledDays, pipelineId: pipeline.id, now, limit: 1000 });
-    const stalledByStage = new Map<string, number>();
-    for (const deal of stalled) stalledByStage.set(deal.stageId, (stalledByStage.get(deal.stageId) ?? 0) + 1);
+  const ownerId = options.ownerId && isUuid(options.ownerId) ? options.ownerId : null;
+  const pipeline = (
+    await db.query<{ id: string; name: string; kind: BoardKind }>(
+      `select id, name, kind from crm.pipelines
+       where workspace_id = $1 and archived_at is null and (case when $2::uuid is null then is_default else id = $2::uuid end)
+       limit 1`,
+      [actor.workspaceId, options.pipelineId ?? null],
+    )
+  ).rows[0];
+  if (!pipeline) {
+    if (options.pipelineId) throw notFound("board");
+    throw new CrmError("invalid_input", "This workspace has no pipeline.", 400);
+  }
+  const stageRows = (
+    await db.query<StageRow>("select id, name, position, is_won, is_lost from crm.pipeline_stages where pipeline_id = $1 order by position", [pipeline.id])
+  ).rows;
+  const stages = new Map(stageRows.map((stage) => [stage.id, stage]));
+  const counts = await db.query<{ stage_id: string; total: number }>(
+    `select stage_id, count(*)::int as total from crm.opportunities
+     where workspace_id = $1 and pipeline_id = $2 and archived_at is null
+       and ($3::uuid is null or owner_id = $3::uuid)
+     group by stage_id`,
+    [actor.workspaceId, pipeline.id, ownerId],
+  );
+  const inStageNow = new Map(counts.rows.map((row) => [row.stage_id, row.total]));
+  const deals = (
+    await db.query<{ id: string; stage_id: string | null; stage_name: string | null; status: OpportunityStatus; created_at: Date }>(
+      `select o.id, o.stage_id, s.name as stage_name, o.status, o.created_at
+       from crm.opportunities o left join crm.pipeline_stages s on s.id = o.stage_id
+       where o.workspace_id = $1 and o.pipeline_id = $2 and o.archived_at is null
+         and ($4::uuid is null or o.owner_id = $4::uuid)
+         and (o.status = 'open' or o.updated_at >= $3)`,
+      [actor.workspaceId, pipeline.id, since, ownerId],
+    )
+  ).rows;
+  const changes = await loadChanges(db, actor.workspaceId, deals.map((deal) => deal.id));
+  const system: StageActor = { type: "system", userId: null, agentId: null, name: null };
+  const staysByDeal = deals.map((deal) => buildStays(deal, system, changes.get(deal.id) ?? []).filter((stay) => stay.enteredAt <= now));
+  const stalled = await stalledDealsInDb(db, actor, { days: stalledDays, pipelineId: pipeline.id, ownerId, now, limit: 1000 });
+  const stalledByStage = new Map<string, number>();
+  for (const deal of stalled) stalledByStage.set(deal.stageId, (stalledByStage.get(deal.stageId) ?? 0) + 1);
 
-    type Tally = { entered: number; current: number[]; past: number[]; forward: number; won: number; lost: number; back: number; deals: Map<string, Date>; reached: number };
-    const tallies = new Map<string, Tally>(
-      stageRows.map((stage) => [stage.id, { entered: 0, current: [], past: [], forward: 0, won: 0, lost: 0, back: 0, deals: new Map(), reached: 0 }]),
-    );
-    let won = 0;
-    let lost = 0;
-    deals.forEach((deal, index) => {
-      const stays = staysByDeal[index];
-      const final = stays[stays.length - 1];
-      const finalStage = final?.stageId ? stages.get(final.stageId) : undefined;
-      const closedInPeriod = Boolean(finalStage && final.enteredAt >= since && (finalStage.is_won || finalStage.is_lost));
-      if (closedInPeriod && finalStage?.is_won) won += 1;
-      if (closedInPeriod && finalStage?.is_lost) lost += 1;
-      stays.forEach((stay, position) => {
-        const stage = stay.stageId ? stages.get(stay.stageId) : undefined;
-        const tally = stay.stageId ? tallies.get(stay.stageId) : undefined;
-        if (!stage || !tally) return;
-        if (stay.enteredAt >= since) {
-          tally.entered += 1;
-          if (!tally.deals.has(deal.id)) tally.deals.set(deal.id, stay.enteredAt);
-        }
-        const closed = stage.is_won || stage.is_lost;
-        if (!closed && !stay.leftAt) tally.current.push(days(stay.enteredAt, now));
-        if (!closed && stay.leftAt && stay.leftAt >= since) tally.past.push(days(stay.enteredAt, stay.leftAt));
-        const next = stays[position + 1];
-        const nextStage = next?.stageId ? stages.get(next.stageId) : undefined;
-        if (!next || !stay.leftAt || stay.leftAt < since) return;
-        if (!nextStage) tally.forward += 1;
-        else if (nextStage.is_won) tally.won += 1;
-        else if (nextStage.is_lost) tally.lost += 1;
-        else if (nextStage.position > stage.position) tally.forward += 1;
-        else tally.back += 1;
-      });
-      if (finalStage?.is_won && final) {
-        for (const tally of tallies.values()) {
-          const entered = tally.deals.get(deal.id);
-          if (entered && entered < final.enteredAt) tally.reached += 1;
-        }
+  type Tally = { entered: number; current: number[]; past: number[]; forward: number; won: number; lost: number; back: number; deals: Map<string, Date>; reached: number };
+  const tallies = new Map<string, Tally>(
+    stageRows.map((stage) => [stage.id, { entered: 0, current: [], past: [], forward: 0, won: 0, lost: 0, back: 0, deals: new Map(), reached: 0 }]),
+  );
+  let won = 0;
+  let lost = 0;
+  deals.forEach((deal, index) => {
+    const stays = staysByDeal[index];
+    const final = stays[stays.length - 1];
+    const finalStage = final?.stageId ? stages.get(final.stageId) : undefined;
+    const closedInPeriod = Boolean(finalStage && final.enteredAt >= since && (finalStage.is_won || finalStage.is_lost));
+    if (closedInPeriod && finalStage?.is_won) won += 1;
+    if (closedInPeriod && finalStage?.is_lost) lost += 1;
+    stays.forEach((stay, position) => {
+      const stage = stay.stageId ? stages.get(stay.stageId) : undefined;
+      const tally = stay.stageId ? tallies.get(stay.stageId) : undefined;
+      if (!stage || !tally) return;
+      if (stay.enteredAt >= since) {
+        tally.entered += 1;
+        if (!tally.deals.has(deal.id)) tally.deals.set(deal.id, stay.enteredAt);
       }
+      const closed = stage.is_won || stage.is_lost;
+      if (!closed && !stay.leftAt) tally.current.push(days(stay.enteredAt, now));
+      if (!closed && stay.leftAt && stay.leftAt >= since) tally.past.push(days(stay.enteredAt, stay.leftAt));
+      const next = stays[position + 1];
+      const nextStage = next?.stageId ? stages.get(next.stageId) : undefined;
+      if (!next || !stay.leftAt || stay.leftAt < since) return;
+      if (!nextStage) tally.forward += 1;
+      else if (nextStage.is_won) tally.won += 1;
+      else if (nextStage.is_lost) tally.lost += 1;
+      else if (nextStage.position > stage.position) tally.forward += 1;
+      else tally.back += 1;
     });
-
-    return {
-      pipeline,
-      since: since.toISOString(),
-      until: now.toISOString(),
-      stalledDays,
-      won,
-      lost,
-      winRate: rate(won, won + lost),
-      stages: stageRows.map((stage) => {
-        const tally = tallies.get(stage.id)!;
-        const closed = stage.is_won || stage.is_lost;
-        return {
-          stageId: stage.id,
-          name: stage.name,
-          position: stage.position,
-          isWon: stage.is_won,
-          isLost: stage.is_lost,
-          inStageNow: inStageNow.get(stage.id) ?? 0,
-          entered: tally.entered,
-          daysInStage: closed ? null : { current: stat(tally.current), past: stat(tally.past), all: stat([...tally.current, ...tally.past]) },
-          outcomes: { forward: tally.forward, won: tally.won, lost: tally.lost, back: tally.back, stalled: stalledByStage.get(stage.id) ?? 0 },
-          dealsEntered: tally.deals.size,
-          reachedWon: closed ? 0 : tally.reached,
-          conversionToWon: closed ? null : rate(tally.reached, tally.deals.size),
-        };
-      }),
-    };
+    if (finalStage?.is_won && final) {
+      for (const tally of tallies.values()) {
+        const entered = tally.deals.get(deal.id);
+        if (entered && entered < final.enteredAt) tally.reached += 1;
+      }
+    }
   });
+
+  return {
+    pipeline,
+    since: since.toISOString(),
+    until: now.toISOString(),
+    stalledDays,
+    won,
+    lost,
+    winRate: rate(won, won + lost),
+    stages: stageRows.map((stage) => {
+      const tally = tallies.get(stage.id)!;
+      const closed = stage.is_won || stage.is_lost;
+      return {
+        stageId: stage.id,
+        name: stage.name,
+        position: stage.position,
+        isWon: stage.is_won,
+        isLost: stage.is_lost,
+        inStageNow: inStageNow.get(stage.id) ?? 0,
+        entered: tally.entered,
+        daysInStage: closed ? null : { current: stat(tally.current), past: stat(tally.past), all: stat([...tally.current, ...tally.past]) },
+        outcomes: { forward: tally.forward, won: tally.won, lost: tally.lost, back: tally.back, stalled: stalledByStage.get(stage.id) ?? 0 },
+        dealsEntered: tally.deals.size,
+        reachedWon: closed ? 0 : tally.reached,
+        conversionToWon: closed ? null : rate(tally.reached, tally.deals.size),
+      };
+    }),
+  };
+}
+
+export async function pipelineReport(
+  actor: Actor,
+  options: PipelineReportOptions = {},
+): Promise<PipelineReport> {
+  assertScope(actor.scopes, "crm:read");
+  return withActor(actor, (db) => pipelineReportInDb(db, actor, options));
 }
