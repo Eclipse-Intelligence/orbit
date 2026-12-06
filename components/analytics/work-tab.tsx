@@ -132,7 +132,7 @@ export default function WorkTab({ data }: { data: WorkAnalytics }) {
 
         <Panel
           title="Meetings by source"
-          caption={`Each meeting counts once. Hidden calendars and events with nobody else are left out.${meetingsNote}`}
+          caption={`Each meeting counts once. Hidden calendars and events that list nobody else are left out.${meetingsNote}`}
         >
           <HorizontalComparisonBars
             rows={meetingSourceRows}

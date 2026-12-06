@@ -38,6 +38,7 @@ type CalendarEventRow = {
   organizer: unknown;
   attendees: unknown;
   has_join_link: boolean;
+  in_workspace: boolean;
 };
 
 type MeetingActivityRow = {
@@ -107,6 +108,7 @@ function isTaskOnTime(completedMs: number, dueMs: number, dueHasTime: boolean, t
 
 const MINUTE_MS = 60_000;
 const NOTE_START_TOLERANCE_MS = 15 * MINUTE_MS;
+const NOTE_SAME_START_MS = 5 * MINUTE_MS;
 const NOTE_BEFORE_MS = 30 * MINUTE_MS;
 const NOTE_AFTER_MS = 120 * MINUTE_MS;
 
@@ -118,17 +120,18 @@ type CalendarMeeting = CanonicalMeeting & {
 };
 
 function hasOtherPeople(row: CalendarEventRow, own: Set<string>) {
-  return [readPerson(row.organizer), ...readPeople(row.attendees)].some((person) => person && !own.has(person.email));
+  const attendees = readPeople(row.attendees);
+  return attendees.length > 0 && [readPerson(row.organizer), ...attendees].some((person) => person && !own.has(person.email));
 }
 
-function noteDistance(meeting: CalendarMeeting, atMs: number, records: string[]) {
+function noteMatch(meeting: CalendarMeeting, atMs: number, records: string[]) {
   const shared = records.some((id) => meeting.records.has(id));
   const distance = Math.abs(meeting.startsMs - atMs);
   if (shared) {
-    return atMs >= meeting.startsMs - NOTE_BEFORE_MS && atMs <= meeting.endsMs + NOTE_AFTER_MS ? distance : null;
+    return atMs >= meeting.startsMs - NOTE_BEFORE_MS && atMs <= meeting.endsMs + NOTE_AFTER_MS ? { shared, distance } : null;
   }
-  if (records.length > 0 && meeting.records.size > 0) return null;
-  return distance <= NOTE_START_TOLERANCE_MS ? distance : null;
+  const differentRecords = records.length > 0 && meeting.records.size > 0;
+  return distance <= (differentRecords ? NOTE_SAME_START_MS : NOTE_START_TOLERANCE_MS) ? { shared, distance } : null;
 }
 
 export function deduplicateMeetings(
@@ -160,7 +163,7 @@ export function deduplicateMeetings(
     };
     byKey.set(key, meeting);
     if (row.created_by_orbit) meeting.source = "orbit";
-    for (const id of records) meeting.records.add(id);
+    if (row.in_workspace) for (const id of records) meeting.records.add(id);
     meeting.crmLinked = meeting.records.size > 0;
     meeting.withOthers = meeting.withOthers || records.length > 0 || row.has_join_link || hasOtherPeople(row, own);
     byEventId.set(row.id, meeting);
@@ -168,7 +171,7 @@ export function deduplicateMeetings(
     if (providerId) byProviderId.set(providerId, meeting);
   }
 
-  const notes: { row: MeetingActivityRow; source: "granola" | "logged"; atMs: number; records: string[] }[] = [];
+  const notes: { row: MeetingActivityRow; origin: string; atMs: number; records: string[] }[] = [];
   for (const row of activityRows) {
     const kind = readString(row.metadata, "kind");
     const rawSource = readString(row.metadata, "source");
@@ -185,28 +188,28 @@ export function deduplicateMeetings(
       meeting.withOthers = true;
       if (rawSource === "booking") meeting.source = "booking";
       else if (fromOrbit && meeting.source === "calendar") meeting.source = "orbit";
-      else if (!fromOrbit) meeting.notes.add(rawSource === "granola" ? "granola" : "logged");
+      else if (!fromOrbit) meeting.notes.add(rawSource ?? "logged");
       continue;
     }
     if (fromOrbit) continue;
     const atMs = toMs(row.occurred_at);
-    if (atMs !== null) notes.push({ row, source: rawSource === "granola" ? "granola" : "logged", atMs, records });
+    if (atMs !== null) notes.push({ row, origin: rawSource ?? "logged", atMs, records });
   }
 
   const meetings = [...byKey.values()].filter((meeting) => meeting.withOthers);
   const matches = notes
     .flatMap((note) =>
       meetings.flatMap((meeting) => {
-        const distance = noteDistance(meeting, note.atMs, note.records);
-        return distance === null ? [] : [{ note, meeting, distance }];
+        const match = noteMatch(meeting, note.atMs, note.records);
+        return match ? [{ note, meeting, ...match }] : [];
       }),
     )
     .sort((a, b) => a.distance - b.distance);
   const placed = new Set<string>();
-  for (const { note, meeting } of matches) {
-    if (placed.has(note.row.id) || meeting.notes.has(note.source)) continue;
+  for (const { note, meeting, shared } of matches) {
+    if (placed.has(note.row.id) || (!shared && meeting.notes.has(note.origin))) continue;
     placed.add(note.row.id);
-    meeting.notes.add(note.source);
+    meeting.notes.add(note.origin);
     meeting.crmLinked = meeting.crmLinked || note.records.length > 0;
   }
 
@@ -218,7 +221,7 @@ export function deduplicateMeetings(
         key: `act:${note.row.id}`,
         startsMs: note.atMs,
         durationMinutes: 30,
-        source: note.source,
+        source: note.origin === "granola" ? ("granola" as const) : ("logged" as const),
         crmLinked: note.records.length > 0,
       })),
   ];
@@ -346,7 +349,8 @@ export async function getWorkAnalytics(
       await db.query<CalendarEventRow>(
         `select e.id, e.ical_uid, e.provider_event_id, e.starts_at, e.ends_at, e.contact_ids, e.company_ids,
                 e.created_by_orbit, e.organizer, e.attendees,
-                (e.online_meeting_url is not null or l.join_url is not null) as has_join_link
+                (e.online_meeting_url is not null or l.join_url is not null) as has_join_link,
+                e.workspace_id = $4 as in_workspace
          from crm.calendar_events e
          join crm.calendars c on c.id = e.calendar_id and c.is_visible
          left join crm.calendar_event_links l on l.event_id = e.id and l.user_id = e.user_id
@@ -358,7 +362,7 @@ export async function getWorkAnalytics(
            and coalesce(e.response_status, '') <> 'declined'
            and e.starts_at >= $2::timestamptz
            and e.starts_at <= $3::timestamptz`,
-        [actor.userId, meetingsFrom, scope.until],
+        [actor.userId, meetingsFrom, scope.until, actor.workspaceId],
       )
     ).rows;
 
@@ -574,7 +578,7 @@ export async function getWorkAnalytics(
           uniqueVisitors,
           bookings,
           previousBookings,
-          conversionRate: ratioOf(bookingsSinceViews, uniqueVisitors),
+          conversionRate: bookingsSinceViews > uniqueVisitors ? null : ratioOf(bookingsSinceViews, uniqueVisitors),
           viewsSince: viewsSinceMs > sinceMs && firstView ? new Date(viewsSinceMs).toISOString() : null,
         },
         trend: [...trendByBucket.values()],

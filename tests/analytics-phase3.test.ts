@@ -430,6 +430,7 @@ describe("analytics phase 3 (my work and systems)", () => {
           organizer: null,
           attendees: [],
           has_join_link: false,
+          in_workspace: true,
         },
         {
           id: "cal-2",
@@ -443,6 +444,7 @@ describe("analytics phase 3 (my work and systems)", () => {
           organizer: null,
           attendees: [],
           has_join_link: false,
+          in_workspace: true,
         },
       ],
       [

@@ -29,13 +29,13 @@ describe("analytics my work", () => {
 
   async function addEvent(
     start: Date,
-    options: { minutes?: number; calendar?: string; attendees?: unknown; contacts?: string[]; cancelled?: boolean; orbit?: boolean } = {},
+    options: { minutes?: number; calendar?: string; attendees?: unknown; contacts?: string[]; cancelled?: boolean; orbit?: boolean; organizer?: string } = {},
   ) {
     const result = await getAdminPool().query<{ id: string }>(
       `insert into crm.calendar_events (
          workspace_id, connection_id, calendar_id, user_id, provider_event_id, subject, starts_at, ends_at,
-         is_all_day, is_cancelled, attendees, contact_ids, created_by_orbit
-       ) values ($1, $2, $3, $4, $5, 'Event', $6, $7, false, $8, $9::jsonb, $10::uuid[], $11) returning id`,
+         is_all_day, is_cancelled, attendees, contact_ids, created_by_orbit, organizer
+       ) values ($1, $2, $3, $4, $5, 'Event', $6, $7, false, $8, $9::jsonb, $10::uuid[], $11, $12::jsonb) returning id`,
       [
         owner.workspaceId,
         connectionId,
@@ -48,14 +48,15 @@ describe("analytics my work", () => {
         JSON.stringify(options.attendees ?? guest),
         options.contacts ?? [],
         options.orbit ?? false,
+        options.organizer ? JSON.stringify({ email: options.organizer }) : null,
       ],
     );
     return result.rows[0].id;
   }
 
-  async function logMeeting(when: Date, contact: string, metadata: Record<string, unknown> = {}) {
+  async function logMeeting(when: Date, contact: string, metadata: Record<string, unknown> = {}, actor = owner) {
     const created = await createActivity(
-      owner,
+      actor,
       { type: "meeting", title: "Met", contactId: contact, metadata: { source: "pad", ...metadata } },
       { provenance: { operation: "analytics_test", source: "web" } },
     );
@@ -111,6 +112,7 @@ describe("analytics my work", () => {
     await addEvent(at("08:00"), { calendar: hiddenId });
     await addEvent(at("09:00"), { minutes: 480, attendees: [] });
     await addEvent(at("10:00"), { attendees: [{ email: "MARK@work.test" }] });
+    await addEvent(at("10:30"), { attendees: [], organizer: "feed@group.calendar.test" });
     await addEvent(at("11:00"));
     const { meetings } = await work();
     assert.equal(meetings.count, 1);
@@ -137,6 +139,33 @@ describe("analytics my work", () => {
     await addEvent(at("10:00"), { contacts: [contactId] });
     await logMeeting(at("10:40"), contactId);
     await logMeeting(at("09:40"), contactId, { source: "granola" });
+    assert.equal((await work()).meetings.count, 1);
+  });
+
+  it("counts a meeting once when its note is filed on someone else, or in another workspace", async () => {
+    await addEvent(at("10:00"), { contacts: [contactId] });
+    await logMeeting(at("10:00"), otherContactId, { source: "granola" });
+    assert.equal((await work()).meetings.count, 1);
+
+    const elsewhere = await createUser("second@elsewhere.test", "Second");
+    assert.notEqual(elsewhere.workspaceId, owner.workspaceId);
+    await getAdminPool().query("insert into crm.workspace_members (workspace_id, user_id, role) values ($1, $2, 'member')", [
+      elsewhere.workspaceId,
+      owner.userId,
+    ]);
+    const there: UserActor = { ...owner, workspaceId: elsewhere.workspaceId, role: "member" };
+    const thereWork = async () => (await getWorkAnalytics(there, { now })).data.meetings;
+    assert.deepEqual([(await thereWork()).count, (await thereWork()).crmLinkedCount], [1, 0]);
+    const contact = (await createContact(there, { firstName: "Noor", lastName: "Ali" })).body.contact.id;
+    await logMeeting(at("10:10"), contact, { source: "granola" }, there);
+    assert.deepEqual([(await thereWork()).count, (await thereWork()).crmLinkedCount], [1, 1]);
+  });
+
+  it("counts a meeting once when it has several notes", async () => {
+    await addEvent(at("10:00"), { contacts: [contactId] });
+    await logMeeting(at("10:00"), contactId, { source: "teams" });
+    await logMeeting(at("10:35"), contactId);
+    await logMeeting(at("10:40"), contactId);
     assert.equal((await work()).meetings.count, 1);
   });
 
@@ -206,7 +235,8 @@ describe("analytics my work", () => {
     assert.equal(booking.conversionRate, 0.5);
     assert.equal(booking.viewsSince, new Date(now.getTime() - 3 * DAY).toISOString());
 
-    const elsewhere = await createUser("other@work.test", "Other");
+    const elsewhere = await createUser("other@another.test", "Other");
+    assert.notEqual(elsewhere.workspaceId, owner.workspaceId);
     await admin.query("update crm.booking_page_views set workspace_id = $2 where booking_page_id = $1", [pageId, elsewhere.workspaceId]);
     assert.equal((await work()).booking.views, 2);
     assert.equal((await getWorkAnalytics(elsewhere, { now })).data.booking.views, 0);
