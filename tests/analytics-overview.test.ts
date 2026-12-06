@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import PipelineTab from "@/components/analytics/pipeline-tab";
 import { formatCountDelta, formatCurrencyAmount, formatPercent } from "@/lib/analytics/format";
 import { getOverviewAnalytics } from "@/lib/analytics/overview";
 import { getPipelineAnalytics, resolveAnalyticsMember } from "@/lib/analytics/pipeline";
@@ -115,7 +118,7 @@ describe("overview and pipeline analytics", () => {
 
     const moved = (await getPipelineAnalytics(second, { range: "30d" })).data;
     assert.deepEqual([moved.wonCount, moved.lostCount], [1, 0]);
-    assert.deepEqual([moved.previousWonCount, moved.previousLostCount], [2, 1]);
+    assert.deepEqual([moved.previousWonCount, moved.previousLostCount], [2, 2]);
     const closedOn = moved.trend.find((point) => point.wonCount > 0);
     assert.equal(closedOn?.key, beforeMove.trend.find((point) => point.wonCount > 0)?.key);
   });
@@ -155,6 +158,49 @@ describe("overview and pipeline analytics", () => {
     assert.deepEqual([data.wonCount, data.lostCount], [1, 2]);
     assert.equal(data.winRate, 0.333);
     assert.equal(data.stages.find((stage) => stage.name === "New")?.conversionToWon, data.winRate);
+  });
+
+  it("keeps last period's win rate when its opportunities are reopened or archived later", async () => {
+    const actor = await createUser("mark@previous.test", "Mark Ridgeon");
+    const stages = await stagesOf(actor);
+    const companyId = await company(actor, "Previous");
+    const closed = async (end: string) => {
+      const id = (await createOpportunity(actor, { companyId, name: end, stageId: stages.New, value: 100, currency: "GBP" })).body.opportunity.id;
+      await updateOpportunity(actor, id, { stageId: stages[end] });
+      await shiftHistory(id, 45);
+      return id;
+    };
+    const won = await closed("Won");
+    const lost = await closed("Lost");
+    const previous = async () => {
+      const { data } = await getPipelineAnalytics(actor, { range: "30d" });
+      return [data.previousWonCount, data.previousLostCount, data.previousWinRate, data.previousWonValue[0]?.amount];
+    };
+    assert.deepEqual(await previous(), [1, 1, 0.5, 100]);
+    await updateOpportunity(actor, won, { stageId: stages.New });
+    assert.deepEqual(await previous(), [1, 1, 0.5, 100]);
+    await getAdminPool().query("update crm.opportunities set archived_at = now() where id = $1", [lost]);
+    assert.deepEqual(await previous(), [1, 1, 0.5, 100]);
+    await getAdminPool().query("update crm.opportunities set archived_at = now() - interval '40 days' where id = $1", [lost]);
+    assert.deepEqual(await previous(), [1, 0, 1, 100]);
+  });
+
+  it("never calls cards in a board's last column stalled, and shows no sales figures for a board", async () => {
+    const board = await createBoard(owner, { name: "Delivery" });
+    const stages = (await getPipelineAnalytics(owner, { pipelineId: board.id })).data.stages;
+    for (const stage of [stages[0], stages[stages.length - 1]]) {
+      const companyId = await company(owner, `Card in ${stage.name}`);
+      const id = (await createOpportunity(owner, { companyId, name: stage.name, pipelineId: board.id, stageId: stage.stageId })).body.opportunity.id;
+      await shiftHistory(id, 20);
+    }
+    const { data } = await getPipelineAnalytics(owner, { pipelineId: board.id });
+    assert.deepEqual(data.stalled.map((deal) => deal.name), [stages[0].name]);
+    assert.equal(data.stalledCount, 1);
+    assert.equal(data.stages[data.stages.length - 1].outcomes.stalled, 0);
+    const html = renderToStaticMarkup(createElement(PipelineTab, { data, onSelectPipeline: () => undefined }));
+    for (const label of ["Win rate", "Median sales cycle", "Stage conversion to won", ">Won<", ">Lost<"]) assert.ok(!html.includes(label), label);
+    const sales = (await getPipelineAnalytics(owner)).data;
+    assert.ok(renderToStaticMarkup(createElement(PipelineTab, { data: sales, onSelectPipeline: () => undefined })).includes("Win rate"));
   });
 
   it("counts every stalled opportunity and lists the first 50", async () => {

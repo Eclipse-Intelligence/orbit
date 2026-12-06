@@ -5,12 +5,14 @@ import { getGrowthAnalytics } from "@/lib/analytics/growth";
 import { getSystemsAnalytics } from "@/lib/analytics/systems";
 import { fileAddedActivity, fileMessageActivity } from "@/lib/campaigns/messages";
 import { createActivity } from "@/lib/crm/activities";
+import { createBoard } from "@/lib/crm/boards";
 import { storeGrantedScopes } from "@/lib/crm/calendar";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
 import { withActor } from "@/lib/crm/context";
 import { saveMailbox } from "@/lib/crm/inbox";
 import { cancelInvite, createInvite, rescheduleInvite } from "@/lib/crm/invites";
+import { createOpportunity } from "@/lib/crm/opportunities";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { enrichCompany } from "@/lib/enrichment/companies";
@@ -18,7 +20,7 @@ import { enrichContact } from "@/lib/enrichment/contacts";
 import { verifyEmail } from "@/lib/enrichment/email-check";
 import type { WorkflowDefinition } from "@/lib/workflows/definition";
 import { LONG_TICK_MS, runWorkflowTick } from "@/lib/workflows/engine";
-import { archiveWorkflow, cancelRun, createWorkflow, listRuns, saveWorkflow, setWorkflowStatus, startRun } from "@/lib/workflows/store";
+import { archiveWorkflow, cancelRun, createWorkflow, listRuns, saveWorkflow, setWorkflowStatus, setWorkflowTemplate, startRun } from "@/lib/workflows/store";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
 const DAY = 86_400_000;
@@ -188,6 +190,39 @@ describe("systems and growth analytics count what really happened", () => {
       ],
     );
     assert.equal((await growth()).activityCount, 0);
+  });
+
+  it("keeps a workflow shared as a template in the counts and the table", async () => {
+    const created = await createWorkflow(owner, { name: "Shared" });
+    const definition = flow([{ id: "add_note_1", type: "add_note", config: { title: "Hi", body: "Hello" } }]);
+    await saveWorkflow(owner, created.id, { definition });
+    await setWorkflowStatus(owner, created.id, "active");
+    await setWorkflowTemplate(owner, created.id, true);
+    const { workflows } = await systems();
+    assert.equal(workflows.activeCount, 1);
+    assert.deepEqual(workflows.rows.map((row) => row.name), ["Shared"]);
+  });
+
+  it("lists web checks apart from company profiles", async () => {
+    await getAdminPool().query(
+      `insert into crm.enrichment_lookups (workspace_id, record_type, record_id, field, status, provider)
+       values ($1, 'company', $2, 'company', 'found', 'context'), ($1, 'company', $2, 'company', 'not_found', 'parallel'), ($1, 'company', $2, 'company', 'found', 'parallel')`,
+      [owner.workspaceId, company],
+    );
+    const { enrichment } = await systems();
+    assert.deepEqual(enrichment.fields.map((row) => [row.label, row.lookups, row.hitRate]), [["Web checks", 2, 0.5], ["Company profile", 1, 1]]);
+  });
+
+  it("counts only sales pipelines as open opportunities, and adds up every source", async () => {
+    const board = await createBoard(owner, { name: "Delivery" });
+    await createOpportunity(owner, { companyId: company, name: "Card", pipelineId: board.id });
+    await createOpportunity(owner, { companyId: company, name: "Deal" });
+    for (let index = 0; index < 11; index += 1) await createCompany(owner, { name: `Source ${index}`, source: `Source ${index}` });
+    const data = await growth();
+    assert.equal(data.sources.reduce((sum, row) => sum + row.openOpportunities, 0), 1);
+    assert.equal(data.sources.length, 11);
+    assert.equal(data.sources[10].source, "2 other sources");
+    assert.equal(data.sources.reduce((sum, row) => sum + row.total, 0), data.totalCompanies);
   });
 
   it("shows only this month's AI field counts whatever the range", async () => {

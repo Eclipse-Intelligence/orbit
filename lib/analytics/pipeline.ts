@@ -91,6 +91,14 @@ type OpportunityFactRow = {
   stage_is_lost: boolean;
 };
 
+type PreviousOutcomeRow = {
+  opportunity_id: string;
+  value: string | null;
+  currency: string;
+  status: OpportunityStatus;
+  since: Date | null;
+};
+
 export async function getPipelineAnalyticsInDb(
   db: Db,
   actor: Actor,
@@ -164,7 +172,9 @@ export async function getPipelineAnalyticsInDb(
     ownerId: scope.ownerId,
   });
 
-  const stalledDeals = await stalledDealsInDb(db, actor, {
+  const finalStageId =
+    selectedPipeline.kind === "board" && report.stages.length > 1 ? report.stages[report.stages.length - 1].stageId : null;
+  const quietDeals = await stalledDealsInDb(db, actor, {
     pipelineId: selectedPipeline.id,
     days: stalledDays,
     ownerId: scope.ownerId,
@@ -172,6 +182,7 @@ export async function getPipelineAnalyticsInDb(
     ignoreTasks: scope.memberFilter !== "me",
     limit: null,
   });
+  const stalledDeals = quietDeals.filter((deal) => deal.stageId !== finalStageId);
   const stalledByStage = new Map<string, number>();
   for (const deal of stalledDeals) stalledByStage.set(deal.stageId, (stalledByStage.get(deal.stageId) ?? 0) + 1);
 
@@ -284,6 +295,41 @@ export async function getPipelineAnalyticsInDb(
     )
   ).rows;
 
+  const previousOutcomes = new Map(
+    (
+      await db.query<PreviousOutcomeRow>(
+        `with moves as (
+           select o.id as opportunity_id, o.value::text as value, o.currency, a.id,
+             case when a.event_type = 'opportunity.created' then o.created_at else a.created_at end as at,
+             a.changes->'before'->>'status' as before_status,
+             a.changes->'after'->>'status' as after_status
+           from crm.opportunities o
+           join crm.audit_events a on a.entity_id = o.id and a.entity_type = 'opportunity'
+             and a.workspace_id = any(array(select w.id from crm.workspaces w))
+             and a.event_type in ('opportunity.created', 'opportunity.stage_changed')
+           where o.workspace_id = $1
+             and o.pipeline_id = $2
+             and (o.archived_at is null or o.archived_at >= $4::timestamptz)
+             and ($3::uuid is null or coalesce(o.owner_id, o.created_by_user_id) = $3::uuid)
+         ),
+         latest as (
+           select distinct on (opportunity_id) opportunity_id, value, currency, after_status as status
+           from moves
+           where after_status is not null and at < $4::timestamptz
+           order by opportunity_id, at desc, id desc
+         )
+         select l.opportunity_id, l.value, l.currency, l.status,
+           (
+             select max(m.at) from moves m
+             where m.opportunity_id = l.opportunity_id and m.at < $4::timestamptz
+               and m.after_status = l.status and m.before_status is distinct from l.status
+           ) as since
+         from latest l`,
+        [actor.workspaceId, selectedPipeline.id, scope.ownerId, previousUntil],
+      )
+    ).rows.map((row) => [row.opportunity_id, row]),
+  );
+
   let wonCount = 0;
   let lostCount = 0;
   let previousWonCount = 0;
@@ -358,7 +404,7 @@ export async function getPipelineAnalyticsInDb(
           if (point) point.lostCount += 1;
           acc.lost += 1;
         }
-      } else if (row.closed_at >= previousSince && row.closed_at < previousUntil) {
+      } else if (!previousOutcomes.has(row.id) && row.closed_at >= previousSince && row.closed_at < previousUntil) {
         if (isWon) {
           previousWonCount += 1;
           addMoney(previousWonMoney, row.currency, amount);
@@ -366,6 +412,16 @@ export async function getPipelineAnalyticsInDb(
           previousLostCount += 1;
         }
       }
+    }
+  }
+
+  for (const row of previousOutcomes.values()) {
+    if (!row.since || row.since < previousSince) continue;
+    if (row.status === "won") {
+      previousWonCount += 1;
+      addMoney(previousWonMoney, row.currency, Number(row.value ?? 0));
+    } else if (row.status === "lost") {
+      previousLostCount += 1;
     }
   }
 

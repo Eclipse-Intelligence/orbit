@@ -143,8 +143,8 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
           }
           caption={
             data.workflows.scopedToViewerOnly
-              ? "Workflow runs are private to each member; showing your own. Excludes test runs and loop sub-runs."
-              : "Excludes test runs and loop sub-runs."
+              ? "Workflow runs are private to each member; showing your own. Succeeded and failed runs only, without test runs and loop sub-runs."
+              : "Succeeded and failed runs only, without test runs and loop sub-runs."
           }
         >
           <ColumnBarChart
@@ -154,7 +154,7 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
             primaryClass="bg-trend"
             secondaryClass="bg-danger"
             ariaLabel="Workflow runs over time"
-            emptyLabel="No workflow runs in this period."
+            emptyLabel={data.workflows.runsInPeriod > 0 ? "No runs succeeded or failed in this period." : "No workflow runs in this period."}
           />
         </Panel>
 

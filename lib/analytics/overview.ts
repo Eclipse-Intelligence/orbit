@@ -28,9 +28,9 @@ export async function getOverviewAnalytics(
       if (proposal.status === "client_signed") {
         signalParts.push("Signed by client, ready to countersign");
       } else {
-        signalParts.push(`${proposal.viewCount} ${proposal.viewCount === 1 ? "view" : "views"}`);
-        if (proposal.readingSeconds > 0) {
-          signalParts.push(`${formatDurationShort(proposal.readingSeconds)} read`);
+        signalParts.push(`${proposal.viewsSinceSent} ${proposal.viewsSinceSent === 1 ? "view" : "views"}`);
+        if (proposal.readingSinceSent > 0) {
+          signalParts.push(`${formatDurationShort(proposal.readingSinceSent)} read`);
         }
         if (proposal.topTabLabel) {
           signalParts.push(`most time on ${proposal.topTabLabel}`);
@@ -46,7 +46,7 @@ export async function getOverviewAnalytics(
         signal: signalParts.join(", "),
         valueLabel: proposal.totalLabel,
         ownerName: proposal.ownerName,
-        urgency: proposal.status === "client_signed" || proposal.viewCount >= 3 ? "high" : "medium",
+        urgency: proposal.status === "client_signed" || proposal.viewsSinceSent >= 3 ? "high" : "medium",
         status: proposal.status,
       });
     }

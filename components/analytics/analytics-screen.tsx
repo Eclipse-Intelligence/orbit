@@ -54,7 +54,7 @@ function buildAnalyticsHref(params: {
   if (params.range !== "30d") search.set("range", params.range);
   if (params.member && params.member !== "me") search.set("member", params.member);
   if (params.pipelineId) search.set("pipeline", params.pipelineId);
-  if (params.tab === "campaigns" && params.channel && params.channel !== "all") search.set("channel", params.channel);
+  if (params.channel && params.channel !== "all") search.set("channel", params.channel);
   const query = search.toString();
   return query ? `/analytics?${query}` : "/analytics";
 }
@@ -66,6 +66,7 @@ export default function AnalyticsScreen({
   members,
   member,
   pipelineId,
+  channel,
   overview,
   pipeline,
   proposals,
@@ -80,6 +81,7 @@ export default function AnalyticsScreen({
   members: AnalyticsMemberOption[];
   member: string;
   pipelineId: string | null;
+  channel: "all" | CampaignChannel;
   overview: OverviewAnalytics | null;
   pipeline: PipelineAnalytics | null;
   proposals: ProposalAnalytics | null;
@@ -94,7 +96,6 @@ export default function AnalyticsScreen({
     : pipeline.selectedPipeline && !pipeline.selectedPipeline.isDefault
       ? pipeline.selectedPipeline.id
       : null;
-  const selectedChannel = campaigns?.channelFilter ?? "all";
 
   function navigate(
     next: Partial<{
@@ -110,7 +111,7 @@ export default function AnalyticsScreen({
       range: next.range ?? scope.range,
       member: next.member ?? member,
       pipelineId: next.pipelineId !== undefined ? next.pipelineId : selectedPipelineId,
-      channel: next.channel !== undefined ? next.channel : selectedChannel,
+      channel: next.channel ?? channel,
     });
     router.push(target);
   }
@@ -120,6 +121,7 @@ export default function AnalyticsScreen({
     range: scope.range,
     member,
     pipelineId: selectedPipelineId,
+    channel,
   });
 
   const controls = (
@@ -166,6 +168,7 @@ export default function AnalyticsScreen({
                     range: scope.range,
                     member,
                     pipelineId: selectedPipelineId,
+                    channel,
                   })}
                   aria-current={tab === item ? "page" : undefined}
                   className={cn(

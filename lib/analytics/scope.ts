@@ -62,7 +62,7 @@ export function rangeWindow(range: AnalyticsRange, now = new Date()) {
     const parts = zonedParts(until, timeZone);
     since = londonMidnight(parts.year, 1, 1, timeZone);
   }
-  const span = Math.max(DAY_MS, until.getTime() - since.getTime());
+  const span = until.getTime() - since.getTime();
   const previousUntil = since;
   const previousSince = new Date(since.getTime() - span);
   const bucket: "day" | "week" = range === "7d" || range === "30d" ? "day" : "week";
@@ -162,11 +162,12 @@ function addDaysToKey(key: string, days: number) {
 }
 
 export function buildTimeBuckets(sinceIso: string, untilIso: string, bucket: "day" | "week"): TimeBucket[] {
+  const sinceDay = dayKey(new Date(sinceIso));
   const lastKey = bucketKeyFor(new Date(untilIso), bucket);
   const step = bucket === "day" ? 1 : 7;
   const buckets: TimeBucket[] = [];
   for (let key = bucketKeyFor(new Date(sinceIso), bucket); key <= lastKey; key = addDaysToKey(key, step)) {
-    buckets.push({ key, label: shortDateLabel(key) });
+    buckets.push({ key, label: shortDateLabel(key < sinceDay ? sinceDay : key) });
   }
   return buckets;
 }

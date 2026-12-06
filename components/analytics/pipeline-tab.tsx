@@ -10,6 +10,7 @@ import {
 } from "@/lib/analytics/format";
 import type { PipelineAnalytics } from "@/lib/analytics/types";
 import { companyHref } from "@/lib/crm/hrefs";
+import { cn } from "@/lib/utils";
 
 export default function PipelineTab({
   data,
@@ -18,6 +19,7 @@ export default function PipelineTab({
   data: PipelineAnalytics;
   onSelectPipeline: (pipelineId: string) => void;
 }) {
+  const sales = data.selectedPipeline?.kind !== "board";
   const winDelta = formatRateDelta(data.winRate, data.previousWinRate);
   const stalledRule = `Quiet ${data.stalledDays}+ days${data.scope.memberFilter === "me" ? ", no task due" : ""}`;
   const openStages = data.stages.filter((stage) => !stage.isWon && !stage.isLost);
@@ -66,24 +68,28 @@ export default function PipelineTab({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className={cn("grid grid-cols-2 gap-3", sales && "sm:grid-cols-4")}>
         <KpiCard
           label="Open pipeline"
           value={formatMoneyTotals(data.openValue, true)}
           detail={`${data.openCount} open · Weighted ${formatMoneyTotals(data.weightedValue, true)}`}
         />
-        <KpiCard
-          label="Win rate"
-          value={formatPercent(data.winRate)}
-          detail={`${data.wonCount} won, ${data.lostCount} lost`}
-          delta={winDelta}
-          tone={data.winRate !== null && data.winRate >= 0.35 ? "success" : "default"}
-        />
-        <KpiCard
-          label="Median sales cycle"
-          value={formatDaysShort(data.medianCycleDays)}
-          detail={data.averageCycleDays !== null ? `Average ${formatDaysShort(data.averageCycleDays)}` : "No won opportunities"}
-        />
+        {sales && (
+          <>
+            <KpiCard
+              label="Win rate"
+              value={formatPercent(data.winRate)}
+              detail={`${data.wonCount} won, ${data.lostCount} lost`}
+              delta={winDelta}
+              tone={data.winRate !== null && data.winRate >= 0.35 ? "success" : "default"}
+            />
+            <KpiCard
+              label="Median sales cycle"
+              value={formatDaysShort(data.medianCycleDays)}
+              detail={data.averageCycleDays !== null ? `Average ${formatDaysShort(data.averageCycleDays)}` : "No won opportunities"}
+            />
+          </>
+        )}
         <KpiCard
           label="Stalled"
           value={data.stalledCount.toLocaleString("en-GB")}
@@ -92,20 +98,22 @@ export default function PipelineTab({
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Panel
-          title="Stage conversion to won"
-          trailing={<span className="caption-style text-subtle">{data.scope.rangeLabel}</span>}
-          caption="Share of opportunities entering each stage in this period that reached Won."
-        >
-          <HorizontalComparisonBars
-            rows={conversionRows}
-            maxOverride={100}
-            primaryLabel="Conversion to won (%)"
-            primaryClass="bg-trend"
-            emptyLabel="No active stages on this pipeline."
-          />
-        </Panel>
+      <div className={cn("grid grid-cols-1 gap-4", sales && "lg:grid-cols-2")}>
+        {sales && (
+          <Panel
+            title="Stage conversion to won"
+            trailing={<span className="caption-style text-subtle">{data.scope.rangeLabel}</span>}
+            caption="Share of opportunities entering each stage in this period that reached Won."
+          >
+            <HorizontalComparisonBars
+              rows={conversionRows}
+              maxOverride={100}
+              primaryLabel="Conversion to won (%)"
+              primaryClass="bg-trend"
+              emptyLabel="No active stages on this pipeline."
+            />
+          </Panel>
+        )}
 
         <Panel
           title="Stage velocity (median days)"
@@ -140,8 +148,8 @@ export default function PipelineTab({
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Entered</th>
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Median days</th>
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Forward</th>
-                  <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Won</th>
-                  <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Lost</th>
+                  {sales && <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Won</th>}
+                  {sales && <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Lost</th>}
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Stalled</th>
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Open value</th>
                 </tr>
@@ -156,8 +164,8 @@ export default function PipelineTab({
                       {stage.daysInStage ? formatDaysShort(stage.daysInStage.all.median) : "None"}
                     </td>
                     <td className="ui-style text-subtle px-3.5 py-2.5 text-right tabular-nums">{stage.outcomes.forward}</td>
-                    <td className="ui-style text-trend px-3.5 py-2.5 text-right tabular-nums">{stage.outcomes.won}</td>
-                    <td className="ui-style text-danger px-3.5 py-2.5 text-right tabular-nums">{stage.outcomes.lost}</td>
+                    {sales && <td className="ui-style text-trend px-3.5 py-2.5 text-right tabular-nums">{stage.outcomes.won}</td>}
+                    {sales && <td className="ui-style text-danger px-3.5 py-2.5 text-right tabular-nums">{stage.outcomes.lost}</td>}
                     <td className="ui-style text-warning px-3.5 py-2.5 text-right tabular-nums">{stage.outcomes.stalled}</td>
                     <td className="ui-style text-foreground px-3.5 py-2.5 text-right tabular-nums">
                       {stage.isWon || stage.isLost ? "Closed" : formatMoneyTotals(stage.openValue, true)}
@@ -180,9 +188,9 @@ export default function PipelineTab({
                   <th className="caption-style text-subtle px-3.5 py-2.5 font-medium">Source</th>
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Created</th>
                   <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Open</th>
-                  <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Won</th>
-                  <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Lost</th>
-                  <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Won value</th>
+                  {sales && <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Won</th>}
+                  {sales && <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Lost</th>}
+                  {sales && <th className="caption-style text-subtle px-3.5 py-2.5 text-right font-medium">Won value</th>}
                 </tr>
               </thead>
               <tbody>
@@ -191,11 +199,13 @@ export default function PipelineTab({
                     <td className="ui-style text-foreground px-3.5 py-2.5">{row.source}</td>
                     <td className="ui-style text-subtle px-3.5 py-2.5 text-right tabular-nums">{row.created}</td>
                     <td className="ui-style text-foreground px-3.5 py-2.5 text-right tabular-nums">{row.open}</td>
-                    <td className="ui-style text-trend px-3.5 py-2.5 text-right tabular-nums">{row.won}</td>
-                    <td className="ui-style text-danger px-3.5 py-2.5 text-right tabular-nums">{row.lost}</td>
-                    <td className="ui-style text-foreground px-3.5 py-2.5 text-right tabular-nums">
-                      {formatMoneyTotals(row.wonValue, true)}
-                    </td>
+                    {sales && <td className="ui-style text-trend px-3.5 py-2.5 text-right tabular-nums">{row.won}</td>}
+                    {sales && <td className="ui-style text-danger px-3.5 py-2.5 text-right tabular-nums">{row.lost}</td>}
+                    {sales && (
+                      <td className="ui-style text-foreground px-3.5 py-2.5 text-right tabular-nums">
+                        {formatMoneyTotals(row.wonValue, true)}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
