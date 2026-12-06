@@ -248,10 +248,8 @@ export async function getProposalAnalyticsInDb(
 
   for (const doc of docs) {
     const status: DocumentStatus | "expired" = isExpired(doc.status, doc.valid_until) ? "expired" : doc.status;
-    if (!doc.sent_at) {
-      draftCount += 1;
-      continue;
-    }
+    if (doc.status === "draft") draftCount += 1;
+    if (!doc.sent_at) continue;
 
     const items = Array.isArray(doc.items) ? doc.items : [];
     const totals = totalsOf(items);
@@ -261,6 +259,10 @@ export async function getProposalAnalyticsInDb(
     const docEvents = eventsByDoc.get(doc.id) ?? [];
     const { tabs: allTabs, seconds: readingSeconds } = readingOf(docEvents);
     const topTab = allTabs[0] ?? null;
+    const sentAt = doc.sent_at;
+    const sinceSent = docEvents.filter((item) => item.occurred_at >= sentAt);
+    const viewsSinceSent = sinceSent.filter((item) => item.type === "viewed").length;
+    const readingSinceSent = readingOf(sinceSent).seconds;
 
     const docFileOpens = docEvents.filter((item) => item.type === "document_opened").length;
     const docDownloads = docEvents.filter(isDownload).length;
@@ -291,8 +293,7 @@ export async function getProposalAnalyticsInDb(
       sentCount += 1;
       addMoney(sentMoney, doc.currency, totalAmount);
       if (openedAt) openedCount += 1;
-      const sinceSent = docEvents.filter((item) => item.occurred_at >= doc.sent_at!);
-      if (readingOf(sinceSent).seconds >= 30 || sinceSent.some((item) => item.type === "document_opened" || isDownload(item))) {
+      if (readingSinceSent >= 30 || sinceSent.some((item) => item.type === "document_opened" || isDownload(item))) {
         engagedCount += 1;
       }
       if (status === "client_signed") clientSignedCount += 1;
@@ -361,7 +362,7 @@ export async function getProposalAnalyticsInDb(
 
     const recentlyViewed = Boolean(doc.last_viewed_at && until.getTime() - doc.last_viewed_at.getTime() <= 14 * DAY_MS);
     const hot =
-      (status === "viewed" && (doc.view_count >= 2 || readingSeconds >= 60) && recentlyViewed) ||
+      (status === "viewed" && (viewsSinceSent >= 2 || readingSinceSent >= 60) && recentlyViewed) ||
       status === "client_signed";
 
     if (activeInPeriod || hot) {
@@ -385,6 +386,8 @@ export async function getProposalAnalyticsInDb(
         completedAt: doc.completed_at?.toISOString() ?? null,
         viewCount: doc.view_count,
         readingSeconds,
+        viewsSinceSent,
+        readingSinceSent,
         topTabLabel: topTab ? topTab[0] : null,
         topTabSeconds: topTab ? Math.round(topTab[1]) : 0,
         fileOpens: docFileOpens,
@@ -467,6 +470,7 @@ export async function getProposalAnalyticsInDb(
     trend,
     templates,
     documents: engagementRows.slice(0, 40),
+    documentCount: engagementRows.length,
     hotCount: hotProposals.length,
     hotProposals: hotProposals.slice(0, 10),
   };

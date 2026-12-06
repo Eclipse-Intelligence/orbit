@@ -270,7 +270,7 @@ export function BookingPanel({
       const response = await fetch(`/api/book/${encodeURIComponent(page.slug)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ start: activeSlot, name, email, note, website, timeZone: zone }),
+        body: JSON.stringify({ start: activeSlot, name, email, note, website, timeZone: zone, embedded }),
       });
       const body = (await response.json().catch(() => null)) as {
         booking?: BookingConfirmation;

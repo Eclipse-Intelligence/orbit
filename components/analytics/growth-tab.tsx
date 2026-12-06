@@ -52,7 +52,7 @@ export default function GrowthTab({ data }: { data: GrowthAnalytics }) {
     data.activities.length > 0
       ? data.activities
           .slice(0, 2)
-          .map((item) => `${item.count} ${item.count === 1 ? SINGULAR_ACTIVITY_LABELS[item.type] : item.label.toLowerCase()}`)
+          .map((item) => `${item.count} ${item.count === 1 || item.type === "linkedin" ? SINGULAR_ACTIVITY_LABELS[item.type] : item.label.toLowerCase()}`)
           .join(" · ")
       : "Meetings, notes, calls, and research";
 

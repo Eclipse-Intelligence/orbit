@@ -32,6 +32,23 @@ describe("analytics time buckets", () => {
   });
 });
 
+describe("analytics periods", () => {
+  it("compares the first hours of a quarter with the same number of hours before it", () => {
+    const window = rangeWindow("quarter", new Date("2027-01-01T09:00:00Z"));
+    assert.equal(window.until.getTime() - window.since.getTime(), 9 * HOUR);
+    assert.equal(window.previousUntil.getTime() - window.previousSince.getTime(), 9 * HOUR);
+  });
+
+  it("never labels a weekly chart with a date before the period", () => {
+    const window = rangeWindow("ytd", new Date("2026-12-06T12:00:00Z"));
+    const buckets = buildTimeBuckets(window.since.toISOString(), window.until.toISOString(), window.bucket);
+    assert.deepEqual(buckets.slice(0, 2), [
+      { key: "2025-12-29", label: "1 Jan" },
+      { key: "2026-01-05", label: "5 Jan" },
+    ]);
+  });
+});
+
 describe("analytics for opportunities with no owner", () => {
   let owner: UserActor;
   let member: UserActor;

@@ -60,6 +60,7 @@ type Meeting = {
 };
 
 const SAME_MEETING_MS = 15 * 60_000;
+const SOURCES_SHOWN = 10;
 
 const ACTIVITY_TYPES: { type: GrowthActivityTypeRow["type"]; label: string }[] = [
   { type: "meeting", label: "Meetings" },
@@ -161,6 +162,7 @@ export async function getGrowthAnalyticsInDb(
                 and o.company_id = c.id
                 and o.archived_at is null
                 and o.status = 'open'
+                and exists (select 1 from crm.pipelines p where p.id = o.pipeline_id and p.kind = 'sales')
                 and ($2::uuid is null or coalesce(o.owner_id, o.created_by_user_id) = $2::uuid)
             ) as open_opportunities
      from crm.companies c
@@ -332,13 +334,27 @@ export async function getGrowthAnalyticsInDb(
     addedInPeriod: entry.addedInPeriod,
   }));
 
-  const sources: GrowthSourceRow[] = [...sourceMap.values()]
-    .map(({ enrichableCount, ...item }) => ({
-      ...item,
-      enrichedRate: ratioOf(item.enrichedCount, enrichableCount),
-    }))
-    .sort((a, b) => b.addedInPeriod - a.addedInPeriod || b.total - a.total || a.source.localeCompare(b.source))
-    .slice(0, 10);
+  const sortedSources = [...sourceMap.values()].sort(
+    (a, b) => b.addedInPeriod - a.addedInPeriod || b.total - a.total || a.source.localeCompare(b.source),
+  );
+  const restOfSources = sortedSources.slice(SOURCES_SHOWN);
+  const addUp = (key: Exclude<keyof SourceAcc, "source">) => restOfSources.reduce((sum, item) => sum + item[key], 0);
+  const shownSources = sortedSources.slice(0, SOURCES_SHOWN);
+  if (restOfSources.length > 0) {
+    shownSources.push({
+      source: `${restOfSources.length} other ${restOfSources.length === 1 ? "source" : "sources"}`,
+      addedInPeriod: addUp("addedInPeriod"),
+      total: addUp("total"),
+      prospectsAndCustomers: addUp("prospectsAndCustomers"),
+      enrichableCount: addUp("enrichableCount"),
+      enrichedCount: addUp("enrichedCount"),
+      openOpportunities: addUp("openOpportunities"),
+    });
+  }
+  const sources: GrowthSourceRow[] = shownSources.map(({ enrichableCount, ...item }) => ({
+    ...item,
+    enrichedRate: ratioOf(item.enrichedCount, enrichableCount),
+  }));
 
   const activities: GrowthActivityTypeRow[] = ACTIVITY_TYPES.map((item) => {
     const entry = activityCounts.get(item.type)!;

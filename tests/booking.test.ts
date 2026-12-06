@@ -39,6 +39,7 @@ import { CrmError } from "@/lib/crm/errors";
 import { saveMailbox } from "@/lib/crm/inbox";
 import { saveMeetingLink } from "@/lib/crm/invites";
 import type { UserActor } from "@/lib/crm/types";
+import { recordBookingVisit } from "@/lib/booking/views";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import type { GraphEvent } from "@/lib/microsoft/calendar";
 import { parseDateTime } from "@/lib/time";
@@ -575,6 +576,23 @@ describe("booking a call", () => {
       ...overrides,
     };
   }
+
+  it("marks a booking made inside a proposal", async () => {
+    const embeddedIn = async () =>
+      (await getAdminPool().query<{ embedded: string | null }>("select metadata->>'embedded' as embedded from crm.activities where metadata->>'kind' = 'booking'")).rows.map((row) => row.embedded);
+    await bookSlot("mark", input({ embedded: true }), { ip: freshIp(), now: NOW, fetchImpl: graph([]) });
+    assert.deepEqual(await embeddedIn(), ["true"]);
+  });
+
+  it("limits how many views one address can add", async () => {
+    const visit = (ip: string) => recordBookingVisit("mark", new Headers({ "user-agent": `Mozilla/5.0 ${Math.random()}`, "x-forwarded-for": ip }));
+    const ip = freshIp();
+    const results: boolean[] = [];
+    for (let index = 0; index < 62; index += 1) results.push(await visit(ip));
+    assert.equal(results.filter(Boolean).length, 60);
+    assert.equal(await visit(freshIp()), true);
+    assert.equal((await getAdminPool().query<{ n: number }>("select count(*)::int as n from crm.booking_page_views")).rows[0].n, 61);
+  });
 
   it("creates the Outlook meeting, the contact, the activity and the saved event", async () => {
     process.env.SITE_URL = "https://orbit.test";

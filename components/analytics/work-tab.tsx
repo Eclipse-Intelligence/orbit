@@ -197,7 +197,7 @@ export default function WorkTab({ data }: { data: WorkAnalytics }) {
               {data.booking.exists ? "Settings" : "Set up"}
             </Link>
           }
-          caption={`Views leave out bots and anyone signed in to Orbit. Conversion is bookings per unique daily visitor.${viewsNote}`}
+          caption={`Views leave out bots and anyone signed in to Orbit. Conversion is bookings made on the page, not in proposals, per unique daily visitor.${viewsNote}`}
         >
           {!data.booking.exists ? (
             <p className="caption-style text-subtle py-4 text-center">

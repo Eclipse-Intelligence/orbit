@@ -184,7 +184,10 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2>Proposal engagement</h2>
-          <span className="caption-style text-subtle">All-time views and read time, hot first</span>
+          <span className="caption-style text-subtle">
+            {data.documentCount > data.documents.length ? `${data.documents.length} of ${data.documentCount.toLocaleString("en-GB")} · ` : ""}
+            All-time views and read time, hot first
+          </span>
         </div>
         {data.documents.length === 0 ? (
           <div className="border-border bg-surface-panel rounded-lg border px-4 py-6">

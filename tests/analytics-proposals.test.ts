@@ -221,7 +221,7 @@ describe("proposal analytics", () => {
     await reviseDocument(owner, id);
     await updateDocument(owner, id, { items: [item("one_off", 9000)] });
     const data = await analytics();
-    assert.equal(data.draftCount, 1);
+    assert.equal(data.draftCount, 2);
     assert.equal(data.sentCount, 1);
     assert.equal(data.openedCount, 1);
     assert.deepEqual(data.sentValue, [{ currency: "GBP", amount: 1000 }]);
@@ -242,6 +242,26 @@ describe("proposal analytics", () => {
     assert.equal(data.documents[0].readingSeconds, 130);
     assert.equal(data.documents[0].viewCount, 2);
     assert.equal(data.documents[0].hot, true);
+  });
+
+  it("needs fresh interest before a re-sent proposal is hot", async () => {
+    const id = await draft();
+    const token = await send(id);
+    await open(token);
+    await recordReading(token, { tabs: { Pricing: 90 } }, { ip: IP });
+    await elapse(id, 3);
+    assert.equal((await analytics()).hotCount, 1);
+    await reviseDocument(owner, id);
+    await send(id);
+    await open(token);
+    const once = await analytics();
+    assert.equal(once.hotCount, 0);
+    assert.equal(once.documents[0].viewCount, 2);
+    await elapse(id, 1);
+    await open(token);
+    assert.equal((await analytics()).hotCount, 1);
+    const [item] = (await getOverviewAnalytics(owner, { range: "30d" })).data.attention;
+    assert.equal(item.signal.startsWith("2 views"), true);
   });
 
   it("counts every hot proposal before the list is cut", async () => {

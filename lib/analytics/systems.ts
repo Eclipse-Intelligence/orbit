@@ -24,7 +24,6 @@ type WorkflowRow = {
   name: string;
   status: string;
   trigger_type: string;
-  is_template: boolean;
   archived: boolean;
   last_run_at: Date | string | null;
 };
@@ -66,6 +65,7 @@ const FIELD_LABELS: Record<string, string> = {
   linkedin: "LinkedIn profile",
   phone: "Phone number",
   email_check: "Email verification",
+  web_check: "Web checks",
 };
 
 function toMs(value: Date | string | null | undefined) {
@@ -99,6 +99,10 @@ function formatProviderName(value: string) {
 function providerOutcomes(row: EnrichmentLookupRow) {
   if (row.attempts.length > 0) return row.attempts;
   return row.provider ? [{ provider: row.provider, outcome: row.status }] : [];
+}
+
+function lookupField(row: EnrichmentLookupRow) {
+  return row.field === "company" && row.provider === "parallel" ? "web_check" : row.field;
 }
 
 function formatFieldLabel(field: string) {
@@ -142,10 +146,10 @@ export async function getSystemsAnalytics(
     const workflowRows = viewerId
       ? (
           await db.query<WorkflowRow>(
-            `select id, name, status, trigger_type, is_template, archived_at is not null as archived, last_run_at
+            `select id, name, status, trigger_type, archived_at is not null as archived, last_run_at
              from crm.workflows
              where workspace_id = $1
-               and ((owner_id = $2 and archived_at is null and not is_template) or id = any($3::uuid[]))
+               and ((owner_id = $2 and archived_at is null) or id = any($3::uuid[]))
              order by updated_at desc`,
             [actor.workspaceId, viewerId, runWorkflowIds],
           )
@@ -220,16 +224,13 @@ export async function getSystemsAnalytics(
     let activeCount = 0;
     let pausedCount = 0;
     let draftCount = 0;
-    const unlistedIds = new Set<string>();
     const workflowStats = new Map<string, SystemsWorkflowRow>();
 
     for (const row of workflowRows) {
       const status = row.archived ? "deleted" : normaliseWorkflowStatus(row.status);
-      const listed = !row.archived && !row.is_template;
-      if (listed && status === "active") activeCount += 1;
-      else if (listed && status === "paused") pausedCount += 1;
-      else if (listed) draftCount += 1;
-      else unlistedIds.add(row.id);
+      if (status === "active") activeCount += 1;
+      else if (status === "paused") pausedCount += 1;
+      else if (status === "draft") draftCount += 1;
 
       workflowStats.set(row.id, {
         id: row.id,
@@ -297,7 +298,7 @@ export async function getSystemsAnalytics(
     }
 
     const workflowTableRows = [...workflowStats.values()]
-      .filter((row) => row.runs > 0 || !unlistedIds.has(row.id))
+      .filter((row) => row.runs > 0 || row.status !== "deleted")
       .map((row) => ({
         ...row,
         successRate: ratioOf(row.succeeded, row.succeeded + row.failed),
@@ -360,15 +361,16 @@ export async function getSystemsAnalytics(
         if (isFound) foundCount += 1;
         if (isFailed) enrichmentFailedCount += 1;
 
-        const fieldEntry = fieldMap.get(row.field) ?? {
-          field: row.field,
-          label: formatFieldLabel(row.field),
+        const field = lookupField(row);
+        const fieldEntry = fieldMap.get(field) ?? {
+          field,
+          label: formatFieldLabel(field),
           lookups: 0,
           found: 0,
         };
         fieldEntry.lookups += 1;
         if (isFound) fieldEntry.found += 1;
-        fieldMap.set(row.field, fieldEntry);
+        fieldMap.set(field, fieldEntry);
 
         for (const attempt of providerOutcomes(row)) {
           const providerLabel = formatProviderName(attempt.provider);

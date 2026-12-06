@@ -137,6 +137,8 @@ export type ProposalEngagementRow = {
   completedAt: string | null;
   viewCount: number;
   readingSeconds: number;
+  viewsSinceSent: number;
+  readingSinceSent: number;
   topTabLabel: string | null;
   topTabSeconds: number;
   fileOpens: number;
@@ -181,6 +183,7 @@ export type ProposalAnalytics = {
   trend: ProposalTrendPoint[];
   templates: ProposalTemplateRow[];
   documents: ProposalEngagementRow[];
+  documentCount: number;
   hotCount: number;
   hotProposals: ProposalEngagementRow[];
 };

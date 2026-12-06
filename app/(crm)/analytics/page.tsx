@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import AnalyticsScreen from "@/components/analytics/analytics-screen";
-import { getCampaignAnalytics } from "@/lib/analytics/campaigns";
+import { getCampaignAnalytics, parseCampaignChannelFilter } from "@/lib/analytics/campaigns";
 import { getGrowthAnalytics } from "@/lib/analytics/growth";
 import { getOverviewAnalytics } from "@/lib/analytics/overview";
 import { getPipelineAnalytics, resolveAnalyticsMember } from "@/lib/analytics/pipeline";
@@ -34,7 +34,7 @@ export default async function AnalyticsPage({
   const member = firstParam(resolved.member);
   const requestedPipeline = firstParam(resolved.pipeline);
   const pipelineId = requestedPipeline && isUuid(requestedPipeline) ? requestedPipeline : null;
-  const channel = firstParam(resolved.channel);
+  const channel = parseCampaignChannelFilter(firstParam(resolved.channel));
 
   const viewer = {
     id: user.userId,
@@ -55,6 +55,7 @@ export default async function AnalyticsPage({
         members={data.scope.canFilterMembers ? members : []}
         member={data.scope.memberFilter}
         pipelineId={pipelineId}
+        channel={channel}
         overview={null}
         pipeline={data}
         proposals={null}
@@ -76,6 +77,7 @@ export default async function AnalyticsPage({
         members={data.scope.canFilterMembers ? members : []}
         member={data.scope.memberFilter}
         pipelineId={pipelineId}
+        channel={channel}
         overview={null}
         pipeline={null}
         proposals={data}
@@ -97,6 +99,7 @@ export default async function AnalyticsPage({
         members={data.scope.canFilterMembers ? members : []}
         member={data.scope.memberFilter}
         pipelineId={pipelineId}
+        channel={channel}
         overview={null}
         pipeline={null}
         proposals={null}
@@ -118,6 +121,7 @@ export default async function AnalyticsPage({
         members={data.scope.canFilterMembers ? members : []}
         member={data.scope.memberFilter}
         pipelineId={pipelineId}
+        channel={channel}
         overview={null}
         pipeline={null}
         proposals={null}
@@ -140,6 +144,7 @@ export default async function AnalyticsPage({
         members={[]}
         member={carriedMember}
         pipelineId={pipelineId}
+        channel={channel}
         overview={null}
         pipeline={null}
         proposals={null}
@@ -161,6 +166,7 @@ export default async function AnalyticsPage({
         members={data.scope.canFilterMembers ? members : []}
         member={data.scope.memberFilter}
         pipelineId={pipelineId}
+        channel={channel}
         overview={null}
         pipeline={null}
         proposals={null}
@@ -181,6 +187,7 @@ export default async function AnalyticsPage({
       members={data.scope.canFilterMembers ? members : []}
       member={data.scope.memberFilter}
       pipelineId={pipelineId}
+      channel={channel}
       overview={data}
       pipeline={null}
       proposals={null}

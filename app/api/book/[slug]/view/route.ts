@@ -1,15 +1,12 @@
 import { getUserActor } from "@/lib/auth/user";
-import { bookingVisitorHash, isBookingViewBot, loadBookingPage, recordBookingPageView } from "@/lib/booking/pages";
+import { recordBookingVisit } from "@/lib/booking/views";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   try {
-    if (!isBookingViewBot(request.headers) && !(await getUserActor())) {
-      const page = await loadBookingPage(slug);
-      if (page) await recordBookingPageView(page.pageId, bookingVisitorHash(request.headers));
-    }
+    if (!(await getUserActor())) await recordBookingVisit(slug, request.headers);
   } catch (error) {
     console.error("Booking page view not recorded", error);
   }

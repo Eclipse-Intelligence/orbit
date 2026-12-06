@@ -216,8 +216,8 @@ describe("analytics my work", () => {
         [owner.workspaceId, owner.userId],
       )
     ).rows[0].id;
-    const book = (daysAgo: number) =>
-      logMeeting(new Date(now.getTime() - daysAgo * DAY), contactId, { source: "booking", kind: "booking", eventId: randomUUID() });
+    const book = (daysAgo: number, embedded?: true) =>
+      logMeeting(new Date(now.getTime() - daysAgo * DAY), contactId, { source: "booking", kind: "booking", eventId: randomUUID(), embedded });
     await book(20);
     await book(15);
     assert.equal((await work()).booking.conversionRate, null);
@@ -229,8 +229,9 @@ describe("analytics my work", () => {
       new Date(now.getTime() - 3 * DAY).toISOString(),
     ]);
     await book(1);
+    await book(1, true);
     const { booking } = await work();
-    assert.equal(booking.bookings, 3);
+    assert.equal(booking.bookings, 4);
     assert.equal(booking.uniqueVisitors, 2);
     assert.equal(booking.conversionRate, 0.5);
     assert.equal(booking.viewsSince, new Date(now.getTime() - 3 * DAY).toISOString());

@@ -57,6 +57,7 @@ export type BookingInput = {
   note?: unknown;
   website?: unknown;
   timeZone?: unknown;
+  embedded?: unknown;
 };
 
 export type SlotMonth = {
@@ -80,6 +81,10 @@ export type BookingConfirmation = {
   pageTimeZone: string;
   meetingKind: MeetingKind;
 };
+
+export function bookingIpKey(ip: string) {
+  return digest(ip);
+}
 
 function digest(value: string) {
   return createHmac("sha256", appSecret()).update(value).digest("base64url").slice(0, 32);
@@ -308,6 +313,7 @@ export async function bookSlot(slug: string, input: BookingInput, context: Booki
               providerEventId: details.providerEventId,
               startsAt: details.startsAt,
               page: bookingPath(page.slug),
+              ...(input.embedded === true ? { embedded: true } : {}),
             },
           };
         },

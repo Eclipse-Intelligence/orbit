@@ -227,8 +227,8 @@ export function deduplicateMeetings(
   ];
 }
 
-function deduplicateBookingCreatedMs(activityRows: MeetingActivityRow[]) {
-  const byKey = new Map<string, number>();
+function bookingsMade(activityRows: MeetingActivityRow[]) {
+  const byKey = new Map<string, { createdMs: number; onPage: boolean }>();
   for (const row of activityRows) {
     const source = readString(row.metadata, "source");
     const kind = readString(row.metadata, "kind");
@@ -246,8 +246,8 @@ function deduplicateBookingCreatedMs(activityRows: MeetingActivityRow[]) {
           ? `start:${startsAt}`
           : `row:${row.id}`;
     const existing = byKey.get(key);
-    if (existing === undefined || createdMs < existing) {
-      byKey.set(key, createdMs);
+    if (existing === undefined || createdMs < existing.createdMs) {
+      byKey.set(key, { createdMs, onPage: row.metadata?.embedded !== true });
     }
   }
   return [...byKey.values()];
@@ -533,12 +533,11 @@ export async function getWorkAnalytics(
     }
     const uniqueVisitors = uniqueHashes.size + anonViews;
 
-    const bookingCreatedMs = deduplicateBookingCreatedMs(meetingActivityRows);
     let bookings = 0;
     let previousBookings = 0;
-    let bookingsSinceViews = 0;
-    for (const createdMs of bookingCreatedMs) {
-      if (createdMs >= viewsSinceMs && createdMs <= untilMs) bookingsSinceViews += 1;
+    let pageBookingsSinceViews = 0;
+    for (const { createdMs, onPage } of bookingsMade(meetingActivityRows)) {
+      if (onPage && createdMs >= viewsSinceMs && createdMs <= untilMs) pageBookingsSinceViews += 1;
       if (createdMs >= sinceMs && createdMs <= untilMs) bookings += 1;
       else if (createdMs >= previousSinceMs && createdMs < previousUntilMs) previousBookings += 1;
     }
@@ -578,7 +577,7 @@ export async function getWorkAnalytics(
           uniqueVisitors,
           bookings,
           previousBookings,
-          conversionRate: bookingsSinceViews > uniqueVisitors ? null : ratioOf(bookingsSinceViews, uniqueVisitors),
+          conversionRate: pageBookingsSinceViews > uniqueVisitors ? null : ratioOf(pageBookingsSinceViews, uniqueVisitors),
           viewsSince: viewsSinceMs > sinceMs && firstView ? new Date(viewsSinceMs).toISOString() : null,
         },
         trend: [...trendByBucket.values()],

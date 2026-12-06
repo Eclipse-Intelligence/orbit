@@ -519,7 +519,7 @@ describe("analytics phase 3 (my work and systems)", () => {
   it("computes Systems analytics with private workflows and member/workspace spend scoping", async () => {
     const own = (await getSystemsAnalytics(owner, { range: "30d", member: "me", now })).data;
     assert.equal(own.workflows.scopedToViewerOnly, false);
-    assert.equal(own.workflows.activeCount, 1);
+    assert.equal(own.workflows.activeCount, 2);
     assert.equal(own.workflows.pausedCount, 1);
     assert.equal(own.workflows.runsInPeriod, 4);
     assert.equal(own.workflows.previousRuns, 1);
