@@ -28,6 +28,7 @@ const WORKFLOW_STATUS_LABELS: Record<SystemsAnalytics["workflows"]["rows"][numbe
   active: "Active",
   paused: "Paused",
   draft: "Draft",
+  deleted: "Deleted",
 };
 
 export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
@@ -64,7 +65,10 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
     `${data.workflows.activeCount} active`,
     data.workflows.waitingCount > 0 ? `${data.workflows.waitingCount} waiting` : null,
     data.workflows.failedCount > 0 ? `${data.workflows.failedCount} failed` : null,
+    data.workflows.skippedCount > 0 ? `${data.workflows.skippedCount} skipped` : null,
   ].filter(Boolean);
+
+  const workflowOwnerNote = data.workflows.scopedToViewerOnly ? "Your workflows only" : null;
 
   const spendDetail =
     data.usage.totalCalls > 0
@@ -84,17 +88,17 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
     <div className="flex flex-col gap-6">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiCard
-          label={`Workflow runs (${data.scope.rangeLabel.toLowerCase()})`}
+          label={`${workflowOwnerNote ? "Your workflow runs" : "Workflow runs"} (${data.scope.rangeLabel.toLowerCase()})`}
           value={data.workflows.runsInPeriod.toLocaleString("en-GB")}
           detail={workflowDetailParts.join(" · ") || "No active workflows"}
           delta={runsDelta}
         />
         <KpiCard
-          label="Workflow success rate"
+          label={workflowOwnerNote ? "Your workflow success rate" : "Workflow success rate"}
           value={formatPercent(data.workflows.successRate)}
           detail={
             data.workflows.medianDurationSeconds !== null
-              ? `Median ${formatDurationShort(data.workflows.medianDurationSeconds)}`
+              ? `Median work time ${formatDurationShort(data.workflows.medianDurationSeconds)}`
               : "Completed runs excluding tests"
           }
           delta={successDelta}
@@ -113,7 +117,7 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
           value={data.enrichment.totalLookups.toLocaleString("en-GB")}
           detail={
             data.enrichment.hitRate !== null
-              ? `${formatPercent(data.enrichment.hitRate)} hit rate · ${data.enrichment.foundCount} found`
+              ? `${formatPercent(data.enrichment.hitRate)} hit rate · ${data.enrichment.foundCount} ${data.enrichment.foundCount === 1 ? "hit" : "hits"}`
               : "No enrichment lookups in period"
           }
           delta={hitRateDelta ?? lookupsDelta}
@@ -170,11 +174,14 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
 
       <Panel
         title="Workflow breakdown"
-        caption={
-          data.workflows.scopedToViewerOnly
-            ? "Showing your own workflows (workflow runs are private per member)."
-            : `${data.workflows.activeCount} active · ${data.workflows.pausedCount} paused · ${data.workflows.draftCount} draft`
-        }
+        caption={[
+          workflowOwnerNote,
+          `${data.workflows.activeCount} active`,
+          `${data.workflows.pausedCount} paused`,
+          `${data.workflows.draftCount} draft`,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       >
         {data.workflows.rows.length === 0 ? (
           <p className="caption-style text-subtle py-4 text-center">No workflows yet.</p>
@@ -196,9 +203,13 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
                 {data.workflows.rows.map((row) => (
                   <tr key={row.id} className="hover:bg-surface-hover/50 transition-colors">
                     <td className="ui-style text-foreground py-2 pr-3 font-medium">
-                      <Link href={row.href} className="hover:underline">
-                        {row.name}
-                      </Link>
+                      {row.href ? (
+                        <Link href={row.href} className="hover:underline">
+                          {row.name}
+                        </Link>
+                      ) : (
+                        row.name
+                      )}
                     </td>
                     <td className="caption-style px-2 py-2">
                       <span
@@ -243,19 +254,19 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel
           title="Enrichment by field"
-          caption="Compares total lookups against matches found or verified."
+          caption="A hit is a match found, or an email confirmed valid or invalid."
         >
           <HorizontalComparisonBars
             rows={fieldRows}
             primaryLabel="Lookups"
-            secondaryLabel="Found"
+            secondaryLabel="Hits"
             primaryClass="bg-foreground/20"
             secondaryClass="bg-trend"
             emptyLabel="No enrichment lookups in this period."
           />
         </Panel>
 
-        <Panel title="Enrichment by provider">
+        <Panel title="Enrichment by provider" caption="One lookup can try several providers.">
           {data.enrichment.providers.length === 0 ? (
             <p className="caption-style text-subtle py-4 text-center">No enrichment lookups in this period.</p>
           ) : (
@@ -265,7 +276,7 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
                   <tr className="border-border border-b">
                     <th className="caption-style text-subtle py-2 pr-3 font-medium">Provider</th>
                     <th className="caption-style text-subtle px-2 py-2 text-right font-medium">Lookups</th>
-                    <th className="caption-style text-subtle px-2 py-2 text-right font-medium">Found</th>
+                    <th className="caption-style text-subtle px-2 py-2 text-right font-medium">Hits</th>
                     <th className="caption-style text-subtle px-2 py-2 text-right font-medium">Hit rate</th>
                     <th className="caption-style text-subtle py-2 pl-2 text-right font-medium">Failed</th>
                   </tr>
@@ -343,7 +354,7 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
         </Panel>
 
         <Panel
-          title="AI fields"
+          title="AI fields this month"
           trailing={
             <Link
               href="/settings/ai-fields"
@@ -352,7 +363,7 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
               Configure
             </Link>
           }
-          caption="Workspace-wide monthly counters across the selected period."
+          caption="Whole workspace."
         >
           <div className="flex flex-col gap-3">
             <div className="border-border flex items-baseline justify-between border-b pb-2.5">
@@ -362,7 +373,7 @@ export default function SystemsTab({ data }: { data: SystemsAnalytics }) {
               </span>
             </div>
             <div className="flex items-baseline justify-between">
-              <span className="caption-style text-subtle">AI tasks created</span>
+              <span className="caption-style text-subtle">Web checks run</span>
               <span className="ui-style text-foreground font-medium tabular-nums">
                 {data.aiFields.tasks.toLocaleString("en-GB")}
               </span>

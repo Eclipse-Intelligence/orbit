@@ -89,11 +89,11 @@ describe("analytics phase 2 (campaigns and growth)", () => {
     ).body.company.id;
 
     await admin.query(
-      "update crm.companies set enriched_at = $2, health = 'healthy', created_at = $2 where id = $1",
+      "update crm.companies set enriched_at = $2, brand = '{}'::jsonb, health = 'healthy', created_at = $2 where id = $1",
       [markCo1, agoDays(10)],
     );
     await admin.query(
-      "update crm.companies set enriched_at = $2, health = 'watch', created_at = $3 where id = $1",
+      "update crm.companies set enriched_at = $2, brand = '{}'::jsonb, health = 'watch', created_at = $3 where id = $1",
       [markCo2, agoDays(5), agoDays(40)],
     );
     await admin.query("update crm.companies set created_at = $2 where id = $1", [samCo, agoDays(8)]);
