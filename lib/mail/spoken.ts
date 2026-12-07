@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { findQuote } from "@/lib/ai-fields/conversations";
+import { findQuote } from "@/lib/ai-fields/quotes";
 import { withActor } from "@/lib/crm/context";
 import type { UserActor } from "@/lib/crm/types";
 import { completeJson, windowShare } from "@/lib/llm";
