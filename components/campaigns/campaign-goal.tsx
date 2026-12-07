@@ -10,8 +10,15 @@ import { cn } from "@/lib/utils";
 export default function CampaignGoal({ campaignId, goal, canEdit }: { campaignId: string; goal: string; canEdit: boolean }) {
   const [draft, setDraft] = useState(goal);
   const [saved, setSaved] = useState(goal);
+  const [seen, setSeen] = useState(goal);
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState<{ text: string; error: boolean } | null>(null);
+
+  if (goal !== seen) {
+    setSeen(goal);
+    setSaved(goal);
+    if (draft === saved) setDraft(goal);
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

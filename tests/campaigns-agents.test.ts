@@ -316,6 +316,7 @@ describe("campaigns for the assistant, MCP and the API", () => {
         { action: "pause", campaignId: email },
         { action: "remove", prospectId: nina },
         { action: "set_category", prospectId: nina, category: "Interested" },
+        { action: "set_goal", campaignId: email, goal: "Theirs now" },
         { action: "reply", prospectId: dan, text: "Hello" },
       ]) {
         assert.match(toolError(await runTool(outsider, "campaign_action", args)) ?? "", /not found/i, JSON.stringify(args));
@@ -351,6 +352,8 @@ describe("campaigns for the assistant, MCP and the API", () => {
             assert.ok(acted.error && /^not_found/.test(acted.text), `${actor.type} ${JSON.stringify(args)}: ${acted.text}`);
           }
           if (actor.type === "user") {
+            const goal = await client.call("campaign_action", { action: "set_goal", campaign_id: email, goal: "Theirs now" });
+            assert.ok(goal.error && /^not_found/.test(goal.text), goal.text);
             const reply = await client.call("campaign_reply", { prospect_id: nina, text: "Hello" });
             assert.ok(reply.error && /^not_found/.test(reply.text), reply.text);
           }
@@ -645,6 +648,44 @@ describe("campaigns for the assistant, MCP and the API", () => {
       } finally {
         await client.close();
       }
+    });
+
+    it("sets a campaign's goal from the assistant and a personal token, never a workspace agent", async () => {
+      const goalOf = async () => ((await runTool(owner, "campaigns", { view: "campaign", campaignId: email })) as { campaign: { goal: string } }).campaign.goal;
+      const card = async (args: Record<string, unknown>) => describeAction("campaign_action", args, await recordNames(owner, [args], ["campaign_action"]));
+      const first = { action: "set_goal", campaignId: email, goal: "Book calls with agency owners" };
+      assert.deepEqual(await card(first), { title: "Set the goal for Agency outreach", lines: ["Book calls with agency owners"] });
+      const set = (await runTool(owner, "campaign_action", first)) as { goal: string; campaign: { name: string } };
+      assert.deepEqual([set.goal, set.campaign.name], ["Book calls with agency owners", "Agency outreach"]);
+      assert.equal(await goalOf(), "Book calls with agency owners");
+      assert.deepEqual(await card({ ...first, goal: "Five calls a month" }), { title: "Set the goal for Agency outreach", lines: ["Five calls a month", "Replaces: Book calls with agency owners"] });
+      for (const goal of [null, "", " "]) assert.deepEqual(await card({ ...first, goal }), { title: "Clear the goal for Agency outreach", lines: ["Replaces: Book calls with agency owners"] });
+      assert.deepEqual(await card({ action: "set_goal", campaignId: email }), { title: "Set the goal for Agency outreach", lines: ["Enter a goal."] });
+      assert.match(toolError(await runTool(owner, "campaign_action", { action: "set_goal", campaignId: email })) ?? "", /Enter a goal/);
+      assert.match(toolError(await runTool(owner, "campaign_action", { action: "set_goal", goal: "Calls" })) ?? "", /Pass campaignId/);
+      const agent = (await createAgent(owner.workspaceId, ["crm:read", "campaigns:write"], "Goal agent")).actor;
+      const asAgent = await campaignMcp(agent, { fetchImpl });
+      const asPerson = await campaignMcp(owner, { fetchImpl });
+      try {
+        const refused = await asAgent.call("campaign_action", { action: "set_goal", campaign_id: email, goal: "Agent goal" });
+        assert.ok(refused.error && /^forbidden/.test(refused.text), refused.text);
+        const missing = await asPerson.call("campaign_action", { action: "set_goal", campaign_id: email });
+        assert.ok(missing.error && /Enter a goal/.test(missing.text), missing.text);
+        assert.equal(await goalOf(), "Book calls with agency owners");
+        const changed = await asPerson.call("campaign_action", { action: "set_goal", campaign_id: email, goal: "Five calls a month" });
+        assert.equal(changed.json?.goal, "Five calls a month");
+        await asPerson.call("campaign_action", { action: "set_goal", campaign_id: email, goal: null });
+        assert.equal(await goalOf(), "");
+        await runTool(owner, "campaign_action", first);
+        await runTool(owner, "campaign_action", { ...first, goal: null });
+        assert.equal(await goalOf(), "");
+      } finally {
+        await asAgent.close();
+        await asPerson.close();
+      }
+      const audits = await sql<{ operation: string; goal: string }>("select operation, changes->'after'->>'goal' as goal from crm.audit_events where event_type = 'campaign.goal_changed' and entity_id = $1 order by created_at", [email]);
+      assert.deepEqual(audits.map((row) => row.goal), ["Book calls with agency owners", "Five calls a month", "", "Book calls with agency owners", ""]);
+      assert.ok(audits.every((row) => row.operation === "campaign_set_goal"));
     });
 
     it("shows a card for every change", async () => {
