@@ -2,6 +2,7 @@ import type { ProviderOptions } from "@/lib/campaigns/context";
 import { AGENT_CONVERSATION_LIMIT, listConversations } from "@/lib/campaigns/conversations";
 import { addedLine } from "@/lib/campaigns/format";
 import { removeProspect, setCampaignPaused, setProspectCategory, setProspectPaused, startCampaign } from "@/lib/campaigns/manage";
+import { setCampaignGoal } from "@/lib/campaigns/notes";
 import { addCompanyContacts, addProspects, type AddResult } from "@/lib/campaigns/prospects";
 import { replyToProspect } from "@/lib/campaigns/replies";
 import { compactProgress } from "@/lib/campaigns/progress";
@@ -19,7 +20,7 @@ import { readDateTime } from "@/lib/time";
 export const CAMPAIGN_READS = ["list", "campaign", "prospects", "thread", "activity", "conversations"] as const;
 export type CampaignRead = (typeof CAMPAIGN_READS)[number];
 
-export const CAMPAIGN_ACTIONS = ["add", "start", "pause", "resume", "remove", "set_category", "reply"] as const;
+export const CAMPAIGN_ACTIONS = ["add", "start", "pause", "resume", "remove", "set_category", "set_goal", "reply"] as const;
 export type CampaignActionName = (typeof CAMPAIGN_ACTIONS)[number];
 
 export const NO_LIFT = "Only a person can lift Do not contact, from the person's page or thread in Orbit.";
@@ -47,6 +48,7 @@ export type CampaignActionInput = ProspectTarget & {
   contactIds?: string[] | null;
   companyIds?: string[] | null;
   category?: string | null;
+  goal?: string | null;
   text?: string | null;
   clientKey?: string | null;
 };
@@ -197,6 +199,11 @@ export async function runCampaignAction(actor: Actor, input: CampaignActionInput
       const result = await setProspectCategory(actor, prospectId, input.category, { ...provider, provenance });
       return { ...result, prospectId, campaign: await campaignOfProspect(actor, prospectId) };
     }
+    case "set_goal": {
+      const campaignId = needed(input.campaignId, "campaignId", "Pass campaignId from the list.");
+      const goal = await setCampaignGoal(actor, campaignId, input.goal, { provenance });
+      return { goal, campaign: await campaignSummaryOf(actor, campaignId) };
+    }
     case "reply":
       if (!allowReply) throw new CrmError("forbidden", "Reply with campaign_reply.", 403, { field: "action" });
       return replyInCampaign(actor, input, { ...provider, provenance });
@@ -234,6 +241,7 @@ export async function campaignActionNames(actor: Actor, input: CampaignActionInp
     if (campaign) {
       names[input.campaignId] = campaign.name;
       names[`${input.campaignId}:channel`] = campaign.channel;
+      if (campaign.goal) names[`${input.campaignId}:goal`] = campaign.goal;
       if (campaign.channel === "linkedin" && input.action === "add") {
         const senders = await campaignSenderNames(actor, input.campaignId).catch(() => []);
         if (senders.length > 0) names["add:senders"] = sendsFromLine(senders);

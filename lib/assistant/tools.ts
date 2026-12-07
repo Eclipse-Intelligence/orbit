@@ -34,7 +34,7 @@ import { checkColdEmail, evidenceFrom, playbookFor, proofListFor, senderFirstNam
 import { CAMPAIGN_ACTIONS, CAMPAIGN_READS, campaignActionNames, readCampaigns, runCampaignAction } from "@/lib/campaigns/agent";
 import { connectedProviders } from "@/lib/campaigns/connections";
 import { CAMPAIGN_CATEGORIES } from "@/lib/campaigns/format";
-import { EVENT_KINDS } from "@/lib/campaigns/types";
+import { EVENT_KINDS, GOAL_MAX } from "@/lib/campaigns/types";
 import { brandOrEmpty } from "@/lib/crm/brand";
 import { listProof } from "@/lib/crm/proof";
 import { socialLookup } from "@/lib/social-lookup";
@@ -1852,7 +1852,7 @@ export const TOOL_DOMAINS = {
     ],
   },
   campaigns: {
-    summary: "email and LinkedIn campaigns: stats, prospects, conversations waiting on a reply, threads and who accepted or replied, adding people, pausing, removing, categories and replies",
+    summary: "email and LinkedIn campaigns: stats, prospects, conversations waiting on a reply, threads and who accepted or replied, adding people, pausing, removing, categories, goals and replies",
     tools: ["campaigns", "campaign_action"],
   },
   pipeline: {
@@ -3367,18 +3367,19 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Updating a campaign",
     write: true,
     description:
-      "Change a campaign or a person in one. add puts contactIds (or the people at companyIds) into campaignId, up to 1,000; Orbit fills the campaign's variables and pushes them, and skips anyone it shouldn't contact (Do not contact, customers, open opportunities, people the workspace has written to or met, already in another campaign on that channel) with the reason. start takes campaignId alone and starts a campaign that has never run. pause and resume take campaignId alone for the whole campaign, or a person (prospectId, or contactId with campaignId) on an email campaign. remove takes a person out of a campaign. set_category sets a person's category (category null clears it). reply sends text to a person in their campaign thread, by email or on LinkedIn (channel); read their campaigns view thread first and write the reply to what they last said. A LinkedIn reply goes out as the LinkedIn account's own member, so only they can send it. A reply result with repeated true was sent before and not sent again (its note says when): tell the user that, never report it as a new send. Nothing here lifts Do not contact: only a person can, in Orbit.",
+      "Change a campaign or a person in one. add puts contactIds (or the people at companyIds) into campaignId, up to 1,000; Orbit fills the campaign's variables and pushes them, and skips anyone it shouldn't contact (Do not contact, customers, open opportunities, people the workspace has written to or met, already in another campaign on that channel) with the reason. start takes campaignId alone and starts a campaign that has never run. pause and resume take campaignId alone for the whole campaign, or a person (prospectId, or contactId with campaignId) on an email campaign. remove takes a person out of a campaign. set_category sets a person's category (category null clears it). set_goal sets what campaignId should achieve in plain words (goal, replacing the whole text; an empty string clears it), which campaign reviews judge it against: use it when the user states or agrees a goal, and when you have just created a campaign for them, suggest one from what they told you. A campaign made in Smartlead or HeyReach shows in view list after the next sync; until then, say its goal isn't saved yet. reply sends text to a person in their campaign thread, by email or on LinkedIn (channel); read their campaigns view thread first and write the reply to what they last said. A LinkedIn reply goes out as the LinkedIn account's own member, so only they can send it. A reply result with repeated true was sent before and not sent again (its note says when): tell the user that, never report it as a new send. Nothing here lifts Do not contact: only a person can, in Orbit.",
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: [...CAMPAIGN_ACTIONS], description: "add, start, pause, resume, remove, set_category or reply." },
-        campaignId: idParam("A campaign id from campaigns view list. Needed for add and start, and for pause or resume of a whole campaign."),
+        action: { type: "string", enum: [...CAMPAIGN_ACTIONS], description: "add, start, pause, resume, remove, set_category, set_goal or reply." },
+        campaignId: idParam("A campaign id from campaigns view list. Needed for add, start and set_goal, and for pause or resume of a whole campaign."),
         contactIds: { type: "array", items: { type: "string" }, maxItems: 1000, description: "For add: contact ids to add, up to 1,000." },
         companyIds: { type: "array", items: { type: "string" }, maxItems: 1000, description: "For add, instead of contactIds: add the people at these companies." },
         prospectId: idParam("The person in a campaign, from campaigns view prospects, thread or activity."),
         contactId: idParam("The person's contact id, instead of prospectId; with campaignId or channel to say which campaign."),
         channel: { type: "string", enum: ["email", "linkedin"], description: "For reply: email or linkedin. Defaults to the channel they last wrote on." },
         category: { type: "string", description: `For set_category: for example ${CAMPAIGN_CATEGORIES.join(", ")}, or null to clear it.` },
+        goal: { type: "string", maxLength: GOAL_MAX, description: "For set_goal: the whole goal, plain text. An empty string clears it." },
         text: { type: "string", description: "For reply: the message, plain text." },
       },
       required: ["action"],
@@ -3419,6 +3420,11 @@ const TOOL_LIST: AssistantTool[] = [
         const category = str(args.category);
         return { title: category ? `Set ${person} to ${category}` : `Clear ${person}'s category`, lines: [`In ${inCampaign}`, refusedProspect] };
       }
+      if (action === "set_goal") {
+        const goal = str(args.goal);
+        const current = chatTargetName(name, `${str(args.campaignId)}:goal`, "");
+        return { title: `${goal ? "Set" : "Clear"} the goal for ${campaign}`, lines: [goal, current && `Replaces: ${current}`] };
+      }
       if (action === "reply") {
         const to = chatTargetName(name, "reply:person", "someone Orbit can't find");
         const refused = chatTargetName(name, "reply:refused", "");
@@ -3440,6 +3446,7 @@ const TOOL_LIST: AssistantTool[] = [
           contactId: optionalStr(args.contactId) ?? null,
           channel: optionalStr(args.channel) ?? null,
           category: args.category === null ? null : typeof args.category === "string" ? args.category : undefined,
+          goal: typeof args.goal === "string" ? args.goal : null,
           text: typeof args.text === "string" ? args.text : null,
         },
         { provenance: { operation: `campaign_${str(args.action) || "action"}`, ...provenanceSource() }, allowReply: true },
