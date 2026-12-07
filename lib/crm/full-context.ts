@@ -18,7 +18,7 @@ import type { MailAddress } from "@/lib/mail/types";
 import { proposalForAgent } from "@/lib/proposals/agent";
 import { getDocument } from "@/lib/proposals/documents";
 
-export const FULL_CONTEXT_MODEL = "claude-opus-5-5";
+export const FULL_CONTEXT_MODEL = "anthropic/claude-opus-5-5";
 export const FULL_CONTEXT_TOKENS = 64_000;
 export const CONTEXT_CHARS = 2_200_000;
 const QUERY_MS = 60_000;
