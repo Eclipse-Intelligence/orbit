@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   const auth = cronAuthorization(request.headers.get("authorization"));
   if (auth === "unconfigured") return Response.json({ error: "Set CRON_SECRET to prepare meetings and tasks." }, { status: 503 });
   if (auth === "unauthorized") return Response.json({ error: "Unauthorized." }, { status: 401 });
-  const tasksOnly = new URL(request.url).searchParams.get("only") === "tasks";
-  after(() => runPrepareWorker({ deadline, tasksOnly }));
+  const from = new URL(request.url).searchParams.get("from");
+  after(() => runPrepareWorker({ deadline, from: from === "follow-ups" || from === "tasks" ? from : null }));
   return Response.json({ started: true }, { status: 202 });
 }

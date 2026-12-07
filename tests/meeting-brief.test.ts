@@ -9,10 +9,12 @@ import { listCalendarItems } from "@/lib/crm/calendars";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
 import { withActor } from "@/lib/crm/context";
+import { closeFollowUp } from "@/lib/crm/follow-ups";
 import { contextText, withSourceIds, wholeContext } from "@/lib/crm/full-context";
 import { prepareBriefRequest, prepareBriefsPass, prepareMeetingBrief, prepareUpcomingBriefs, readBriefRequest, readMeetingBrief } from "@/lib/crm/meeting-brief";
-import { withBriefs, withNextBrief } from "@/lib/crm/meeting-brief-store";
+import { withBriefs, withMeetingBriefs } from "@/lib/crm/meeting-brief-store";
 import { runPrepareWorker } from "@/lib/crm/prepare-worker";
+import { createTask } from "@/lib/crm/tasks";
 import { createOpportunity, listPipeline } from "@/lib/crm/opportunities";
 import { createProof } from "@/lib/crm/proof";
 import { scopesForRole } from "@/lib/crm/scopes";
@@ -164,7 +166,7 @@ describe("what gets a brief", () => {
     const known = await event();
     const unknown = await event({ attendees: JSON.stringify([{ name: "New Person", email: "new@elsewhere.test" }]) });
     const organiser = await event({ attendees: "[]", organizer: JSON.stringify({ name: "New Person", email: "new@elsewhere.test" }) });
-    for (const id of [known, unknown, organiser]) assert.deepEqual(await offered(id), { id, ready: false });
+    for (const id of [known, unknown, organiser]) assert.deepEqual(await offered(id), { id, ready: false, after: false });
   });
 
   it("offers none for anything else", async () => {
@@ -199,19 +201,21 @@ describe("what gets a brief", () => {
     assert.ok(copy.brief);
     await prepared(second);
     assert.deepEqual(await sql("select event_id from crm.meeting_briefs"), [{ event_id: first }]);
-    assert.deepEqual(await offered(second), { id: second, ready: true });
+    assert.deepEqual(await offered(second), { id: second, ready: true, after: false });
     await sql("update crm.calendar_events set response_status = 'declined' where id = $1", [first]);
     await sql("update crm.calendar_events set response_status = 'accepted' where id = $1", [second]);
     assert.ok((await readMeetingBrief(mark, second)).brief, "the copy they accepted still opens it");
     const base = { subject: "x", startsAt: "a", endsAt: "b", icalUid: "twin", alsoIn: [], canCancel: false, granolaHref: null };
-    assert.deepEqual(mergeDuplicateEvents([{ ...base, calendarId: "1", brief: { id: "1", ready: false } }, { ...base, calendarId: "2", brief: { id: "2", ready: true } }])[0].brief, { id: "2", ready: true });
+    const merged = (one: boolean[], two: boolean[]) =>
+      mergeDuplicateEvents([one, two].map(([ready, done], index) => ({ ...base, calendarId: `${index}`, brief: { id: `${index}`, ready, after: done } })))[0].brief?.id;
+    assert.deepEqual([merged([false, false], [true, false]), merged([true, false], [false, false]), merged([true, false], [false, true])], ["1", "0", "1"]);
   });
 
   it("gives the next meeting on a contact its brief", async () => {
     const id = await event({ contact_ids: [sarah] });
-    const meetings = await withNextBrief(mark, await getMeetings(mark, { contactId: sarah }));
-    assert.deepEqual(meetings.nextBrief, { id, ready: false });
-    assert.equal((await withNextBrief(sam, await getMeetings(sam, { contactId: sarah }))).nextBrief, null);
+    const meetings = await withMeetingBriefs(mark, await getMeetings(mark, { contactId: sarah }));
+    assert.deepEqual(meetings.nextBrief, { id, ready: false, after: false });
+    assert.equal((await withMeetingBriefs(sam, await getMeetings(sam, { contactId: sarah }))).nextBrief, null);
   });
 
   useServerlessPool();
@@ -719,24 +723,30 @@ describe("the automatic run", () => {
 
   it("gives each pass its own chance and never chains without progress", async () => {
     const none = { prepared: 0, fresh: 0, failed: 0, more: false };
-    const worker = async (options: { deadline: number; tasksOnly?: boolean }, briefs: () => Promise<typeof none>, tasks: () => Promise<typeof none>) => {
+    type Step = () => Promise<typeof none>;
+    const idle: Step = async () => none;
+    const worker = async (options: Parameters<typeof runPrepareWorker>[0], briefs: Step, followUps: Step, tasks: Step) => {
       const log: string[] = [];
       await runPrepareWorker(options, {
         briefs: async () => (log.push("briefs"), briefs()),
+        followUps: async () => (log.push("follow-ups"), followUps()),
         tasks: async () => (log.push("tasks"), tasks()),
-        start: async (next) => (log.push(next?.tasksOnly ? "start tasks" : "start"), true),
+        start: async (next) => (log.push(`start ${next?.from ?? "all"}`), true),
       });
       return log;
     };
-    const fails = async () => {
+    const fails: Step = async () => {
       throw new Error("broken");
     };
+    const more: Step = async () => ({ ...none, prepared: 1, more: true });
     const soon = Date.now() + 1_000;
-    assert.deepEqual(await worker({ deadline: far() }, fails, async () => none), ["briefs", "tasks"]);
-    assert.deepEqual(await worker({ deadline: soon }, fails, fails), ["briefs", "tasks", "start tasks"]);
-    assert.deepEqual(await worker({ deadline: soon }, async () => ({ ...none, prepared: 1, more: true }), async () => none), ["briefs", "tasks", "start"]);
-    assert.deepEqual(await worker({ deadline: soon, tasksOnly: true }, fails, fails), ["tasks"]);
-    assert.deepEqual(await worker({ deadline: soon, tasksOnly: true }, fails, async () => ({ ...none, prepared: 1, more: true })), ["tasks", "start tasks"]);
+    assert.deepEqual(await worker({ deadline: far() }, fails, fails, idle), ["briefs", "follow-ups", "tasks"]);
+    assert.deepEqual(await worker({ deadline: soon }, more, idle, idle), ["briefs", "start all"]);
+    assert.deepEqual(await worker({ deadline: soon }, fails, idle, idle), ["briefs", "start follow-ups"]);
+    assert.deepEqual(await worker({ deadline: soon, from: "follow-ups" }, idle, more, idle), ["follow-ups", "start follow-ups"]);
+    assert.deepEqual(await worker({ deadline: soon, from: "follow-ups" }, idle, fails, idle), ["follow-ups", "start tasks"]);
+    assert.deepEqual(await worker({ deadline: soon, from: "tasks" }, idle, idle, more), ["tasks", "start tasks"]);
+    assert.deepEqual(await worker({ deadline: soon, from: "tasks" }, idle, idle, fails), ["tasks"]);
   });
 
   it("never prepares the same meeting twice at once", async () => {
@@ -814,6 +824,109 @@ describe("the reminder before a meeting", () => {
     assert.ok(url("Away").startsWith(`/open?workspace=${other.id}&to=${encodeURIComponent("/calendar?date=")}`) && url("Away").endsWith(id));
     assert.equal(url("Plain"), `/open?workspace=${home.workspaceId}&to=%2Fcalendar`);
     assert.equal(url("Declined"), join);
+    await sql("delete from crm.workspace_members where workspace_id = $1", [other.id]);
+  });
+
+  useServerlessPool();
+});
+
+describe("after the call", () => {
+  const start = () => new Date(Date.now() - 2 * HOUR);
+
+  async function call(at: Date, values: { user?: UserActor; draft?: boolean; taskIds?: string[]; status?: string; summary?: string } = {}) {
+    counter += 1;
+    const user = values.user ?? mark;
+    const id = (await createActivity(mark, { type: "meeting", title: "Scope review", contactId: sarah, companyId: company, occurredAt: at.toISOString() })).body.activity.id;
+    const items = (values.taskIds ?? []).map((taskId) => ({ id: taskId, title: "x", status: "accepted", taskId }));
+    await sql("insert into crm.call_insights (workspace_id, activity_id, contact_id, company_id, source, transcript, summary, status, action_items) values ($1, $2, $3, $4, 'granola', 'Sarah Cole: Leeds.', $5, $6, $7::jsonb)", [mark.workspaceId, id, sarah, company, values.summary ?? "They'll start with Leeds.", values.status ?? "ready", JSON.stringify(items)]);
+    if (values.draft) {
+      await sql(
+        `insert into crm.follow_up_suggestions (workspace_id, user_id, activity_id, company_id, source, external_id, call_at, person_name, person_email, recipients, subject, body)
+         values ($1, $2, $3, $4, 'granola', $5, $6, 'Sarah Cole', $7, $8::jsonb, 'Starting with Leeds', 'Hi Sarah and Daniel')`,
+        [mark.workspaceId, user.userId, id, company, `after-${counter}`, at, SARAH.email, JSON.stringify([SARAH, DANIEL].map((person) => ({ name: person.name, address: person.email })))],
+      );
+    }
+    return id;
+  }
+
+  const linked = (at: Date, values: Record<string, unknown> = {}) => event({ contact_ids: [sarah], company_ids: [company], ...values }, at);
+  const refs = async (id: string) => {
+    const items = await listCalendarItems(mark, { start: new Date(Date.now() - 48 * HOUR), end: new Date(Date.now() + 48 * HOUR) });
+    return (await withBriefs(mark, items, Date.now())).find((item) => item.id === id)?.brief ?? null;
+  };
+
+  beforeEach(async () => {
+    await sql("delete from crm.activities where title = 'Scope review'");
+  });
+
+  it("shows the notes, the whole draft and the tasks the person can see", async () => {
+    const at = start();
+    const id = await linked(at);
+    const mine = (await createTask(mark, { title: "Send the revised proposal", companyId: company, dueDate: "2027-01-15" })).body.task.id;
+    const hidden = (await createTask(sam, { title: "Sam's own task", companyId: company })).body.task.id;
+    const activity = await call(at, { draft: true, taskIds: [mine, hidden] });
+    const { after: shown, brief, canPrepare } = await readMeetingBrief(mark, id);
+    assert.deepEqual([brief, canPrepare], [null, false]);
+    assert.equal(shown?.summary, "They'll start with Leeds.");
+    assert.deepEqual(shown?.notes, { label: "Open call notes", at: null, href: `/contacts/${sarah}#activity-${activity}` });
+    assert.deepEqual(shown?.followUp && { ...shown.followUp, id: "" }, { id: "", to: [{ name: "Sarah Cole", address: SARAH.email }, { name: "Daniel Price", address: DANIEL.email }], subject: "Starting with Leeds", body: "Hi Sarah and Daniel" });
+    assert.deepEqual(shown?.tasks.map((task) => task.title), ["Send the revised proposal"]);
+    assert.deepEqual(await refs(id), { id, ready: false, after: true });
+    const meetings = await withMeetingBriefs(mark, await getMeetings(mark, { contactId: sarah }));
+    assert.deepEqual(meetings.recent.map((meeting) => meeting.brief), [{ id, ready: false, after: true }]);
+    await closeFollowUp(mark, shown!.followUp!.id, "dismissed");
+    assert.equal((await readMeetingBrief(mark, id)).after?.followUp, null);
+  });
+
+  it("keeps the brief beside it", async () => {
+    const at = new Date(Date.now() + HOUR);
+    const id = await linked(at);
+    await prepared(id);
+    const past = start();
+    await sql("update crm.calendar_events set starts_at = $2, ends_at = $3 where id = $1", [id, past, new Date(past.getTime() + HOUR / 2)]);
+    await call(past);
+    const view = await readMeetingBrief(mark, id);
+    assert.ok(view.brief && view.after);
+    assert.deepEqual([view.after.followUp, view.after.tasks], [null, []]);
+  });
+
+  it("never shows a colleague's draft for a meeting both had", async () => {
+    const at = start();
+    const id = await linked(at);
+    await call(at, { draft: true, user: sam });
+    assert.equal((await readMeetingBrief(mark, id)).after?.followUp, null);
+    assert.equal((await readBriefRequest(sam, { eventId: id })).status, 404);
+  });
+
+  it("needs notes that are ready and belong to this meeting", async () => {
+    const at = start();
+    const id = await linked(at);
+    await call(at, { status: "pending" });
+    assert.equal(await refs(id), null);
+    await call(new Date(at.getTime() - HOUR));
+    assert.equal(await refs(id), null, "an earlier call");
+    const next = await linked(new Date(at.getTime() + HOUR / 2));
+    await call(new Date(at.getTime() + HOUR / 2 + 60_000), { summary: "The second one." });
+    assert.equal(await refs(id), null, "the meeting straight after");
+    assert.equal((await readMeetingBrief(mark, next)).after?.summary, "The second one.");
+    const future = await linked(new Date(Date.now() + 10 * 60_000));
+    await call(new Date(Date.now() - 60_000));
+    assert.deepEqual(await refs(future), { id: future, ready: false, after: false });
+  });
+
+  it("reads only the meeting's own workspace, and links back to it", async () => {
+    const other = await createWorkspace(mark, { name: "Third" });
+    const home = (await workspaceActors(mark))[0];
+    const at = start();
+    const id = await linked(at);
+    await call(at, { draft: true });
+    await sql("update crm.calendar_events set workspace_id = $2 where id = $1", [id, other.id]);
+    assert.equal((await readMeetingBrief(home, id)).after, null);
+    await sql("update crm.calendar_events set workspace_id = $2 where id = $1", [id, home.workspaceId]);
+    const there = (await workspaceActors(mark)).find((actor) => actor.workspaceId === other.id)!;
+    const shown = (await readMeetingBrief(there, id)).after;
+    assert.ok(shown?.followUp);
+    assert.ok(shown.notes.href?.startsWith(`/open?workspace=${home.workspaceId}&to=`));
     await sql("delete from crm.workspace_members where workspace_id = $1", [other.id]);
   });
 

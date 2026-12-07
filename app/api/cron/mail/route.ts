@@ -1,5 +1,5 @@
 import { backgroundTargets } from "@/lib/crm/conversations";
-import { followUpCallsAcross } from "@/lib/crm/follow-ups";
+import { settleFollowUpsAcross } from "@/lib/crm/follow-ups";
 import { cronAuthorization } from "@/lib/crm/scheduler";
 import { startMorningPass } from "@/lib/crm/task-prepare";
 import { processDueMail } from "@/lib/mail/due";
@@ -41,7 +41,7 @@ async function handle(request: Request) {
         const within = (ms: number) => Math.min(turnEnd, Date.now() + ms);
         await processDueMail(actor, { deadline: within(30_000) }).catch((error) => console.error("Due mail failed", error));
         await prepareMail(actor, { deadline: turnEnd }).catch((error) => console.error("Preparing mail failed", error));
-        await followUpCallsAcross(actor, { deadline: within(30_000) }).catch((error) => console.error("Call follow-ups failed", error));
+        await settleFollowUpsAcross(actor).catch((error) => console.error("Settling call follow-ups failed", error));
         await readInviteReplies(actor, { deadline: within(20_000) }).catch((error) => console.error("Invite replies failed", error));
         await classifyCapture(actor, { deadline: within(30_000) }).catch((error) =>
           console.error("Sorting Capture email failed", error instanceof Error ? error.message : error),

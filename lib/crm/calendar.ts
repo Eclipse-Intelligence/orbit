@@ -100,6 +100,7 @@ export type Meeting = {
   organizer: CalendarPerson | null;
   attendeeCount: number;
   granolaActivityId: string | null;
+  brief?: BriefRef | null;
 };
 
 export type MeetingsSummary = {

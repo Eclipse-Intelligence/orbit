@@ -2,33 +2,34 @@ import { z } from "zod";
 import { quoteRange } from "@/lib/ai-fields/quotes";
 import { brandOrEmpty, brandWriterNote } from "@/lib/crm/brand";
 import { withActor } from "@/lib/crm/context";
+import { UNTRUSTED } from "@/lib/crm/email-draft";
 import { CrmError, notFound, notSetUp } from "@/lib/crm/errors";
+import { followUpForCallInDb } from "@/lib/crm/follow-ups";
 import { FULL_CONTEXT_MODEL, FULL_CONTEXT_TOKENS, fullContext, withSourceIds, withWholeContext, type CitedSource, type ContextSection } from "@/lib/crm/full-context";
+import { companyHref, contactHref } from "@/lib/crm/hrefs";
 import { unbriefedBetween, briefableMeeting, currentBasis, isStale, type BriefableMeeting, type CurrentBasis, type Guest, type GuestRecord } from "@/lib/crm/meeting-brief-store";
+import { callsOfMeetingsInDb } from "@/lib/crm/meeting-calls";
 import { normalizeCompanyName } from "@/lib/crm/normalize";
 import { aboutWriterNote, getPersonalContext } from "@/lib/crm/personal-context";
 import { assertScope, hasScope } from "@/lib/crm/scopes";
 import {
   aiReady,
   CLAIM_SECONDS,
-  inTurn,
-  morningTargets,
+  everyoneInTurn,
   ON_DEMAND_MS,
   prepareAllowed,
   STEP_MS,
   taskPrepareSettings,
-  UNTRUSTED,
   WRITE_MS,
-  type MorningPass,
   type MorningReport,
-  type MorningTarget,
+  type PassOptions,
 } from "@/lib/crm/task-prepare";
 import type { UserActor } from "@/lib/crm/types";
 import { actorForWorkspace } from "@/lib/crm/workspaces";
 import { completeJson, LlmError } from "@/lib/llm";
 import { clean, today } from "@/lib/mail/ai";
 import { mailFullWhen, visibleText } from "@/lib/mail/format";
-import type { BriefContent, BriefPerson, BriefSource, MeetingBriefView } from "@/lib/meeting-brief";
+import type { BriefContent, BriefPerson, BriefSource, MeetingAfter, MeetingBriefView } from "@/lib/meeting-brief";
 import { mindcaseConfigured } from "@/lib/mindcase";
 import { openLink, safeOpenTarget } from "@/lib/open-link";
 import { socialLookup } from "@/lib/social-lookup";
@@ -515,8 +516,38 @@ function shownContent(viewer: UserActor, meeting: BriefableMeeting, content: Bri
   };
 }
 
-function viewOf(viewer: UserActor, meeting: BriefableMeeting, brief: { content: BriefContent; preparedAt: Date; stale: boolean } | null): MeetingBriefView {
+async function readAfter(viewer: UserActor, meeting: BriefableMeeting): Promise<MeetingAfter | null> {
+  const actor = await actorForWorkspace(viewer, meeting.workspaceId);
+  return withActor(actor, async (db) => {
+    const activityId = (await callsOfMeetingsInDb(db, actor, [meeting.id])).get(meeting.id);
+    if (!activityId) return null;
+    const call = (
+      await db.query<{ summary: string | null; ready_at: Date; contact_id: string | null; company_id: string | null; task_ids: string[] }>(
+        `select ci.summary, coalesce((select min(e.created_at) from crm.audit_events e
+             where e.workspace_id = ci.workspace_id and e.entity_type = 'call_insight' and e.entity_id = ci.id and e.event_type = 'call_summary.ready'), ci.updated_at) as ready_at,
+           a.contact_id, a.company_id, array(select item ->> 'taskId' from jsonb_array_elements(ci.action_items) item where item ->> 'taskId' is not null) as task_ids
+         from crm.call_insights ci join crm.activities a on a.id = ci.activity_id where ci.activity_id = $1`,
+        [activityId],
+      )
+    ).rows[0];
+    const tasks = await db.query<{ id: string; title: string; due_at: Date | null }>(
+      "select id, title, due_at from crm.tasks where workspace_id = $1 and id::text = any($2::text[]) and archived_at is null order by due_at nulls last, created_at, id",
+      [actor.workspaceId, call.task_ids],
+    );
+    const page = call.contact_id ? contactHref(call.contact_id) : call.company_id ? companyHref(call.company_id) : null;
+    return {
+      notesReadyAt: call.ready_at.toISOString(),
+      summary: call.summary,
+      notes: linkFor(viewer, meeting, { label: "Open call notes", at: null, href: page && `${page}#activity-${activityId}` }),
+      followUp: await followUpForCallInDb(db, actor, activityId),
+      tasks: tasks.rows.map((task) => ({ id: task.id, title: task.title, dueAt: task.due_at?.toISOString() ?? null })),
+    };
+  });
+}
+
+async function viewOf(viewer: UserActor, meeting: BriefableMeeting, brief: { content: BriefContent; preparedAt: Date; stale: boolean } | null): Promise<MeetingBriefView> {
   return {
+    after: await readAfter(viewer, meeting),
     meeting: { id: meeting.id, subject: meeting.subject, startsAt: meeting.startsAt.toISOString(), joinUrl: meeting.joinUrl },
     canPrepare: meeting.endsAt.getTime() > Date.now(),
     brief: brief && { content: shownContent(viewer, meeting, brief.content), preparedAt: brief.preparedAt.toISOString(), stale: brief.stale },
@@ -546,7 +577,7 @@ export async function prepareMeetingBrief(viewer: UserActor, eventId: string, op
   try {
     const current = await currentBasis(actor, meeting);
     const content = await writeBrief(actor, meeting, current, { deadline, fetchImpl: options.fetchImpl });
-    return viewOf(viewer, meeting, { content, preparedAt: await store(actor, meeting, current, content), stale: false });
+    return await viewOf(viewer, meeting, { content, preparedAt: await store(actor, meeting, current, content), stale: false });
   } catch (error) {
     await release(actor, meeting);
     throw error;
@@ -608,19 +639,6 @@ export async function prepareUpcomingBriefs(actors: UserActor[], options: RunOpt
   return report;
 }
 
-export async function prepareBriefsPass(options: RunOptions & { now?: Date; targets?: MorningTarget[] }): Promise<MorningPass> {
-  const total: MorningPass = { prepared: 0, fresh: 0, failed: 0, more: false };
-  for (const target of inTurn(options.targets ?? (await morningTargets()), options.now)) {
-    if (options.deadline - Date.now() < STEP_MS) break;
-    try {
-      const report = await prepareUpcomingBriefs(target.actors, options);
-      total.prepared += report.prepared;
-      total.fresh += report.fresh;
-      total.failed += report.failed;
-    } catch (error) {
-      console.error("Preparing meeting briefs failed", error instanceof Error ? error.message : error);
-    }
-  }
-  total.more = total.prepared > 0 && options.deadline - Date.now() < STEP_MS;
-  return total;
+export function prepareBriefsPass(options: PassOptions) {
+  return everyoneInTurn(options, "Preparing meeting briefs failed", (target) => prepareUpcomingBriefs(target.actors, options));
 }
