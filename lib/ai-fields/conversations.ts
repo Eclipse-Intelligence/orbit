@@ -16,7 +16,7 @@ import { findQuote, QUOTE_MIN_WORDS } from "@/lib/ai-fields/quotes";
 import type { AiFieldObject, AiFieldRead } from "@/lib/ai-fields/types";
 
 const PROVENANCE: Provenance = { operation: "ai_field", source: "conversations", automatic: true };
-export const CONVERSATION_MODEL = "claude-opus-5-5";
+export const CONVERSATION_MODEL = "anthropic/claude-opus-5-5";
 const DRAIN_BUDGET_MS = 180_000;
 const CHECK_NOW_MS = 130_000;
 const MODEL_TIMEOUT_MS = 60_000;
