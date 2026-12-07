@@ -105,25 +105,27 @@ export default function MeetingsCard({
         </p>
       )}
       {next && (
-        <div className="flex flex-col gap-1">
-          <p className="text-[14px] leading-5">
-            <span className="text-subtle">Next: </span>
-            {formatMeetingWhen(next.startsAt, next.isAllDay)} · {meetingTitle(next)}
-            {next.joinUrl && !brief && (
-              <>
-                {" ("}
-                <a href={next.joinUrl} target="_blank" rel="noreferrer" className={LINK}>
-                  Join
-                </a>
-                {")"}
-              </>
+        <div className={cn("flex flex-col", brief ? "gap-3.5" : "gap-1")}>
+          <div className="flex flex-col gap-1">
+            <p className="text-[14px] leading-5">
+              <span className="text-subtle">Next: </span>
+              {formatMeetingWhen(next.startsAt, next.isAllDay)} · {meetingTitle(next)}
+              {next.joinUrl && !brief && (
+                <>
+                  {" ("}
+                  <a href={next.joinUrl} target="_blank" rel="noreferrer" className={LINK}>
+                    Join
+                  </a>
+                  {")"}
+                </>
+              )}
+            </p>
+            {peopleLine(next) && (
+              <span className="caption-style text-subtle">{peopleLine(next)}</span>
             )}
-          </p>
-          {peopleLine(next) && (
-            <span className="caption-style text-subtle">{peopleLine(next)}</span>
-          )}
+          </div>
           {brief && (
-            <div className="flex flex-wrap items-center gap-2 py-1.5 [@media(pointer:coarse)]:gap-4">
+            <div className="flex flex-wrap items-center gap-2 [@media(pointer:coarse)]:gap-4">
               <BriefButton meeting={{ id: brief.id, subject: next.subject, startsAt: next.startsAt, joinUrl: next.joinUrl }} />
               {next.joinUrl && (
                 <a href={next.joinUrl} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "hit")}>

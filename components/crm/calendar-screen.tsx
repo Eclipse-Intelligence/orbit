@@ -310,7 +310,7 @@ export default function CalendarScreen({
     const url = new URL(window.location.href);
     if (!url.searchParams.has("brief")) return;
     url.searchParams.delete("brief");
-    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
+    window.history.replaceState(null, "", `${url.pathname}${url.search}`);
   }, []);
   const [inviting, setInviting] = useState<{
     prefill: InvitePrefill;

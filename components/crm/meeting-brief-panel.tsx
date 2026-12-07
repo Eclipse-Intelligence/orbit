@@ -24,7 +24,7 @@ export function BriefButton({ meeting }: { meeting: BriefMeeting }) {
   const show = useMeetingBriefs((state) => state.show);
   return (
     <Button variant="secondary" size="sm" className="hit" onClick={(event) => show({ id: meeting.id, meeting, openers: openersOf(event.currentTarget, meeting.id) })}>
-      <SparkleIcon aria-hidden className="size-3 text-(--tag-purple-text)" />
+      <SparkleIcon aria-hidden className="size-3.5 text-(--tag-purple-text)" />
       Brief
     </Button>
   );
@@ -34,6 +34,14 @@ function Source({ source, who = null, onFollow }: { source: BriefSource; who?: s
   const label = sourceLabel(source, who);
   if (!source.href) return <span className="caption-style text-subtle">{label}</span>;
   const outside = /^https?:/.test(source.href);
+  const style = "caption-style text-subtle hover:text-foreground hit self-start font-normal whitespace-normal decoration-white/25";
+  if (source.href.startsWith("/open?")) {
+    return (
+      <a href={source.href} onClick={onFollow} className={cn(buttonVariants({ variant: "link", size: "none" }), style)}>
+        {label}
+      </a>
+    );
+  }
   return (
     <Button
       variant="link"
@@ -41,7 +49,7 @@ function Source({ source, who = null, onFollow }: { source: BriefSource; who?: s
       href={source.href}
       target={outside ? "_blank" : undefined}
       onClick={outside ? undefined : onFollow}
-      className="caption-style text-subtle hover:text-foreground hit self-start font-normal whitespace-normal decoration-white/25"
+      className={style}
     >
       {label}
     </Button>
@@ -129,6 +137,7 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
   const open = useMeetingBriefs((state) => state.open);
   const entry = useMeetingBriefs((state) => briefEntry(state.entries, state.open?.id ?? ""));
   const close = useMeetingBriefs((state) => state.close);
+  const load = useMeetingBriefs((state) => state.load);
   const prepare = useMeetingBriefs((state) => state.prepare);
   const leaving = useRef(false);
   const openers = useRef<HTMLElement[]>([]);
@@ -194,7 +203,7 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4">
           <section className="flex flex-col gap-3 p-5 shadow-[inset_0_-1px_0_var(--border)] max-md:p-4">
             {meeting && (
-              <div className="flex flex-col gap-1">
+              <div>
                 <h3 className="h1-style leading-[1.3] [overflow-wrap:anywhere]">{title}</h3>
                 <p className="caption-style text-subtle">
                   {formatMeetingWhen(meeting.startsAt)}
@@ -207,7 +216,7 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
             {offer && (
               <div className="flex">
                 <Button variant="secondary" size="sm" className="hit" disabled={entry.preparing} aria-busy={entry.preparing || undefined} onClick={() => open && void prepare(open.id)}>
-                  <SparkleIcon aria-hidden className="size-3 text-(--tag-purple-text)" />
+                  <SparkleIcon aria-hidden className="size-3.5 text-(--tag-purple-text)" />
                   {entry.preparing ? "Preparing…" : brief ? "Prepare again" : "Prepare"}
                 </Button>
               </div>
@@ -216,6 +225,13 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
               <p role="alert" className="caption-style text-danger">
                 {entry.error}
               </p>
+            )}
+            {!view && entry.error && (
+              <div className="flex">
+                <Button variant="secondary" size="sm" className="hit" onClick={() => open && void load(open.id)}>
+                  Try again
+                </Button>
+              </div>
             )}
             {!view && entry.loading && (
               <p role="status" className="caption-style text-subtle">
