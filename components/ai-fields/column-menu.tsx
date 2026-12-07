@@ -66,7 +66,7 @@ export function AiColumnHeader({
             open && "bg-white/6",
           )}
         >
-          <AiMark />
+          <AiMark field={field} />
           {field.label}
           <ChevronDownIcon
             aria-hidden

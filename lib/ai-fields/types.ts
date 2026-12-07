@@ -1,4 +1,4 @@
-import { formatDateLabel } from "@/lib/date-input";
+import { parseDateValue } from "@/lib/date-input";
 
 export const AI_FIELD_KINDS = ["yes_no", "number", "text", "pick", "date"] as const;
 export type AiFieldKind = (typeof AI_FIELD_KINDS)[number];
@@ -24,6 +24,17 @@ export const AI_FIELD_KIND_LABELS: Record<AiFieldKind, string> = {
   text: "Short text",
   pick: "Pick from list",
   date: "Date",
+};
+
+export const AI_FIELD_READ_LABELS: Record<AiFieldRead, string> = {
+  calls: "Calls",
+  notes: "Notes and meetings",
+  campaigns: "Campaign replies",
+};
+
+export const AI_FIELD_OBJECT_LABELS: Record<AiFieldObject, string> = {
+  company: "Companies",
+  opportunity: "Opportunities",
 };
 
 export const AI_FIELD_REFRESH_LABELS: Record<AiFieldRefresh, string> = {
@@ -75,6 +86,8 @@ export function setByText(name: string | null | undefined) {
 
 export type AiSource = { title: string | null; url: string };
 
+export type AiConversation = { label: "Call" | "Meeting" | "Note" | "Campaign"; at: string | null; activityId: string | null; prospectId: string | null };
+
 export type AiWebAnswer = {
   state: "answered" | "unknown";
   value: AiValue;
@@ -87,7 +100,8 @@ export type AiWebAnswer = {
 
 export type AiAnswer = AiCell & {
   fieldId: string;
-  companyId: string;
+  recordId: string;
+  conversation: AiConversation | null;
   likelihood: number | null;
   confidence: "high" | "medium" | "low" | null;
   reason: string | null;
@@ -104,11 +118,18 @@ export type AiFieldStats = { fieldId: string; total: number; answered: number; c
 
 export type CompanyView = { id: string; name: string; params: string; createdAt: string };
 
+function dayText(value: string) {
+  const date = parseDateValue(value);
+  if (!date) return "";
+  const thisYear = date.getFullYear() === new Date().getFullYear();
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", ...(thisYear ? {} : { year: "numeric" }) }).format(date);
+}
+
 export function displayAiValue(field: Pick<AiField, "kind">, value: AiValue): string {
   if (value === null || value === undefined) return "";
   if (field.kind === "yes_no") return value === true ? "Yes" : value === false ? "No" : "";
   if (field.kind === "number") return typeof value === "number" ? value.toLocaleString("en-GB", { maximumFractionDigits: 2 }) : String(value);
-  if (field.kind === "date") return typeof value === "string" ? formatDateLabel(value) : "";
+  if (field.kind === "date") return typeof value === "string" ? dayText(value) : "";
   if (Array.isArray(value)) return value.join(", ");
   return String(value);
 }

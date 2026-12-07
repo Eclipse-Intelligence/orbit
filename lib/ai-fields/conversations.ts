@@ -2,26 +2,29 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { withActor } from "@/lib/crm/context";
 import { memberActor } from "@/lib/crm/conversations";
-import type { Provenance, UserActor, WorkspaceRole } from "@/lib/crm/types";
+import { CrmError, notFound } from "@/lib/crm/errors";
+import { isUuid } from "@/lib/crm/mutate";
+import type { Actor, Provenance, UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { parseDateValue } from "@/lib/date-input";
 import { query, type Db } from "@/lib/db/pool";
 import { completeJson, LlmError, MODEL_WINDOW_CHARS } from "@/lib/llm";
 import { stripQuoted } from "@/lib/mail/format";
 import { dayKeyIn, appTimeZone } from "@/lib/time";
 import { recordAnswerChange } from "@/lib/ai-fields/answers";
-import { answerTable, readField, readFields, type StoredField } from "@/lib/ai-fields/fields";
-import type { AiFieldRead } from "@/lib/ai-fields/types";
+import { answerTable, assertFieldAdmin, readField, readFields, type StoredField } from "@/lib/ai-fields/fields";
+import { findQuote, QUOTE_MIN_WORDS } from "@/lib/ai-fields/quotes";
+import type { AiFieldObject, AiFieldRead } from "@/lib/ai-fields/types";
 
 const PROVENANCE: Provenance = { operation: "ai_field", source: "conversations", automatic: true };
 export const CONVERSATION_MODEL = "claude-opus-5-5";
 const DRAIN_BUDGET_MS = 180_000;
+const CHECK_NOW_MS = 130_000;
 const MODEL_TIMEOUT_MS = 60_000;
 const MODEL_MIN_MS = MODEL_TIMEOUT_MS + 5_000;
 const RETRY_SECONDS = [60, 300, 900, 3600, 21_600];
 const FAILURES_IN_A_ROW = 3;
+const SHOW_FAILURE_AFTER = 3;
 const CHECK_AGAIN = ".again";
-const QUOTE_MIN_WORDS = 3;
-const QUOTE_MAX = 600;
 const TEXT_MAX = 300;
 
 export type ConversationSource = {
@@ -86,40 +89,6 @@ export function definitionOf(field: Pick<StoredField, "question" | "kind" | "opt
 
 function basisOf(field: StoredField, sources: ConversationSource[]) {
   return `${definitionOf(field)}.${digest(sources.map((source) => [source.id, source.at.toISOString(), source.text]))}`;
-}
-
-function simplified(text: string) {
-  let plain = "";
-  const positions: number[] = [];
-  let gap = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index];
-    if (/['’]/.test(character)) continue;
-    if (!/[\p{L}\p{N}]/u.test(character)) {
-      gap = plain.length > 0;
-      continue;
-    }
-    if (gap) {
-      plain += " ";
-      positions.push(index);
-      gap = false;
-    }
-    for (const lower of character.toLowerCase()) {
-      plain += lower;
-      positions.push(index);
-    }
-  }
-  return { plain, positions };
-}
-
-export function findQuote(text: string, quote: string) {
-  const wanted = simplified(quote).plain;
-  if (wanted.split(" ").length < QUOTE_MIN_WORDS) return null;
-  const { plain, positions } = simplified(text);
-  const at = ` ${plain} `.indexOf(` ${wanted} `);
-  if (at < 0) return null;
-  const found = text.slice(positions[at], positions[at + wanted.length - 1] + 1).replace(/\s+/g, " ");
-  return found.length > QUOTE_MAX ? null : found;
 }
 
 const replySchema = z.object({
@@ -379,7 +348,7 @@ async function saveReading(actor: UserActor, asked: StoredField, subject: Subjec
   });
 }
 
-type CheckOptions = { deadline: number; fetchImpl?: typeof fetch };
+type CheckOptions = { deadline: number; fetchImpl?: typeof fetch; only?: { object: AiFieldObject; id: string; fieldIds: string[] } };
 
 export type ConversationReport = { asked: number; changed: number; outOfTime: boolean };
 
@@ -387,8 +356,11 @@ export async function checkConversations(actor: UserActor, companyId: string, op
   const report: ConversationReport = { asked: 0, changed: 0, outOfTime: false };
   const loaded = await loadCompany(actor, companyId);
   if (!loaded) return report;
-  for (const { target, fields } of loaded.targets) {
+  const { only } = options;
+  for (const { target, fields: all } of loaded.targets) {
     const { subject, readable, known } = target;
+    if (only && (only.object !== subject.object || only.id !== subject.id)) continue;
+    const fields = only ? all.filter((field) => only.fieldIds.includes(field.id)) : all;
     const { table, record } = answerTable(subject.object);
     const rows = await withActor(actor, (db) =>
       db.query<PriorRow>(`select ${PRIOR_COLUMNS} from ${table} where workspace_id = $1 and ${record} = $2`, [actor.workspaceId, subject.id]),
@@ -426,6 +398,23 @@ async function ownerOf(workspaceId: string) {
   return members.rows[0] ? memberActor(members.rows[0]) : null;
 }
 
+async function noteFields(actor: UserActor, error: string | null) {
+  const ids = await withActor(actor, async (db) => {
+    const fields = [...(await readFields(db, actor.workspaceId)), ...(await readFields(db, actor.workspaceId, "opportunity"))];
+    return fields.filter((field) => field.source === "conversations" && !field.paused).map((field) => field.id);
+  });
+  if (ids.length > 0) await query("select private.ai_field_note($1, $2::uuid[], $3)", [actor.workspaceId, ids, error]);
+}
+
+async function noteFailure(actor: UserActor, companyId: string, error: unknown, attempts: number) {
+  const outage = error instanceof LlmError && error.actionable;
+  if (!outage && attempts < SHOW_FAILURE_AFTER) return;
+  const reason = error instanceof LlmError ? error.message : "Trying again later.";
+  if (outage) return noteFields(actor, reason);
+  const company = await withActor(actor, (db) => db.query<{ name: string }>("select name from crm.companies where id = $1", [companyId]));
+  await noteFields(actor, `Couldn't read ${company.rows[0]?.name ?? "a company"}'s conversations. ${reason}`);
+}
+
 type Claimed = { company_id: string; workspace_id: string; claim_token: string; attempts: number };
 
 export async function drainConversationFields(options: { deadline?: number; fetchImpl?: typeof fetch } = {}) {
@@ -436,8 +425,9 @@ export async function drainConversationFields(options: { deadline?: number; fetc
   while (deadline - Date.now() > MODEL_MIN_MS) {
     const claimed = (await query<Claimed>("select * from private.claim_conversation_fields()")).rows[0];
     if (!claimed) break;
+    let actor: UserActor | null = null;
     try {
-      const actor = await ownerOf(claimed.workspace_id);
+      actor = await ownerOf(claimed.workspace_id);
       const report = actor ? await checkConversations(actor, claimed.company_id, { deadline, fetchImpl: options.fetchImpl }) : null;
       totals.asked += report?.asked ?? 0;
       totals.changed += report?.changed ?? 0;
@@ -447,15 +437,67 @@ export async function drainConversationFields(options: { deadline?: number; fetc
       }
       await query("select private.finish_conversation_fields($1)", [claimed.claim_token]);
       totals.companies += 1;
-      if (report?.asked) failures = 0;
+      if (actor && report?.asked) {
+        failures = 0;
+        await noteFields(actor, null).catch((error) => console.error("Clearing an AI field error failed", error));
+      }
     } catch (error) {
       console.error("AI fields from conversations failed", error instanceof LlmError ? error.message : error);
       totals.retried += 1;
       failures += 1;
       const delay = RETRY_SECONDS[Math.min(claimed.attempts, RETRY_SECONDS.length) - 1] ?? RETRY_SECONDS[0];
       await query("select private.retry_conversation_fields($1, $2, true)", [claimed.claim_token, delay]);
+      if (actor) await noteFailure(actor, claimed.company_id, error, claimed.attempts).catch((failed) => console.error("Saving an AI field error failed", failed));
       if (failures >= FAILURES_IN_A_ROW) break;
     }
   }
   return totals;
+}
+
+export async function conversationsWaiting(actor: Actor) {
+  const result = await query<{ waiting: number }>("select private.conversation_fields_waiting($1) as waiting", [actor.workspaceId]);
+  return result.rows[0]?.waiting ?? 0;
+}
+
+export type CheckedRecord = { ok: true; message: string } | { error: string };
+
+export async function checkRecordConversations(actor: Actor, object: AiFieldObject, recordId: string, options: { fieldIds?: string[]; fetchImpl?: typeof fetch } = {}): Promise<CheckedRecord> {
+  assertFieldAdmin(actor);
+  if (!isUuid(recordId)) throw notFound(object);
+  const { table, record } = answerTable(object);
+  const marked = await withActor(actor, async (db) => {
+    const found = await db.query<{ company_id: string; status: string | null }>(
+      object === "opportunity"
+        ? "select company_id, status from crm.opportunities where id = $1 and workspace_id = $2 and archived_at is null"
+        : "select id as company_id, null as status from crm.companies where id = $1 and workspace_id = $2 and archived_at is null",
+      [recordId, actor.workspaceId],
+    );
+    const owner = found.rows[0];
+    if (!owner) throw notFound(object);
+    if (owner.status === "lost") throw new CrmError("invalid_input", "Reopen the opportunity to check it again.", 400);
+    const fields = (await readFields(db, actor.workspaceId, object)).filter(
+      (field) => field.source === "conversations" && !field.paused && (!options.fieldIds || options.fieldIds.includes(field.id)),
+    );
+    const fieldIds = fields.map((field) => field.id);
+    if (fieldIds.length === 0) return { companyId: owner.company_id, fieldIds };
+    await db.query(
+      `update ${table} set basis = split_part(basis, '.', 1) || '${CHECK_AGAIN}' where workspace_id = $1 and ${record} = $2 and field_id = any($3::uuid[]) and not manual`,
+      [actor.workspaceId, recordId, fieldIds],
+    );
+    await db.query("insert into crm.conversation_field_queue (company_id) values ($1)", [owner.company_id]);
+    return { companyId: owner.company_id, fieldIds };
+  });
+  if (marked.fieldIds.length === 0) return { ok: true, message: "Nothing to check" };
+  try {
+    const report = await checkConversations(actor, marked.companyId, {
+      deadline: Date.now() + CHECK_NOW_MS,
+      fetchImpl: options.fetchImpl,
+      only: { object, id: recordId, fieldIds: marked.fieldIds },
+    });
+    if (report.asked > 0) await noteFields(actor, null).catch((error) => console.error("Clearing an AI field error failed", error));
+    return { ok: true, message: report.asked > 0 ? "Checked." : "No conversations to read" };
+  } catch (error) {
+    if (!(error instanceof LlmError)) console.error("Checking conversations failed", error);
+    return { error: error instanceof LlmError ? error.message : "Couldn't check again. Try again." };
+  }
 }

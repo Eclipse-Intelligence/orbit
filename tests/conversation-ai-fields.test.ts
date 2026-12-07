@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { checkConversations, drainConversationFields, findQuote, readValue } from "@/lib/ai-fields/conversations";
-import { revertToWebAnswer, setManualAnswer } from "@/lib/ai-fields/answers";
-import { checkFieldAgain, listAiFields, saveAiField, setAiFieldPaused, type AiFieldInput } from "@/lib/ai-fields/fields";
-import { runAiFields } from "@/lib/ai-fields/runner";
+import { checkConversations, checkRecordConversations, conversationsWaiting, drainConversationFields, readValue } from "@/lib/ai-fields/conversations";
+import { parseAiFilter, aiFilterValue } from "@/lib/ai-fields/params";
+import { findQuote, quoteRange } from "@/lib/ai-fields/quotes";
+import { getAnswer, getCompanyAnswers, getOpportunityAnswers, revertToWebAnswer, setManualAnswer } from "@/lib/ai-fields/answers";
+import { aiFieldEditImpact, aiFieldStats, checkFieldAgain, listAiFields, saveAiField, setAiFieldPaused, type AiFieldInput } from "@/lib/ai-fields/fields";
+import { checkedMessage, runAiFields } from "@/lib/ai-fields/runner";
 import { archiveActivity, createActivity, updateActivity } from "@/lib/crm/activities";
-import { createCompany } from "@/lib/crm/companies";
+import { createCompany, listCompanies } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
 import { mergeCompanies } from "@/lib/crm/merge";
 import { moveRecordsToWorkspace } from "@/lib/crm/move-workspace";
@@ -65,6 +67,12 @@ describe("quotes and values", () => {
     assert.equal(findQuote("They sound like reasonable figures to me.", "They sound like great figures"), null);
     assert.equal(findQuote("They sound like reasonable figures to me.", "ound like reasonable figures"), null);
     assert.equal(findQuote("Yes, that works.", "Yes"), null);
+  });
+
+  it("finds a saved quote again in the text it came from", () => {
+    const text = "Ross: Well,\n  I really want\nsomebody in-house. Yes.";
+    const range = quoteRange(text, findQuote(text, "I really want somebody in-house")!);
+    assert.equal(range && text.slice(range.start, range.end), "I really want\nsomebody in-house");
   });
 
   it("reads each kind of value strictly", () => {
@@ -527,5 +535,151 @@ describe("AI fields from conversations", () => {
     const report = await checkConversations(mark, company, { deadline: Date.now() + 1_000, fetchImpl: fake.fetchImpl });
     assert.equal(report.outOfTime, true);
     assert.equal(fake.requests.length, 0);
+  });
+
+  const pass = (asked: Asked) => asked.fields.map((item): Answer => ({ id: item.id, value: null }));
+
+  it("shows an opportunity's answers with the conversation each came from, only to its workspace", async () => {
+    const { company, opportunity } = await scene();
+    const inHouse = await field();
+    const job = await field({ label: "Job system", object: "company", question: "What job system do they use today?" });
+    const call = await log(company, HIRE);
+    assert.equal((await getOpportunityAnswers(mark, opportunity)).answers[0].state, "outside");
+    await drain();
+    const { fields, answers } = await getOpportunityAnswers(sam, opportunity);
+    assert.deepEqual(fields.map((item) => item.id), [inHouse.id]);
+    assert.equal(answers[0].value, true);
+    assert.equal(answers[0].reason, HIRE.slice(0, -1));
+    assert.equal(answers[0].conversation?.activityId, call);
+    assert.equal(answers[0].conversation?.label, "Call");
+    assert.deepEqual((await getCompanyAnswers(sam, company)).fields.map((item) => item.id), [job.id]);
+    assert.deepEqual((await getOpportunityAnswers(outsider, opportunity)).answers, []);
+    await assert.rejects(getAnswer(outsider, inHouse.id, opportunity), { status: 404 });
+  });
+
+  it("keeps a hand-set answer on an opportunity until it is cleared, then reads again", async () => {
+    const { company, opportunity } = await scene();
+    const inHouse = await field();
+    await log(company, HIRE, { days: 3 });
+    await drain();
+    await assert.rejects(setManualAnswer(sam, inHouse.id, opportunity, "no"), { status: 403 });
+    const set = await setManualAnswer(mark, inHouse.id, opportunity, "no");
+    assert.equal(set.answer.value, false);
+    assert.equal(set.answer.manual, true);
+    assert.equal(set.answer.conversation, null);
+    await log(company, HIRE, { days: 1 });
+    await drain();
+    assert.equal((await answer(inHouse.id, opportunity)).value_bool, false);
+    assert.equal((await revertToWebAnswer(mark, inHouse.id, opportunity)).answer.state, "checking");
+    const fake = gateway();
+    assert.deepEqual(await checkRecordConversations(mark, "opportunity", opportunity, { fieldIds: [inHouse.id], fetchImpl: fake.fetchImpl }), { ok: true, message: "Checked." });
+    assert.equal((await getAnswer(mark, inHouse.id, opportunity)).answer.value, true);
+    assert.deepEqual((await events(opportunity)).map((event) => Object.values(event.changes.after)[0]), ["Yes", "No", null, "Yes"]);
+    assert.equal((await drain()).asked, 0);
+  });
+
+  it("takes a date by hand and filters and sorts companies by it", async () => {
+    const first = await scene();
+    const second = await scene();
+    const next = await field({ label: "Next date", question: "When is the next agreed date with them?", kind: "date", object: "company" });
+    await assert.rejects(setManualAnswer(mark, next.id, first.company, "next week"), { message: "Choose a date." });
+    assert.equal((await setManualAnswer(mark, next.id, first.company, "2026-12-08")).answer.value, "2026-12-08");
+    await setManualAnswer(mark, next.id, second.company, "2027-01-04");
+    const filter = parseAiFilter(next.id, "dates:2026-12-01..2026-12-31");
+    assert.ok(filter);
+    assert.equal(aiFilterValue(filter), "dates:2026-12-01..2026-12-31");
+    assert.equal(parseAiFilter(next.id, "dates:2026-02-31..") , null);
+    assert.deepEqual((await listCompanies(mark, { ai: [filter] })).data.map((item) => item.id), [first.company]);
+    const sorted = await listCompanies(mark, { aiSort: next.id, order: "desc", limit: 2 });
+    assert.deepEqual(sorted.data.map((item) => item.id), [second.company, first.company]);
+  });
+
+  it("checks one record again without reading the company's other records", async () => {
+    const { company, opportunity } = await scene();
+    const other = (await createOpportunity(mark, { companyId: company, name: "Second piece of work" })).body.opportunity.id;
+    const inHouse = await field();
+    await log(company, HIRE);
+    await drain(gateway(pass));
+    assert.equal((await answer(inHouse.id, opportunity)).state, "unknown");
+    const fake = gateway();
+    await assert.rejects(checkRecordConversations(sam, "opportunity", opportunity, { fetchImpl: fake.fetchImpl }), { status: 403 });
+    await assert.rejects(checkRecordConversations(outsider, "opportunity", opportunity, { fetchImpl: fake.fetchImpl }), { status: 404 });
+    await checkRecordConversations(mark, "opportunity", opportunity, { fetchImpl: fake.fetchImpl });
+    assert.equal(fake.requests.length, 1);
+    assert.equal((await answer(inHouse.id, opportunity)).value_bool, true);
+    assert.equal((await answer(inHouse.id, other)).state, "unknown");
+    assert.equal((await drain()).asked, 0);
+  });
+
+  it("says so when there is nothing to read, and leaves a lost opportunity as it was", async () => {
+    const { company, opportunity } = await scene();
+    const inHouse = await field();
+    assert.deepEqual(await checkRecordConversations(mark, "opportunity", opportunity), { ok: true, message: "No conversations to read" });
+    await log(company, HIRE);
+    await drain();
+    await setManualAnswer(mark, inHouse.id, opportunity, "no");
+    await updateOpportunity(mark, opportunity, { status: "lost" });
+    await assert.rejects(checkRecordConversations(mark, "opportunity", opportunity), { message: "Reopen the opportunity to check it again." });
+    await assert.rejects(revertToWebAnswer(mark, inHouse.id, opportunity), { message: "Reopen the opportunity to check it again." });
+    assert.equal((await answer(inHouse.id, opportunity)).value_bool, false);
+  });
+
+  it("keeps the old answer and tries again later when checking a record fails", async () => {
+    const { company, opportunity } = await scene();
+    const inHouse = await field();
+    await log(company, HIRE);
+    await drain();
+    const result = await checkRecordConversations(mark, "opportunity", opportunity, { fetchImpl: gateway(() => "down").fetchImpl });
+    assert.ok("error" in result);
+    assert.equal((await answer(inHouse.id, opportunity)).value_bool, true);
+    assert.equal((await drain()).asked, 1);
+  });
+
+  it("shows an AI failure on the field and clears it once the AI answers", async () => {
+    const { company } = await scene();
+    await field();
+    await log(company, HIRE);
+    await drain(gateway(() => "fail"));
+    assert.equal((await listAiFields(mark, "opportunity"))[0].lastError, null);
+    await admin().query("update crm.conversation_field_queue set next_attempt_at = now(), attempts = 2");
+    await drain(gateway(() => "fail"));
+    assert.match((await listAiFields(mark, "opportunity"))[0].lastError ?? "", /^Couldn't read Scene \d+'s conversations\./);
+    await admin().query("update crm.conversation_field_queue set next_attempt_at = now(), attempts = 0");
+    await drain(gateway(() => "down"));
+    assert.doesNotMatch((await listAiFields(mark, "opportunity"))[0].lastError ?? "Couldn't read", /Couldn't read/);
+    await admin().query("update crm.conversation_field_queue set next_attempt_at = now()");
+    await drain();
+    const cleared = (await listAiFields(mark, "opportunity"))[0];
+    assert.equal(cleared.lastError, null);
+    assert.ok(cleared.lastRunAt);
+  });
+
+  it("clears the failure when checking one record works, and says what worked when only the web check fails", async () => {
+    const { company, opportunity } = await scene();
+    await field();
+    await log(company, HIRE);
+    await drain(gateway(() => "down"));
+    assert.ok((await listAiFields(mark, "opportunity"))[0].lastError);
+    await checkRecordConversations(mark, "opportunity", opportunity, { fetchImpl: gateway().fetchImpl });
+    assert.equal((await listAiFields(mark, "opportunity"))[0].lastError, null);
+    assert.deepEqual(checkedMessage([{ error: "Monthly limit of $100 reached." }, { ok: true, message: "Checked." }]), { ok: true, message: "Checked. Monthly limit of $100 reached." });
+    assert.deepEqual(checkedMessage([{ error: "Web check failed. Try again." }]), { error: "Web check failed. Try again." });
+  });
+
+  it("counts answers and the companies still to read for Settings", async () => {
+    const { company } = await scene();
+    const silent = await scene();
+    await log(company, HIRE);
+    await log(silent.company, "A short chat about invoices and nothing else.");
+    const inHouse = await field();
+    assert.equal(await conversationsWaiting(mark), 2);
+    assert.equal(await conversationsWaiting(outsider), 0);
+    await drain();
+    assert.equal(await conversationsWaiting(mark), 0);
+    const [stats] = await aiFieldStats(mark, await listAiFields(mark, "opportunity"));
+    assert.equal(stats.fieldId, inHouse.id);
+    assert.equal(stats.total, 2);
+    assert.equal(stats.answered, 1);
+    assert.deepEqual(await aiFieldEditImpact(mark, inHouse.id), { web: 2, manual: 0 });
   });
 });

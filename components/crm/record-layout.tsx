@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { QuietTabs } from "@/components/crm/contact-activities";
+import { useOnSourceFocus } from "@/components/crm/source-focus";
 import { cn } from "@/lib/utils";
 
 type Pane = "details" | "activity";
@@ -18,6 +19,7 @@ export default function RecordLayout({
   activityCount?: number;
 }) {
   const [pane, setPane] = useState<Pane>("details");
+  useOnSourceFocus(() => setPane("activity"));
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto pb-20 lg:grid lg:grid-cols-[minmax(360px,2fr)_minmax(0,3fr)] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden lg:pb-0">

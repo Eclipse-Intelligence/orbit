@@ -13,6 +13,9 @@ import { Textarea } from "@/components/_ui/textarea";
 import { aiFieldEditImpactAction, aiFieldScopeCountsAction, saveAiFieldAction } from "@/app/(crm)/ai-fields";
 import {
   AI_FIELD_LABEL_MAX,
+  AI_FIELD_OBJECT_LABELS,
+  AI_FIELD_READ_LABELS,
+  AI_FIELD_READS,
   AI_FIELD_OPTION_MAX,
   AI_FIELD_OPTIONS_MAX,
   AI_FIELD_REFRESH,
@@ -25,7 +28,10 @@ import {
   usesDecisions,
   type AiField,
   type AiFieldKind,
+  type AiFieldObject,
+  type AiFieldRead,
   type AiFieldRefresh,
+  type AiFieldSource,
   type CompanyView,
 } from "@/lib/ai-fields/types";
 import { cn } from "@/lib/utils";
@@ -37,6 +43,12 @@ const TYPES: { value: AiFieldKind; label: string }[] = [
   { value: "number", label: "Number" },
   { value: "text", label: "Short text" },
   { value: "pick", label: "Pick from list" },
+  { value: "date", label: "Date" },
+];
+
+const SOURCES: { value: AiFieldSource; label: string }[] = [
+  { value: "web", label: "Web" },
+  { value: "conversations", label: "Conversations" },
 ];
 
 type Counts = { all: number; fit: number; views: Record<string, number> };
@@ -46,6 +58,7 @@ type DialogProps = {
   onOpenChange: (open: boolean) => void;
   field?: AiField | null;
   views: CompanyView[];
+  showOn?: AiFieldObject;
   onSaved?: (field: AiField) => void;
 };
 
@@ -78,13 +91,18 @@ function plural(count: number, one: string, many: string) {
 }
 
 export function editHint(
-  field: Pick<AiField, "kind" | "options" | "multiple" | "question">,
-  next: { kind: AiFieldKind; options: string[]; multiple: boolean; question: string },
+  field: Pick<AiField, "kind" | "options" | "multiple" | "question"> & Partial<Pick<AiField, "source" | "reads">>,
+  next: { kind: AiFieldKind; options: string[]; multiple: boolean; question: string; reads?: AiFieldRead[] },
   impact: Impact,
 ) {
   const typeChanged = field.kind !== next.kind;
   const optionsChanged = !typeChanged && next.kind === "pick" && (field.multiple !== next.multiple || field.options.join("\n") !== next.options.join("\n"));
   const questionChanged = field.question.replace(/\s+/g, " ").trim() !== next.question.replace(/\s+/g, " ").trim();
+  if (field.source === "conversations") {
+    if (typeChanged || optionsChanged) return impact.web > 0 ? `Clears ${plural(impact.web, "answer", "answers")} and checks again. Hand-set answers are kept if they still fit.` : null;
+    const changed = questionChanged || field.reads?.join() !== next.reads?.join();
+    return changed && impact.web > 0 ? `Checks ${plural(impact.web, "answer", "answers")} again. Hand-set answers stay as they are.` : null;
+  }
   const amount = impact.web * (usesDecisions(next.kind) ? DECISION_COST : TASK_COST);
   const cost = amount > 0 && amount < 0.01 ? money(amount) : `about ${money(amount)}`;
   const web = plural(impact.web, "web answer", "web answers");
@@ -98,7 +116,21 @@ export function editHint(
   return null;
 }
 
-function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; views: CompanyView[]; onDone: (field: AiField) => void; onCancel: () => void }) {
+function Choice({ name, value, label, checked, onChange }: { name: string; value: string; label: string; checked: boolean; onChange: () => void }) {
+  return (
+    <label
+      className={cn(
+        "border-border flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors duration-150 ease-power3-out",
+        checked && "border-line-strong bg-white/[0.04]",
+      )}
+    >
+      <Radio name={name} value={value} checked={checked} onChange={onChange} className="mt-0.5" />
+      <span className="ui-style text-foreground min-w-0">{label}</span>
+    </label>
+  );
+}
+
+function FieldForm({ field, views, showOn, onDone, onCancel }: { field: AiField | null; views: CompanyView[]; showOn: AiFieldObject; onDone: (field: AiField) => void; onCancel: () => void }) {
   const ids = {
     question: useId(),
     label: useId(),
@@ -106,7 +138,13 @@ function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; 
     many: useId(),
     size: useId(),
     options: useId(),
+    object: useId(),
+    reads: useId(),
   };
+  const [source, setSource] = useState<AiFieldSource>(field?.source ?? "web");
+  const [object, setObject] = useState<AiFieldObject>(field?.source === "conversations" ? field.object : showOn);
+  const [reads, setReads] = useState<AiFieldRead[]>(field?.source === "conversations" ? field.reads : [...AI_FIELD_READS]);
+  const conversations = source === "conversations";
   const [question, setQuestion] = useState(field?.question ?? "");
   const [kind, setKind] = useState<AiFieldKind>(field?.kind ?? "yes_no");
   const [options, setOptions] = useState<OptionRow[]>(() =>
@@ -152,8 +190,8 @@ function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; 
 
   const sizeTicked = fillsSize ?? looksLikeStaff(label, question);
   const scopeCount = !counts ? null : scope === "all" ? counts.all : scope === "fit" ? counts.fit : (counts.views[scope.slice(5)] ?? 0);
-  const changeHint = field && impact ? editHint(field, { kind, options: kind === "pick" ? cleanedOptions(options) : [], multiple: kind === "pick" && multiple, question }, impact) : null;
-  const hint = scopeCount === null ? null : costHint(kind, scopeCount, refresh);
+  const changeHint = field && impact ? editHint(field, { kind, options: kind === "pick" ? cleanedOptions(options) : [], multiple: kind === "pick" && multiple, question, reads }, impact) : null;
+  const hint = conversations ? { text: "Checked after each new call, note or reply." } : scopeCount === null ? null : costHint(kind, scopeCount, refresh);
   const count = (value: number | undefined) => (value === undefined ? "" : ` (${value.toLocaleString("en-GB")})`);
 
   function updateOption(key: number, value: string) {
@@ -190,13 +228,16 @@ function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; 
     setSaving(true);
     setError(null);
     const viewId = scope.startsWith("view:") ? scope.slice(5) : null;
-    if (scope === DELETED_VIEW) {
+    if (!conversations && scope === DELETED_VIEW) {
       setSaving(false);
       setError({ message: "The saved view was deleted. Choose other companies.", field: "scopeViewId" });
       return;
     }
     const result = await saveAiFieldAction({
       id: field?.id,
+      source,
+      object: conversations ? object : "company",
+      reads: conversations ? reads : [],
       label,
       question,
       kind,
@@ -216,7 +257,7 @@ function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; 
   }
 
   const fieldError = (name: string) => (error?.field === name ? error.message : undefined);
-  const general = error && !["question", "label", "options", "scopeViewId", "kind"].includes(error.field ?? "") ? error.message : null;
+  const general = error && !["question", "label", "options", "scopeViewId", "kind", "reads"].includes(error.field ?? "") ? error.message : null;
 
   return (
     <form
@@ -235,25 +276,56 @@ function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; 
             rows={2}
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
-            placeholder="Does this agency sell GEO or AI search work to its clients?"
+            placeholder={conversations ? "Are they thinking of doing this work themselves?" : "Does this agency sell GEO or AI search work to its clients?"}
             maxLength={1000}
             required
           />
         </Field>
+        {!field && (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="caption-style text-subtle mb-2">Answer from</legend>
+            <div className="grid grid-cols-2 gap-2">
+              {SOURCES.map((item) => (
+                <Choice
+                  key={item.value}
+                  name="source"
+                  value={item.value}
+                  label={item.label}
+                  checked={item.value === source}
+                  onChange={() => {
+                    setSource(item.value);
+                    if (item.value === "web" && kind === "date") setKind("yes_no");
+                  }}
+                />
+              ))}
+            </div>
+          </fieldset>
+        )}
+        {conversations && (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="caption-style text-subtle mb-2">Read</legend>
+            {AI_FIELD_READS.map((read) => (
+              <label key={read} htmlFor={`${ids.reads}-${read}`} className="caption-style text-soft flex w-fit cursor-pointer items-center gap-2">
+                <Checkbox
+                  id={`${ids.reads}-${read}`}
+                  checked={reads.includes(read)}
+                  onCheckedChange={(ticked) => setReads((current) => AI_FIELD_READS.filter((item) => (item === read ? ticked === true : current.includes(item))))}
+                />
+                {AI_FIELD_READ_LABELS[read]}
+              </label>
+            ))}
+            {fieldError("reads") && (
+              <span role="alert" className="caption-style text-danger">
+                {fieldError("reads")}
+              </span>
+            )}
+          </fieldset>
+        )}
         <fieldset className="flex flex-col gap-2">
           <legend className="caption-style text-subtle mb-2">Answer</legend>
           <div className="grid grid-cols-2 gap-2">
-            {TYPES.map((item) => (
-              <label
-                key={item.value}
-                className={cn(
-                  "border-border flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors duration-150 ease-power3-out",
-                  item.value === kind && "border-line-strong bg-white/[0.04]",
-                )}
-              >
-                <Radio name="answer" value={item.value} checked={item.value === kind} onChange={() => setKind(item.value)} className="mt-0.5" />
-                <span className="ui-style text-foreground min-w-0">{item.label}</span>
-              </label>
+            {TYPES.filter((item) => conversations || item.value !== "date").map((item) => (
+              <Choice key={item.value} name="answer" value={item.value} label={item.label} checked={item.value === kind} onChange={() => setKind(item.value)} />
             ))}
           </div>
           {fieldError("kind") && (
@@ -311,7 +383,7 @@ function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; 
             )}
           </fieldset>
         )}
-        {kind === "number" && (
+        {kind === "number" && !conversations && (
           <label htmlFor={ids.size} className="caption-style text-soft flex cursor-pointer items-start gap-2">
             <Checkbox id={ids.size} checked={sizeTicked} onCheckedChange={(value) => setFillsSize(value === true)} className="mt-px" />
             <span>Fill Size when it&apos;s empty</span>
@@ -319,48 +391,61 @@ function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; 
         )}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Column name" htmlFor={ids.label} error={fieldError("label")}>
-            <Input id={ids.label} value={label} maxLength={AI_FIELD_LABEL_MAX} onChange={(event) => setLabel(event.target.value)} placeholder="Sells GEO" required />
+            <Input id={ids.label} value={label} maxLength={AI_FIELD_LABEL_MAX} onChange={(event) => setLabel(event.target.value)} placeholder={conversations ? "Might do in-house" : "Sells GEO"} required />
           </Field>
-          <Field label="Companies" htmlFor={ids.scope} error={fieldError("scopeViewId")}>
-            <NativeSelect id={ids.scope} value={scope} onChange={(event) => setScope(event.target.value)}>
-              {scope === DELETED_VIEW && (
-                <option value={DELETED_VIEW} disabled>
-                  Deleted view, choose another
-                </option>
-              )}
-              <option value="all">All with a website{count(counts?.all)}</option>
-              <option value="fit">Fit Good or better{count(counts?.fit)}</option>
-              {views.map((view) => (
-                <option key={view.id} value={`view:${view.id}`}>
-                  View: {view.name}
-                  {count(counts?.views[view.id])}
-                </option>
-              ))}
-            </NativeSelect>
-          </Field>
-        </div>
-        <fieldset className="flex flex-col gap-2">
-          <legend className="caption-style text-subtle mb-2">Refresh</legend>
-          <span role="radiogroup" aria-label="Refresh" className="flex w-fit max-w-full flex-wrap items-center rounded-full bg-white/[0.04] p-0.5">
-            {AI_FIELD_REFRESH.map((option) => (
-              <button
-                key={option}
-                type="button"
-                role="radio"
-                aria-checked={option === refresh}
-                tabIndex={option === refresh ? 0 : -1}
-                onClick={() => setRefresh(option)}
-                onKeyDown={refreshKeyDown}
-                className={cn(
-                  "caption-style cursor-pointer rounded-full px-3 py-1.5 whitespace-nowrap outline-none transition-colors duration-150 ease-power3-out focus-visible:ring-2 focus-visible:ring-ring/60",
-                  option === refresh ? "bg-muted text-foreground shadow-[inset_0px_0px_0px_1px_rgba(255,255,255,0.06)]" : "text-subtle hover:text-foreground",
+          {conversations ? (
+            !field && (
+              <Field label="Show on" htmlFor={ids.object}>
+                <NativeSelect id={ids.object} value={object} onChange={(event) => setObject(event.target.value as AiFieldObject)}>
+                  <option value="opportunity">{AI_FIELD_OBJECT_LABELS.opportunity}</option>
+                  <option value="company">{AI_FIELD_OBJECT_LABELS.company}</option>
+                </NativeSelect>
+              </Field>
+            )
+          ) : (
+            <Field label="Companies" htmlFor={ids.scope} error={fieldError("scopeViewId")}>
+              <NativeSelect id={ids.scope} value={scope} onChange={(event) => setScope(event.target.value)}>
+                {scope === DELETED_VIEW && (
+                  <option value={DELETED_VIEW} disabled>
+                    Deleted view, choose another
+                  </option>
                 )}
-              >
-                {AI_FIELD_REFRESH_LABELS[option]}
-              </button>
-            ))}
-          </span>
-        </fieldset>
+                <option value="all">All with a website{count(counts?.all)}</option>
+                <option value="fit">Fit Good or better{count(counts?.fit)}</option>
+                {views.map((view) => (
+                  <option key={view.id} value={`view:${view.id}`}>
+                    View: {view.name}
+                    {count(counts?.views[view.id])}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
+          )}
+        </div>
+        {!conversations && (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="caption-style text-subtle mb-2">Refresh</legend>
+            <span role="radiogroup" aria-label="Refresh" className="flex w-fit max-w-full flex-wrap items-center rounded-full bg-white/[0.04] p-0.5">
+              {AI_FIELD_REFRESH.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={option === refresh}
+                  tabIndex={option === refresh ? 0 : -1}
+                  onClick={() => setRefresh(option)}
+                  onKeyDown={refreshKeyDown}
+                  className={cn(
+                    "caption-style cursor-pointer rounded-full px-3 py-1.5 whitespace-nowrap outline-none transition-colors duration-150 ease-power3-out focus-visible:ring-2 focus-visible:ring-ring/60",
+                    option === refresh ? "bg-muted text-foreground shadow-[inset_0px_0px_0px_1px_rgba(255,255,255,0.06)]" : "text-subtle hover:text-foreground",
+                  )}
+                >
+                  {AI_FIELD_REFRESH_LABELS[option]}
+                </button>
+              ))}
+            </span>
+          </fieldset>
+        )}
         <div role="status" className="flex flex-col gap-1 rounded-lg bg-white/[0.04] px-3 py-2.5">
           {changeHint && <span className="ui-style text-foreground">{changeHint}</span>}
           {hint ? (
@@ -387,7 +472,7 @@ function FieldForm({ field, views, onDone, onCancel }: { field: AiField | null; 
   );
 }
 
-export default function AiFieldDialog({ open, onOpenChange, field, views, onSaved }: DialogProps) {
+export default function AiFieldDialog({ open, onOpenChange, field, views, showOn = "opportunity", onSaved }: DialogProps) {
   const router = useRouter();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -396,6 +481,7 @@ export default function AiFieldDialog({ open, onOpenChange, field, views, onSave
           key={field?.id ?? "new"}
           field={field ?? null}
           views={views}
+          showOn={showOn}
           onCancel={() => onOpenChange(false)}
           onDone={(saved) => {
             onSaved?.(saved);

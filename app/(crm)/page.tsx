@@ -14,7 +14,7 @@ import { listCompanyViews } from "@/lib/crm/company-views";
 import { campaignOptions } from "@/lib/crm/campaigns";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 function requestTime() {
   return Date.now();

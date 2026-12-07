@@ -10,11 +10,15 @@ import AiFieldDialog from "@/components/ai-fields/field-dialog";
 import { shortDate } from "@/components/ai-fields/ai-cells";
 import { useHeldChecking } from "@/components/ai-fields/column-menu";
 import { checkFieldAgainAction, removeAiFieldAction, setAiFieldPausedAction } from "@/app/(crm)/ai-fields";
-import { AI_FIELD_KIND_LABELS, AI_FIELD_REFRESH_LABELS, money, MONTHLY_LIMIT_USD, type AiField, type AiFieldStats, type CompanyView } from "@/lib/ai-fields/types";
+import { AI_FIELD_KIND_LABELS, AI_FIELD_OBJECT_LABELS, AI_FIELD_READ_LABELS, AI_FIELD_READS, AI_FIELD_REFRESH_LABELS, money, MONTHLY_LIMIT_USD, type AiField, type AiFieldStats, type CompanyView } from "@/lib/ai-fields/types";
 import { cn } from "@/lib/utils";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
 
 function scopeText(field: AiField) {
+  if (field.source === "conversations") {
+    const reads = field.reads.length < AI_FIELD_READS.length ? field.reads.map((read) => AI_FIELD_READ_LABELS[read]).join(", ") : "Conversations";
+    return `${AI_FIELD_OBJECT_LABELS[field.object]} · ${reads}`;
+  }
   if (field.scope === "fit") return "Fit Good or better";
   if (field.scope === "view") return field.scopeViewName ? `View: ${field.scopeViewName}` : "A deleted view";
   return "All companies with a website";
@@ -34,6 +38,7 @@ function FieldRow({
   stats,
   canAdmin,
   configured,
+  waiting,
   onEdit,
   onError,
 }: {
@@ -41,6 +46,7 @@ function FieldRow({
   stats: AiFieldStats | undefined;
   canAdmin: boolean;
   configured: boolean;
+  waiting: number;
   onEdit: () => void;
   onError: (message: string | null) => void;
 }) {
@@ -51,9 +57,12 @@ function FieldRow({
   const answered = stats?.answered ?? 0;
   const checked = stats?.checked ?? 0;
   const running = (stats?.running ?? 0) > 0;
+  const conversations = field.source === "conversations";
+  const reading = conversations && configured && !field.paused && waiting > 0;
   const filling = configured && !field.paused && (running || checked < total);
+  const progress = `${answered} of ${total} answered`;
   const lastRun = shortDate(field.lastRunAt);
-  const refresh = field.paused ? "Paused" : `${AI_FIELD_REFRESH_LABELS[field.refresh]}${lastRun ? `, last run ${lastRun}` : ""}`;
+  const refresh = field.paused ? "Paused" : conversations ? (lastRun ? `Last run ${lastRun}` : "Not run yet") : `${AI_FIELD_REFRESH_LABELS[field.refresh]}${lastRun ? `, last run ${lastRun}` : ""}`;
 
   async function run(action: () => Promise<{ error: string } | object>) {
     setBusy(true);
@@ -91,9 +100,9 @@ function FieldRow({
         )}
       </div>
       <div className="flex flex-col gap-1.5">
-        <Coverage done={filling ? checked : answered} total={total} filling={filling} />
+        <Coverage done={filling ? checked : answered} total={total} filling={filling || reading} />
         <span className="caption-style text-soft">
-          {filling ? `Filling: ${checked} of ${total} checked, ${answered} answered` : `${answered} of ${total} answered`}
+          {reading ? `Reading: ${waiting} ${waiting === 1 ? "company" : "companies"} left, ${progress}` : filling ? `Filling: ${checked} of ${total} checked, ${answered} answered` : progress}
           <span className="text-subtle">
             {" "}
             · {scopeText(field)} · {refresh}
@@ -130,6 +139,8 @@ export default function AiFieldsSettings({
   spend,
   views,
   configured,
+  readable,
+  waiting,
   canAdmin,
   isOwner,
   children,
@@ -139,6 +150,8 @@ export default function AiFieldsSettings({
   spend: number;
   views: CompanyView[];
   configured: boolean;
+  readable: boolean;
+  waiting: number;
   canAdmin: boolean;
   isOwner: boolean;
   children?: ReactNode;
@@ -156,7 +169,10 @@ export default function AiFieldsSettings({
     .filter((value): value is string => Boolean(value))
     .sort()[0];
   const refresh = next ? ` Next refresh ${shortDate(next)}.` : "";
-  const description = configured ? `This month: ${money(spend)} of $${MONTHLY_LIMIT_USD}.${refresh}` : isOwner ? "Add PARALLEL_API_KEY in Vercel" : "Web checks aren't set up.";
+  const webSpend = configured ? `${fields.some((field) => field.source === "conversations") ? "Web this month" : "This month"}: ${money(spend)} of $${MONTHLY_LIMIT_USD}.${refresh}` : isOwner ? "Add PARALLEL_API_KEY in Vercel" : "Web checks aren't set up.";
+  const unreadable = !readable && fields.some((field) => field.source === "conversations") ? (isOwner ? "Add LLM_API_KEY in Vercel" : "AI isn't set up.") : null;
+  const web = fields.length === 0 || fields.some((field) => field.source === "web") ? webSpend : null;
+  const description = [web, unreadable].filter(Boolean).join(" · ") || undefined;
 
   return (
     <SettingsPage title="AI fields" action={add}>
@@ -176,7 +192,8 @@ export default function AiFieldsSettings({
                 field={field}
                 stats={stats.find((item) => item.fieldId === field.id)}
                 canAdmin={canAdmin}
-                configured={configured}
+                configured={field.source === "conversations" ? readable : configured}
+                waiting={waiting}
                 onEdit={() => setDialog({ open: true, field })}
                 onError={setError}
               />

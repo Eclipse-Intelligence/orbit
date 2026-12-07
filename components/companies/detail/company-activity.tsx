@@ -16,6 +16,7 @@ import {
 } from "@/components/crm/contact-activities";
 import ActivityPad from "@/components/crm/activity-pad";
 import ContactEmail from "@/components/crm/contact-email";
+import { useOnSourceFocus } from "@/components/crm/source-focus";
 import { contactRecipient } from "@/lib/crm/personalise";
 import type { Activity, CallInsight, Contact, EmailRead } from "@/lib/crm/types";
 import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
@@ -46,6 +47,7 @@ export default function CompanyActivity({
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [filter, setFilter] = useState(ALL);
+  useOnSourceFocus(() => setFilter(ALL));
   const about =
     picked !== null &&
     (picked === NONE || contacts.some((contact) => contact.id === picked))

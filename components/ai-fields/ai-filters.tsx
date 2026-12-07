@@ -3,11 +3,13 @@
 import { useId, useState } from "react";
 import Button from "@/components/_ui/button";
 import { Checkbox } from "@/components/_ui/checkbox";
+import { DatePicker } from "@/components/_ui/date-picker";
 import { Input } from "@/components/_ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { AiMark } from "@/components/ai-fields/ai-cells";
 import { aiFilterValue, type AiFilter } from "@/lib/ai-fields/params";
 import { AI_NUMBER_MAX_LENGTH, type AiField } from "@/lib/ai-fields/types";
+import { formatDateLabel } from "@/lib/date-input";
 import { cn } from "@/lib/utils";
 import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 
@@ -28,6 +30,17 @@ export function aiFilterSummary(filter: AiFilter | undefined) {
           ? `${number(filter.min)} or more`
           : filter.max !== null
             ? `Up to ${number(filter.max)}`
+            : null;
+    return [range, ...tail].filter(Boolean).join(" or ");
+  }
+  if (filter.op === "dates") {
+    const range =
+      filter.from && filter.to
+        ? `${formatDateLabel(filter.from)} to ${formatDateLabel(filter.to)}`
+        : filter.from
+          ? `From ${formatDateLabel(filter.from)}`
+          : filter.to
+            ? `Up to ${formatDateLabel(filter.to)}`
             : null;
     return [range, ...tail].filter(Boolean).join(" or ");
   }
@@ -90,7 +103,7 @@ function parseNumber(text: string) {
 function FieldLabel({ field, compact }: { field: AiField; compact: boolean }) {
   return (
     <span className={cn("flex items-center gap-1", compact ? "caption-style text-soft" : "ui-style text-foreground")}>
-      <AiMark />
+      <AiMark field={field} />
       {field.label}
     </span>
   );
@@ -188,6 +201,25 @@ export function AiFilterEditor({ field, filter, onChange: send, compact = false 
     );
   }
 
+  if (field.kind === "date") {
+    const dates = filter?.op === "dates" ? filter : { from: null, to: null, unknown: false };
+    const apply = (next: Partial<typeof dates>) => {
+      const { from: start, to: end, unknown: blank } = { ...dates, ...next };
+      onChange(start || end || blank ? { fieldId: field.id, op: "dates", from: start, to: end, unknown: blank } : null);
+    };
+    return (
+      <div className={cn("flex flex-col gap-3", compact && "px-2 py-1.5")}>
+        <FieldLabel field={field} compact={compact} />
+        <DatePicker id={`${id}-after`} aria-label={`${field.label} from`} value={dates.from ?? ""} placeholder="From" onChange={(value) => apply({ from: value || null })} />
+        <DatePicker id={`${id}-before`} aria-label={`${field.label} to`} value={dates.to ?? ""} placeholder="To" onChange={(value) => apply({ to: value || null })} />
+        <label htmlFor={`${id}-blank`} className="caption-style text-soft flex items-center gap-2">
+          <Checkbox id={`${id}-blank`} checked={dates.unknown} onCheckedChange={(checked) => apply({ unknown: checked === true })} />
+          Include Unknown
+        </label>
+      </div>
+    );
+  }
+
   if (field.kind === "text") {
     const apply = (value = text) => {
       const clean = value.trim();
@@ -196,7 +228,7 @@ export function AiFilterEditor({ field, filter, onChange: send, compact = false 
     return (
       <div className={cn("flex flex-col gap-2", compact && "px-2 py-1.5")}>
         <label htmlFor={`${id}-text`} className={cn("flex items-center gap-1", compact ? "caption-style text-soft" : "ui-style text-foreground")}>
-          <AiMark />
+          <AiMark field={field} />
           {field.label} contains
         </label>
         <Input
@@ -252,7 +284,7 @@ export function AiFilterChip({
       <PopoverTrigger asChild>
         <Button variant="secondary" size="none" aria-label={`${field.label}: ${value}. Change`} className="group h-[30px] max-w-[22rem] gap-0 overflow-hidden text-[12px] data-[state=open]:bg-muted">
           <span className="text-subtle flex shrink-0 items-center gap-1 px-[9px] font-normal">
-            <AiMark />
+            <AiMark field={field} />
             {field.label}
           </span>
           <span aria-hidden className="h-full w-px shrink-0 bg-white/8" />

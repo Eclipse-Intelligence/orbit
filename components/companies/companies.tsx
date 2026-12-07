@@ -113,6 +113,7 @@ export default function Companies({
       />
       {canManage && (
         <AiFieldDialog
+          showOn="company"
           key={dialog.field?.id ?? "new"}
           open={dialog.open}
           onOpenChange={(open) => setDialog((current) => ({ ...current, open }))}

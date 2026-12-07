@@ -1,8 +1,9 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import { QuotedText, useOnSourceFocus, useSourceFocus } from "@/components/crm/source-focus";
 import { HealthMark } from "@/components/beautifui/record-marks";
 import {
   acceptCallActionAction,
@@ -63,6 +64,29 @@ export default function CallInsightPanel({
   const [transcript, setTranscript] = useState<string | null>(null);
   const [loadedAt] = useState(() => Date.now());
   const insight = newest(initial, saved);
+  const insightId = insight?.id ?? null;
+  const source = useSourceFocus().focus;
+  const focus = source?.activityId === activityId ? source : null;
+  useOnSourceFocus((next) => {
+    if (next.activityId === activityId) setTranscriptOpen(true);
+  });
+
+  useEffect(() => {
+    if (!transcriptOpen || transcript !== null || !insightId) return;
+    let live = true;
+    void callTranscriptAction(insightId)
+      .catch(() => ({ error: "Couldn't load the transcript. Try again.", transcript: undefined }))
+      .then((result) => {
+        if (!live) return;
+        if (result.error) {
+          setError(result.error);
+          setTranscriptOpen(false);
+        } else setTranscript(result.transcript ?? "");
+      });
+    return () => {
+      live = false;
+    };
+  }, [transcriptOpen, transcript, insightId]);
 
   async function run(key: string, action: () => Promise<CallInsightActionState>) {
     if (busy.current) return;
@@ -84,20 +108,6 @@ export default function CallInsightPanel({
       busy.current = false;
       setPending(null);
     }
-  }
-
-  async function toggleTranscript() {
-    if (!insight) return;
-    const next = !transcriptOpen;
-    setTranscriptOpen(next);
-    if (!next || transcript !== null) return;
-    const result = await callTranscriptAction(insight.id);
-    if (result.error) {
-      setError(result.error);
-      setTranscriptOpen(false);
-      return;
-    }
-    setTranscript(result.transcript ?? "");
   }
 
   const errorLine = error && (
@@ -280,7 +290,7 @@ export default function CallInsightPanel({
           className="self-start"
           aria-expanded={transcriptOpen}
           aria-controls={panelId}
-          onClick={toggleTranscript}
+          onClick={() => setTranscriptOpen((current) => !current)}
         >
           {transcriptOpen ? "Hide transcript" : "Transcript"}
         </Button>
@@ -289,7 +299,7 @@ export default function CallInsightPanel({
             id={panelId}
             className="max-h-80 overflow-auto px-2 text-[14px] leading-5 whitespace-pre-wrap"
           >
-            {transcript ?? "Loading…"}
+            {transcript === null ? "Loading…" : <QuotedText text={transcript} focus={focus} />}
           </div>
         )}
       </div>
