@@ -84,6 +84,7 @@ export default function CompanyRow({
     <TableRow
       role="row"
       onClick={(event) => {
+        if (!event.currentTarget.contains(event.target as Node)) return;
         if (event.target instanceof Element && event.target.closest("a, button, input")) return;
         if (selecting) {
           onToggle(event.shiftKey);

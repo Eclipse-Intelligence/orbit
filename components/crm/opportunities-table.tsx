@@ -89,6 +89,7 @@ function OpportunityTableRow({
     <TableRow
       role="row"
       onClick={(event) => {
+        if (!event.currentTarget.contains(event.target as Node)) return;
         if (event.target instanceof Element && event.target.closest("a, button, input")) return;
         if (event.metaKey || event.ctrlKey) window.open(href, "_blank", "noopener");
         else router.push(href);
@@ -267,7 +268,7 @@ export default function OpportunitiesTable({
               )}
               <TableRow role="row" className={TABLE_ROW_CLASS}>
                 <td role="cell" className="col-span-full">
-                  <div className="sticky left-0 w-fit max-w-[100vw]">{adder}</div>
+                  <div className="sticky left-0 w-fit max-w-[100vw] max-md:w-screen">{adder}</div>
                 </td>
               </TableRow>
             </TableBody>
