@@ -275,8 +275,9 @@ describe("worth sending", () => {
   });
 
   it("knows who was speaking and which links can be shared", () => {
-    assert.equal(saidByUs(`Me: ${WORRY}`, WORRY, []), true);
+    assert.equal(saidByUs(`Them: Hello\nMe: ${WORRY}`, WORRY, []), true);
     assert.equal(saidByUs(`Me: Hello\nThem: ${WORRY}`, WORRY, []), false);
+    assert.equal(saidByUs(`Mark Ridgeon: How is it going? Well, ${WORRY}. I see.`, WORRY, ["Mark Ridgeon"]), false);
     assert.equal(publicUrl("https://read.readwise.io/read/1"), null);
     assert.equal(publicUrl("mailto:reader-forwarded-email/1"), null);
     assert.equal(publicUrl(`${ARTICLE}?utm_source=a&id=2#top`), `${ARTICLE}?id=2`);

@@ -28,6 +28,7 @@ const POINTS_SYSTEM = `You read one conversation between a small business ("us")
 - Keep a question they asked, a worry they have, or a problem they described about how their own business works.
 - Leave out anything only we can answer (our price, contract, dates, scope, availability), arrangements, small talk, and anything the conversation itself already settled.
 - quote is their own words, copied exactly from one place, ${QUOTE_MIN_WORDS} to 40 words, and clear to someone who hasn't read the rest. Never use words said by us. A point without an exact quote is thrown away.
+- When "speakers" is "not separated", the whole call was recorded under one name, so ignore that name and work out who is talking from what is said. Use a quote only when it is clearly theirs.
 - person is the id of the person in "them" who said it. If you can't tell which of them said it, leave the point out.
 - about is the underlying problem in one plain sentence, worded so it finds helpful reading in a search. No names.
 - At most ${POINTS_MAX} points, the most important first. Most conversations have none or one, so an empty list is a good answer.
@@ -72,12 +73,19 @@ function tidy(text: string, max: number) {
   return text.replace(/\s*[\u2013\u2014]\s*/g, ", ").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+function speakerLabels(transcript: string) {
+  return [...transcript.matchAll(/(?:^|\n)\s*([^\n:]{1,60}):\s/g)].map((match) => ({ at: match.index, name: match[1].trim().toLowerCase() }));
+}
+
+export function separatesSpeakers(transcript: string) {
+  return new Set(speakerLabels(transcript).map((label) => label.name)).size > 1;
+}
+
 export function saidByUs(transcript: string, quote: string, us: string[]) {
   const range = quoteRange(transcript, quote);
   if (!range) return true;
-  const before = transcript.slice(0, range.start);
-  const labels = [...before.matchAll(/(?:^|\n)\s*([^\n:]{1,60}):\s/g)];
-  const speaker = labels.at(-1)?.[1].trim().toLowerCase();
+  if (!separatesSpeakers(transcript)) return false;
+  const speaker = speakerLabels(transcript).findLast((label) => label.at < range.start)?.name;
   return speaker !== undefined && (speaker === "me" || us.some((name) => name.trim().toLowerCase() === speaker));
 }
 
@@ -87,7 +95,7 @@ export async function readPoints(conversation: Conversation, us: string[], optio
     {
       us,
       them: conversation.people.map((person, index) => ({ id: `p${index + 1}`, name: person.name, role: person.jobTitle, company: person.companyName })),
-      conversation: { kind: conversation.kind, date: day(conversation.at), title: conversation.title, text: withinWindow(conversation.text) },
+      conversation: { kind: conversation.kind, date: day(conversation.at), title: conversation.title, ...(conversation.kind === "call" ? { speakers: separatesSpeakers(conversation.text) ? "labelled" : "not separated" } : {}), text: withinWindow(conversation.text) },
     },
     pointsSchema,
     options,
