@@ -3,7 +3,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { readCampaigns } from "@/lib/campaigns/agent";
 import { campaignBrief, changedSteps, findLiveCampaigns } from "@/lib/campaigns/brief";
 import { noteParts } from "@/lib/campaigns/format";
-import { addCampaignNote, setCampaignGoal } from "@/lib/campaigns/notes";
+import { addCampaignNote, deleteCampaignNote, setCampaignGoal } from "@/lib/campaigns/notes";
 import { getCampaign, listCampaignNotes } from "@/lib/crm/campaigns";
 import { createContact } from "@/lib/crm/contacts";
 import { CrmError } from "@/lib/crm/errors";
@@ -186,10 +186,29 @@ describe("campaign goals, notes and reviews", () => {
     await assert.rejects(queryAsUser(member.userId, insert, [owner.workspaceId, hvac, owner.userId]), /row-level security/);
     await assert.rejects(queryAsUser(outsider.userId, insert, [owner.workspaceId, hvac, outsider.userId]), /row-level security/);
     await assert.rejects(queryAsUser(owner.userId, "update crm.campaign_notes set body = 'y'"), /permission denied/);
-    await assert.rejects(queryAsUser(owner.userId, "delete from crm.campaign_notes"), /permission denied/);
     const { actor: agent } = await createAgent(owner.workspaceId, ["crm:read"]);
     const read = (await readCampaigns(agent, { view: "campaign", campaignId: hvac })) as { campaign: { goal: string; notes: { title: string }[] } };
     assert.deepEqual(read.campaign.notes.map((note) => note.title), ["Finding"]);
+  });
+
+  it("lets anyone in the workspace delete a note, once, and nobody else", async () => {
+    const workflow = await createWorkflow(owner, { name: "Campaign review" });
+    const provenance = { operation: "workflow_add_note", source: "workflow" };
+    const bad = await addCampaignNote(owner, hvac, { title: "Bad advice", body: "Text", workflowId: workflow.id, dedupeKey: "delete:1" }, provenance);
+    const kept = await addCampaignNote(owner, hvac, { title: "Good advice", body: "Text", workflowId: workflow.id, dedupeKey: "delete:2" }, provenance);
+    const ids = async () => (await listCampaignNotes(owner, hvac)).map((note) => note.id);
+    const { actor: agent } = await createAgent(owner.workspaceId, ["crm:read", "campaigns:write"]);
+    await assert.rejects(deleteCampaignNote(agent, hvac, bad.id), refused("forbidden"));
+    await assert.rejects(deleteCampaignNote(outsider, hvac, bad.id), refused("not_found"));
+    await queryAsUser(outsider.userId, "delete from crm.campaign_notes where id = $1", [bad.id]);
+    await deleteCampaignNote(owner, founders, bad.id);
+    assert.ok((await ids()).includes(bad.id));
+    await deleteCampaignNote(member, hvac, bad.id);
+    await deleteCampaignNote(member, hvac, bad.id);
+    const left = await ids();
+    assert.ok(!left.includes(bad.id) && left.includes(kept.id));
+    const audits = await sql<{ title: string }>("select changes->>'title' as title from crm.audit_events where event_type = 'campaign.note_deleted' and entity_id = $1", [hvac]);
+    assert.deepEqual(audits.map((row) => row.title), ["Bad advice"]);
   });
 
   it("finds only live campaigns in the workspace, by channel and choice", async () => {

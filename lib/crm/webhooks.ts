@@ -100,6 +100,7 @@ export const WEBHOOK_EVENTS = [
   "campaign.auto_add_changed",
   "campaign.goal_changed",
   "campaign.note_added",
+  "campaign.note_deleted",
 ] as const;
 
 const BACKOFF_SECONDS = [60, 300, 1800, 7200];

@@ -84,3 +84,27 @@ export async function addCampaignNote(
   if (saved.added) scheduleWebhooks();
   return saved;
 }
+
+export async function deleteCampaignNote(actor: Actor, campaignId: string, noteId: string, options: { provenance?: Provenance } = {}): Promise<void> {
+  assertScope(actor.scopes, "campaigns:write");
+  if (actor.type !== "user") throw new CrmError("forbidden", "Only people can delete this.", 403);
+  if (!isUuid(campaignId)) throw notFound("campaign");
+  if (!isUuid(noteId)) throw notFound("note");
+  const provenance = options.provenance ?? { operation: "delete_campaign_note", source: "web" };
+  const deleted = await withActor(actor, async (db) => {
+    const found = await db.query<{ name: string; channel: string }>("select name, channel from crm.campaigns where id = $1 and workspace_id = $2", [campaignId, actor.workspaceId]);
+    const campaign = found.rows[0];
+    if (!campaign) throw notFound("campaign");
+    const removed = await db.query<{ title: string }>("delete from crm.campaign_notes where id = $1 and campaign_id = $2 and workspace_id = $3 returning title", [noteId, campaignId, actor.workspaceId]);
+    const note = removed.rows[0];
+    if (!note) return false;
+    await recordAudit(db, actor, CAMPAIGN_AUDIT_EVENTS.noteDeleted, "campaign", campaignId, provenance, {
+      campaign: campaign.name,
+      channel: campaign.channel,
+      noteId,
+      title: note.title,
+    });
+    return true;
+  });
+  if (deleted) scheduleWebhooks();
+}

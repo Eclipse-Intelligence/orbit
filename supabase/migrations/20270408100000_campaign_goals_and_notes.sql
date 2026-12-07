@@ -47,12 +47,16 @@ create policy campaign_notes_insert_member on crm.campaign_notes
     and created_by = (select private.session_user_id())
     and exists (select 1 from crm.campaigns k where k.id = campaign_id and k.workspace_id = campaign_notes.workspace_id)
   );
+drop policy if exists campaign_notes_delete_member on crm.campaign_notes;
+create policy campaign_notes_delete_member on crm.campaign_notes
+  for delete to authenticated using (workspace_id in (select private.user_workspace_ids()));
 drop policy if exists campaign_notes_select_agent on crm.campaign_notes;
 create policy campaign_notes_select_agent on crm.campaign_notes
   for select to crm_agent using (workspace_id = (select private.request_workspace_id()));
 
 revoke all on crm.campaign_notes from anon, authenticated, crm_agent;
 grant select on crm.campaign_notes to authenticated, crm_agent;
+grant delete on crm.campaign_notes to authenticated;
 grant insert (workspace_id, campaign_id, title, body, workflow_id, workflow_name, steps, results, dedupe_key, created_by) on crm.campaign_notes to authenticated;
 
 reset lock_timeout;

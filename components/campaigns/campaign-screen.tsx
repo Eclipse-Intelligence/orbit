@@ -716,7 +716,7 @@ export default function CampaignScreen({
 
           {notes.length > 0 && (
             <Section title="Notes">
-              <CampaignNotes notes={notes} />
+              <CampaignNotes campaignId={campaign.id} notes={notes} canDelete={canAct} />
             </Section>
           )}
 
