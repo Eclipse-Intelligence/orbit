@@ -180,6 +180,19 @@ export function variableOptions(definition: WorkflowDefinition | null, nodeId?: 
       { path: "proposal.clientUrl", label: "Client's link", group: "Proposal" },
     );
   }
+  if (type !== "campaign_event" && definition?.nodes.some((node) => node.type === "find_campaigns")) {
+    options.push(
+      { path: "campaign.name", label: "Campaign", group: "Campaign" },
+      { path: "campaign.channel", label: "Channel", group: "Campaign" },
+      { path: "campaign.url", label: "Link to the campaign", group: "Campaign" },
+    );
+  }
+  if (definition?.nodes.some((node) => node.type === "find_campaigns")) {
+    options.push(
+      { path: "campaign.goal", label: "Goal", group: "Campaign" },
+      { path: "campaign.details", label: "Goal, steps, results, replies, settings and notes", group: "Campaign" },
+    );
+  }
   if (type === "campaign_event") {
     options.push(
       { path: "campaign.name", label: "Campaign", group: "Campaign" },
@@ -291,6 +304,9 @@ export function variableOptions(definition: WorkflowDefinition | null, nodeId?: 
     }
     if (step.type === "find_records") {
       options.push({ path: `steps.${step.id}.records`, label: "Records found", group }, { path: `steps.${step.id}.count`, label: "How many", group });
+    }
+    if (step.type === "find_campaigns") {
+      options.push({ path: `steps.${step.id}.campaigns`, label: "Campaigns found", group }, { path: `steps.${step.id}.count`, label: "How many", group });
     }
     if (step.type === "upsert_record") {
       options.push(

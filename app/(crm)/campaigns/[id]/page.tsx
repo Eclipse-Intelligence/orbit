@@ -6,7 +6,7 @@ import { getUserActor } from "@/lib/auth/user";
 import { connectionStates } from "@/lib/campaigns/connections";
 import { campaignSyncLine, sequenceSteps } from "@/lib/campaigns/format";
 import { PROSPECT_FILTERS, type ProspectFilter } from "@/lib/campaigns/types";
-import { campaignMailboxes, getCampaign, listCampaignProspects } from "@/lib/crm/campaigns";
+import { campaignMailboxes, getCampaign, listCampaignNotes, listCampaignProspects } from "@/lib/crm/campaigns";
 import { CrmError } from "@/lib/crm/errors";
 
 export const dynamic = "force-dynamic";
@@ -40,17 +40,18 @@ export default async function CampaignPage({
   const filter = (PROSPECT_FILTERS as readonly string[]).includes(param(query.show)) ? (param(query.show) as ProspectFilter) : "all";
   const search = param(query.q);
   const page = Math.max(1, Math.min(Number(param(query.page)) || 1, 1000));
-  const loaded = await Promise.all([getCampaign(user, id), listCampaignProspects(user, id, { filter, search, page }), connectionStates(user)]).catch((error) => {
+  const loaded = await Promise.all([getCampaign(user, id), listCampaignProspects(user, id, { filter, search, page }), connectionStates(user), listCampaignNotes(user, id)]).catch((error) => {
     if (error instanceof CrmError && error.status === 404) return null;
     throw error;
   });
   if (!loaded) notFound();
-  const [campaign, prospects, states] = loaded;
+  const [campaign, prospects, states, notes] = loaded;
   const status = campaignSyncLine(campaign, states.find((item) => item.provider === campaign.provider));
   return (
     <CampaignScreen
       viewer={{ id: user.userId, name: user.fullName || user.email, email: user.email, role: user.role, workspaceName: user.workspaceName, workspaceId: user.workspaceId }}
       campaign={campaign}
+      notes={notes.map(({ id: noteId, title, body, workflowName, createdAt }) => ({ id: noteId, title, body, workflowName, createdAt }))}
       prospects={prospects}
       syncLine={status}
       filter={filter}

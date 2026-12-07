@@ -6,6 +6,7 @@ import {
   EVENT_KINDS,
   type CampaignChannel,
   type CampaignDetail,
+  type CampaignNote,
   type CampaignOption,
   type CampaignEventKind,
   type CampaignProviderId,
@@ -112,12 +113,13 @@ async function readCampaign(db: Db, actor: Actor, id: string) {
       sync_error: string | null;
       stray: number | null;
       auto_add: AutoAdd;
+      goal: string;
       lead_state_read: boolean;
     }
   >(
     SUMMARY_SQL.replace(
       "select k.id,",
-      "select k.sequence, k.variables, k.day_stats, k.sender_ids, k.sync_error, k.auto_add, (k.sync_state->>'strayConversations')::int as stray, k.sync_state ? 'leadStateAt' as lead_state_read, k.id,",
+      "select k.sequence, k.variables, k.day_stats, k.sender_ids, k.sync_error, k.auto_add, k.goal, (k.sync_state->>'strayConversations')::int as stray, k.sync_state ? 'leadStateAt' as lead_state_read, k.id,",
     ) + " where k.id = $1 and k.workspace_id = $2",
     [id, actor.workspaceId],
   );
@@ -143,11 +145,11 @@ export function fillDays(rows: DayStats[], now = new Date(), count = CHART_DAYS,
 function linkedinSteps(sequence: SequenceStep[], counts: { kind: string; step: number | null; count: number }[]): StepStats[] {
   const total = (kind: string, step: number | null = null) =>
     counts.filter((row) => row.kind === kind && (step === null || row.step === step)).reduce((sum, row) => sum + row.count, 0);
-  let message = 0;
-  return sequence.map((step) => {
-    if (step.subject === "Invite") return { step: step.step, variant: step.variant, sent: total("invite_sent"), opened: 0, replied: 0, accepted: total("invite_accepted") };
-    message += 1;
-    return { step: step.step, variant: step.variant, sent: total("message_sent", message), opened: 0, replied: 0 };
+  const messages = [...new Set(sequence.filter((step) => step.subject === "Message").map((step) => step.step))];
+  return sequence.flatMap((step) => {
+    if (step.subject === "Invite") return [{ step: step.step, variant: step.variant, sent: total("invite_sent"), opened: 0, replied: 0, accepted: total("invite_accepted") }];
+    if (step.subject === "Message") return [{ step: step.step, variant: step.variant, sent: total("message_sent", messages.indexOf(step.step) + 1), opened: 0, replied: 0 }];
+    return [];
   });
 }
 
@@ -247,6 +249,7 @@ export async function getCampaign(actor: Actor, id: string): Promise<CampaignDet
     return {
       ...summary(row),
       leadFunnel: funnel,
+      goal: row.goal,
       autoAdd: row.auto_add ?? "off",
       sequence,
       variables: row.variables ?? [],
@@ -264,7 +267,30 @@ export async function getCampaign(actor: Actor, id: string): Promise<CampaignDet
   });
 }
 
-export async function campaignOptions(actor: Actor, options: { all?: boolean } = {}): Promise<CampaignOption[]> {
+export async function listCampaignNotes(actor: Actor, campaignId: string): Promise<CampaignNote[]> {
+  assertScope(actor.scopes, "crm:read");
+  if (!isUuid(campaignId)) throw notFound("campaign");
+  return withActor(actor, async (db) => {
+    const result = await db.query<{ id: string; title: string; body: string; workflow_name: string; created_at: Date; steps: SequenceStep[]; results: CampaignNote["results"] }>(
+      `select n.id, n.title, n.body, n.workflow_name, n.created_at, n.steps, n.results
+       from crm.campaign_notes n
+       where n.campaign_id = $1 and n.workspace_id = $2
+       order by n.created_at desc, n.id`,
+      [campaignId, actor.workspaceId],
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      body: row.body,
+      workflowName: row.workflow_name,
+      createdAt: row.created_at.toISOString(),
+      steps: row.steps ?? [],
+      results: row.results ?? {},
+    }));
+  });
+}
+
+export async function campaignOptions(actor: Actor, options: { all?: boolean; live?: boolean } = {}): Promise<CampaignOption[]> {
   assertScope(actor.scopes, "crm:read");
   return withActor(actor, async (db) => {
     const result = await db.query<{ id: string; name: string; channel: CampaignOption["channel"]; status: CampaignStatus; provider: CampaignProviderId }>(
@@ -274,7 +300,7 @@ export async function campaignOptions(actor: Actor, options: { all?: boolean } =
        order by k.channel, lower(k.name), k.id`,
       [actor.workspaceId],
     );
-    return result.rows.filter((row) => options.all || !addRefusal(row)).map((row) => ({ id: row.id, name: row.name, channel: row.channel }));
+    return result.rows.filter((row) => (options.live ? row.status === "active" : options.all || !addRefusal(row))).map((row) => ({ id: row.id, name: row.name, channel: row.channel }));
   });
 }
 

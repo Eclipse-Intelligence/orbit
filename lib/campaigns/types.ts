@@ -120,7 +120,22 @@ export type AutoAdd = (typeof AUTO_ADD)[number];
 
 export type LeadFunnel = { contacted: number; accepted: number; replied: number; interested?: number };
 
+export const GOAL_MAX = 2000;
+
+export type CampaignResults = Partial<Record<StatKey, number>>;
+
+export type CampaignNote = {
+  id: string;
+  title: string;
+  body: string;
+  workflowName: string;
+  createdAt: string;
+  steps: SequenceStep[];
+  results: CampaignResults;
+};
+
 export type CampaignDetail = CampaignSummary & {
+  goal: string;
   autoAdd: AutoAdd;
   leadFunnel: LeadFunnel | null;
   sequence: SequenceStep[];

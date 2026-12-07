@@ -10,6 +10,7 @@ import { handleCampaignEvents } from "@/lib/campaigns/events";
 import { addedLine, campaignThreadPath } from "@/lib/campaigns/format";
 import { addCompanyContacts, addProspects, saveCampaignVariables } from "@/lib/campaigns/prospects";
 import type { VariableBrief } from "@/lib/campaigns/types";
+import { setCampaignGoal } from "@/lib/campaigns/notes";
 import { removeProspect, setCampaignAutoAdd, setCampaignPaused, setProspectCategory, setProspectPaused, startCampaign, type RemoveResult } from "@/lib/campaigns/manage";
 import { replyToProspect, type ReplyResult } from "@/lib/campaigns/replies";
 import { linkCampaignSender } from "@/lib/campaigns/senders";
@@ -97,6 +98,17 @@ export async function setCampaignAutoAddAction(campaignId: string, value: string
     await setCampaignAutoAdd(user, campaignId, value);
     revalidatePath(`/campaigns/${campaignId}`);
     return {};
+  } catch (error) {
+    return { error: error instanceof CrmError ? error.message : "Couldn't save. Try again." };
+  }
+}
+
+export async function setCampaignGoalAction(campaignId: string, value: string): Promise<{ error?: string; goal?: string }> {
+  const user = await requireUser();
+  try {
+    const goal = await setCampaignGoal(user, campaignId, value);
+    revalidatePath(`/campaigns/${campaignId}`);
+    return { goal };
   } catch (error) {
     return { error: error instanceof CrmError ? error.message : "Couldn't save. Try again." };
   }
