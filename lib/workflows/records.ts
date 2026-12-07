@@ -146,6 +146,11 @@ export function isRecordItem(value: unknown): value is { type: "company" | "cont
   return Boolean(item && (item.type === "company" || item.type === "contact") && typeof item.id === "string" && isUuid(item.id));
 }
 
+export function isCampaignItem(value: unknown): value is { type: "campaign"; id: string } {
+  const item = value as { type?: unknown; id?: unknown } | null;
+  return Boolean(item && item.type === "campaign" && typeof item.id === "string" && isUuid(item.id));
+}
+
 type UpsertInput = {
   object: "company" | "contact";
   name: string;

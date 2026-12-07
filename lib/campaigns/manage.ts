@@ -24,6 +24,9 @@ export const CAMPAIGN_AUDIT_EVENTS = {
   categoryChanged: "campaign.category_changed",
   replySent: "campaign.reply_sent",
   autoAddChanged: "campaign.auto_add_changed",
+  goalChanged: "campaign.goal_changed",
+  noteAdded: "campaign.note_added",
+  noteDeleted: "campaign.note_deleted",
 } as const;
 
 const CATEGORY_MAX = 100;

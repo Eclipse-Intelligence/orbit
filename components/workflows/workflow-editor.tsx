@@ -64,6 +64,7 @@ const DEFAULTS: Record<StepType, Record<string, unknown>> = {
   send_email: { subject: "", body: "" },
   linear_issue: { title: "", description: "", priority: "medium" },
   find_records: { object: "contact", lifecycles: [], tag: "", owner: "", openOpportunity: "any", quietDays: "", search: "", order: "least_contacted", limit: 25, skipDays: "" },
+  find_campaigns: { channel: "", campaignIds: [] },
   upsert_record: { object: "company", name: "", domain: "", website: "", tags: "", create: true, useInRun: false },
   find_email: {},
   add_to_campaign: { campaignId: "", campaignName: "", channel: "" },

@@ -9,7 +9,7 @@ import { campaignSenderNames } from "@/lib/campaigns/senders";
 import { doNotContactFor } from "@/lib/campaigns/suppression";
 import { getProspectThread } from "@/lib/campaigns/threads";
 import { PROSPECT_FILTERS, type CampaignChannel, type ProspectFilter } from "@/lib/campaigns/types";
-import { campaignChannel, campaignOfProspect, campaignSummaryOf, contactProspectId, getCampaign, listCampaignActivity, listCampaignProspects, listCampaigns } from "@/lib/crm/campaigns";
+import { campaignChannel, campaignOfProspect, campaignSummaryOf, contactProspectId, getCampaign, listCampaignActivity, listCampaignNotes, listCampaignProspects, listCampaigns } from "@/lib/crm/campaigns";
 import { CrmError } from "@/lib/crm/errors";
 import { isUuid, replayOrRunOutside, requestHash } from "@/lib/crm/mutate";
 import { suppressedRefusal } from "@/lib/crm/suppressions";
@@ -83,8 +83,11 @@ export async function readCampaigns(actor: Actor, input: CampaignReadInput) {
   switch (view) {
     case "list":
       return { campaigns: await listCampaigns(actor, { channel }) };
-    case "campaign":
-      return { campaign: await getCampaign(actor, needed(input.campaignId, "campaignId", "Pass campaignId from the list.")) };
+    case "campaign": {
+      const campaign = await getCampaign(actor, needed(input.campaignId, "campaignId", "Pass campaignId from the list."));
+      const notes = await listCampaignNotes(actor, campaign.id);
+      return { campaign: { ...campaign, notes: notes.map(({ id, title, body, workflowName, createdAt }) => ({ id, title, body, workflowName, createdAt })) } };
+    }
     case "prospects":
       return {
         prospects: await listCampaignProspects(actor, needed(input.campaignId, "campaignId", "Pass campaignId from the list."), {

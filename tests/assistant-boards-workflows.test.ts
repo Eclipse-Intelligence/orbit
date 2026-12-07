@@ -118,7 +118,7 @@ describe("assistant board and workflow tools", () => {
         "at-risk-follow-up",
         "next-step",
         "requests-to-linear",
-        "job-changes",
+        "job-changes", "campaign-review",
         "bounce-check",
         "daily-prospecting",
         "linkedin-finished-then-email",

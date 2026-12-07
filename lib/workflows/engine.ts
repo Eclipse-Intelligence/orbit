@@ -62,7 +62,7 @@ import {
   type WorkflowDefinition,
 } from "@/lib/workflows/definition";
 import { conditionsPass, display, mentionsOutreach, render, resolve, webCheckVars, type Vars } from "@/lib/workflows/variables";
-import { findRecords, isRecordItem, readFindConfig, tagsFrom, upsertRecord } from "@/lib/workflows/records";
+import { findRecords, isCampaignItem, isRecordItem, readFindConfig, tagsFrom, upsertRecord } from "@/lib/workflows/records";
 import { ENRICHMENT_SERVICES, ServiceBusy, withService, type Service } from "@/lib/workflows/limits";
 import { addTags, removeTags } from "@/lib/crm/tags";
 import { enrichContact, type FindProgress } from "@/lib/enrichment/contacts";
@@ -76,7 +76,7 @@ type LoopFrame = {
   id: string;
   items: unknown[];
   index: number;
-  outer?: { company: unknown; contact: unknown };
+  outer?: { company: unknown; contact: unknown; campaign?: unknown };
   recordIndex?: number;
 };
 
@@ -595,11 +595,31 @@ async function recordVars(actor: UserActor, item: { type: "company" | "contact";
   return company ? { company: companyVars(company), contact: undefined } : null;
 }
 
+async function loadCampaignItem(ctx: Ctx, id: string) {
+  delete ctx.vars.company;
+  delete ctx.vars.contact;
+  delete ctx.vars.campaign;
+  const { campaignBrief } = await import("@/lib/campaigns/brief");
+  const found = await maybe(() => campaignBrief(ctx.actor, id));
+  if (!found) throw new ItemSkipped("This campaign is no longer in Orbit", { skipped: true, reason: "campaign_missing" });
+  const { campaign, details } = found;
+  ctx.vars.campaign = {
+    id: campaign.id,
+    name: campaign.name || "Untitled campaign",
+    channel: campaign.channel,
+    status: campaign.status,
+    goal: campaign.goal,
+    url: link(`/campaigns/${campaign.id}`),
+    details,
+  };
+}
+
 async function applyLoopRecord(ctx: Ctx, state: RunState) {
   const frame = (state.frames ?? []).at(-1);
   if (!frame || frame.recordIndex === frame.index) return;
-  frame.recordIndex = frame.index;
   const item = frame.items[frame.index];
+  if (isCampaignItem(item)) await loadCampaignItem(ctx, item.id);
+  frame.recordIndex = frame.index;
   if (!isRecordItem(item)) return;
   const loaded = await recordVars(ctx.actor, item);
   if (!loaded) return;
@@ -611,7 +631,8 @@ async function applyLoopRecord(ctx: Ctx, state: RunState) {
 
 function restoreOuter(frame: LoopFrame, vars: Vars) {
   if (!frame.outer) return;
-  for (const key of ["company", "contact"] as const) {
+  const keys = isCampaignItem(frame.items[frame.index]) ? (["company", "contact", "campaign"] as const) : (["company", "contact"] as const);
+  for (const key of keys) {
     if (frame.outer[key] === undefined) delete vars[key];
     else vars[key] = frame.outer[key];
   }
@@ -737,7 +758,7 @@ async function aiStep(ctx: Ctx, step: Step): Promise<StepResult> {
     fetchImpl: ctx.fetchImpl,
     deadline: ctx.deadline,
     webSearch,
-    ...(webSearch ? { timeoutMs: LONG_AI_MS, attempts: 1 } : {}),
+    ...(webSearch ? { timeoutMs: LONG_AI_MS, attempts: 1 } : readsCampaign(step) ? { timeoutMs: LONG_AI_MS } : {}),
   }));
   const data = result.data as Record<string, unknown>;
   if (webSearch) {
@@ -762,8 +783,12 @@ const RETRY_DELAY_MS = 60_000;
 const LONG_AI_MS = 180_000;
 export const LONG_TICK_MS = 280_000;
 
+function readsCampaign(step: Step) {
+  return /\{\{\s*campaign\.details\s*\}\}/.test(str(step.config.prompt));
+}
+
 function needsLongTime(step: Step, test: boolean) {
-  return (step.type === "ai" && step.config.webSearch === true) || ((step.type === "find_email" || step.type === "add_to_campaign") && !test);
+  return (step.type === "ai" && (step.config.webSearch === true || readsCampaign(step))) || ((step.type === "find_email" || step.type === "add_to_campaign") && !test);
 }
 
 function stepName(step: Step) {
@@ -1431,6 +1456,21 @@ async function loadOutreach(ctx: Ctx) {
   contact.outreach = await contactOutreach(ctx.actor, contact.id);
 }
 
+async function campaignNoteStep(ctx: Ctx, step: Step, body: string): Promise<StepResult> {
+  const campaignId = (ctx.vars.campaign as { id?: string | null } | undefined)?.id;
+  if (!campaignId) throw new CrmError("invalid_input", "This run has no campaign to add a note to.", 400);
+  const { addCampaignNote, campaignNoteProblem } = await import("@/lib/campaigns/notes");
+  const problem = campaignNoteProblem(body);
+  if (problem) throw new ItemSkipped(problem, { skipped: true, reason: "note_not_added" });
+  const note = await addCampaignNote(
+    ctx.actor,
+    campaignId,
+    { title: render(step.config.title, ctx.vars), body, workflowId: ctx.run.workflow_id, dedupeKey: runStepKey(ctx.run.id, step.id, ctx.state.frames ?? []) },
+    provenance(ctx, step),
+  );
+  return { kind: "next", output: { id: note.id, url: link(`/campaigns/${campaignId}`) } };
+}
+
 async function runStepAction(ctx: Ctx, step: Step): Promise<StepResult> {
   const config = step.config;
   if (ctx.run.test && (SIDE_EFFECTS.has(step.type) || step.type === "delay" || step.type === "approval")) {
@@ -1501,6 +1541,7 @@ async function runStepAction(ctx: Ctx, step: Step): Promise<StepResult> {
     }
     case "add_note": {
       const body = render(config.body, ctx.vars).trim();
+      if (config.target === "campaign") return campaignNoteStep(ctx, step, body);
       if (!body) throw new CrmError("invalid_input", "The note is empty.", 400);
       const companyId = (ctx.vars.company as { id?: string } | undefined)?.id ?? null;
       const contactId = (ctx.vars.contact as { id?: string } | undefined)?.id ?? null;
@@ -1570,7 +1611,9 @@ async function runStepAction(ctx: Ctx, step: Step): Promise<StepResult> {
       const title = render(config.title, ctx.vars).replace(/\s+/g, " ").trim().slice(0, 200) || "Workflow update";
       const company = ctx.vars.company as { id?: string } | undefined;
       const contact = ctx.vars.contact as { id?: string } | undefined;
-      const href = company?.id ? companyHref(company.id) : contact?.id ? contactHref(contact.id) : `/workflows/${ctx.run.workflow_id}`;
+      const campaign = ctx.vars.campaign as { id?: string; details?: string } | undefined;
+      const campaignHref = campaign?.id && campaign.details ? `/campaigns/${campaign.id}` : null;
+      const href = company?.id ? companyHref(company.id) : contact?.id ? contactHref(contact.id) : (campaignHref ?? `/workflows/${ctx.run.workflow_id}`);
       const earlier = await startEffect(ctx, step);
       if (earlier) return { kind: "next", output: { to, title }, replayed: earlier };
       await notify(ctx.actor, to, { title, body: render(config.body, ctx.vars).trim().slice(0, 4000) || null, href, source: "workflow" });
@@ -1595,6 +1638,13 @@ async function runStepAction(ctx: Ctx, step: Step): Promise<StepResult> {
       const found = readFindConfig(config, ctx.actor.userId, { feedsParallel: feedsParallelLoop(ctx.definition, step.id) });
       const records = await findRecords(ctx.actor, ctx.run.workflow_id, found, { mark: !ctx.run.test });
       return { kind: "next", output: { count: records.length, records } };
+    }
+    case "find_campaigns": {
+      const { findLiveCampaigns } = await import("@/lib/campaigns/brief");
+      const channel = config.channel === "email" || config.channel === "linkedin" ? config.channel : null;
+      const campaignIds = Array.isArray(config.campaignIds) ? config.campaignIds.filter((id): id is string => typeof id === "string" && Boolean(id)) : [];
+      const campaigns = await findLiveCampaigns(ctx.actor, { channel, campaignIds });
+      return { kind: "next", output: { count: campaigns.length, campaigns } };
     }
     case "upsert_record": {
       const object = str(config.object) === "contact" ? "contact" : "company";
@@ -1906,7 +1956,7 @@ async function fanOut(ctx: Ctx, step: Step, items: unknown[], atOnce: number): P
         vars: { ...base, loop: { item, index: start + offset + 1, total: items.length } },
         frames: [],
         itemName: itemLabel(item, start + offset),
-        ...(isRecordItem(item) ? { loadItem: true } : {}),
+        ...(isRecordItem(item) || isCampaignItem(item) ? { loadItem: true } : {}),
       }),
     );
     await withActor(actor, async (db) => {
@@ -2000,6 +2050,11 @@ async function runTestChildren(ctx: Ctx, key: string, options: RunOptions): Prom
   return executeRun(ctx.run.id, ctx.actor.userId, ctx.actor.workspaceId, options);
 }
 
+function childCampaign(ctx: Ctx) {
+  const item = (ctx.vars.loop as { item?: unknown } | undefined)?.item;
+  return isCampaignItem(item) ? item.id : null;
+}
+
 async function loadChildItem(ctx: Ctx) {
   ctx.state.loadItem = false;
   const item = (ctx.vars.loop as { item?: unknown } | undefined)?.item;
@@ -2064,7 +2119,7 @@ async function runOnce(runId: string, ownerId: string, workspaceId: string, opti
   }
   const vars = state.vars ?? {};
   const ctx: Ctx = { actor, definition, run, state, vars, fetchImpl: options.fetchImpl, deadline: options.deadline };
-  if (state.loadItem) await loadChildItem(ctx);
+  if (state.loadItem && !childCampaign(ctx)) await loadChildItem(ctx);
   const nodes = new Map(definition.nodes.map((node) => [node.id, node]));
   let at: string | null = state.at !== undefined ? state.at : follow(definition, TRIGGER_NODE, "out", state, vars);
   const finish = async (status: "succeeded" | "cancelled", error: string | null = null): Promise<RunOutcome> => {
@@ -2145,6 +2200,11 @@ async function runOnce(runId: string, ownerId: string, workspaceId: string, opti
     let input: unknown = null;
     let done: Effect | null = null;
     try {
+      const campaign = state.loadItem ? childCampaign(ctx) : null;
+      if (campaign) {
+        await loadCampaignItem(ctx, campaign);
+        state.loadItem = false;
+      }
       await applyLoopRecord(ctx, state);
       if (mentionsOutreach(step.config)) await loadOutreach(ctx);
       input = renderedInput(step, step.type === "decide" ? webCheckVars(vars) : vars);
@@ -2262,7 +2322,7 @@ async function runOnce(runId: string, ownerId: string, workspaceId: string, opti
         }
         return run.test ? runTestChildren(ctx, spread.key, options) : "waiting";
       }
-      const frame: LoopFrame = { id: step.id, items: result.items, index: 0, outer: { company: vars.company, contact: vars.contact } };
+      const frame: LoopFrame = { id: step.id, items: result.items, index: 0, outer: { company: vars.company, contact: vars.contact, campaign: vars.campaign } };
       state.frames = [...(state.frames ?? []), frame];
       vars.loop = loopVars(frame);
       at = nextNode(definition, step.id, "each");

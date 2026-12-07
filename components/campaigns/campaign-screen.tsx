@@ -11,6 +11,8 @@ import Tag from "@/components/_ui/tag";
 import ChannelIcon from "@/components/campaigns/channel-icon";
 import VariableBriefs from "@/components/campaigns/variable-briefs";
 import { QuietTabs } from "@/components/crm/contact-activities";
+import CampaignGoal from "@/components/campaigns/campaign-goal";
+import CampaignNotes, { type CampaignNoteView } from "@/components/campaigns/campaign-notes";
 import SectionHeader from "@/components/crm/section-header";
 import type { Viewer } from "@/components/crm/viewer";
 import { importCampaignProspectAction, importCampaignProspectsAction, setCampaignAutoAddAction, setCampaignPausedAction, startCampaignAction } from "@/app/(crm)/campaigns/actions";
@@ -579,6 +581,7 @@ function StartButton({ campaignId, onError }: { campaignId: string; onError: (er
 export default function CampaignScreen({
   viewer,
   campaign,
+  notes,
   prospects,
   filter,
   search,
@@ -589,6 +592,7 @@ export default function CampaignScreen({
 }: {
   viewer: Viewer;
   campaign: CampaignDetail;
+  notes: CampaignNoteView[];
   prospects: ProspectPage;
   filter: ProspectFilter;
   search: string;
@@ -703,6 +707,18 @@ export default function CampaignScreen({
             <p className="caption-style text-subtle">{syncLine}</p>
             {campaign.strayConversations > 0 && <p className="caption-style text-subtle">{strayLine(campaign.strayConversations)}</p>}
           </Section>
+
+          {(canAct || campaign.goal) && (
+            <Section title="Goal">
+              <CampaignGoal campaignId={campaign.id} goal={campaign.goal} canEdit={canAct} />
+            </Section>
+          )}
+
+          {notes.length > 0 && (
+            <Section title="Notes">
+              <CampaignNotes campaignId={campaign.id} notes={notes} canDelete={canAct} />
+            </Section>
+          )}
 
           <Section title="Steps">
             <Steps campaign={campaign} />

@@ -36,6 +36,7 @@ export type BuilderOptions = {
   chatRooms?: { id: string; name: string }[];
   senders?: { email: string; primary: boolean }[];
   campaigns?: { id: string; name: string; channel: "email" | "linkedin" }[];
+  liveCampaigns?: { id: string; name: string; channel: "email" | "linkedin" }[];
   triggerCampaigns?: { id: string; name: string; channel: "email" | "linkedin" }[];
 };
 
@@ -497,6 +498,10 @@ export default function StepConfig({
     case "add_note":
       return (
         <div className="flex flex-col gap-3">
+          <Select id={`${step.id}-target`} label="Add to" value={c.target === "campaign" ? "campaign" : "record"} onChange={(value) => update({ ...c, target: value })}>
+            <option value="record">Company or contact</option>
+            <option value="campaign">Campaign</option>
+          </Select>
           {field("title", "Title")}
           {field("body", "Note", { rows: 5 })}
         </div>
@@ -781,6 +786,38 @@ export default function StepConfig({
     }
     case "find_email":
       return <p className="caption-style text-subtle leading-[1.4]">Ends the item when no valid email is found.</p>;
+    case "find_campaigns": {
+      const channel = c.channel === "email" || c.channel === "linkedin" ? c.channel : "";
+      const live = (options.liveCampaigns ?? []).filter((item) => !channel || item.channel === channel);
+      const chosen = Array.isArray(c.campaignIds) ? (c.campaignIds as string[]) : [];
+      const ended = (options.triggerCampaigns ?? []).filter((item) => chosen.includes(item.id) && !live.some((other) => other.id === item.id));
+      const missing = chosen.filter((id) => ![...live, ...ended].some((item) => item.id === id)).map((id) => ({ id, name: "Campaign not found" }));
+      return (
+        <div className="flex flex-col gap-3">
+          <Select id={`${step.id}-channel`} label="Channel" value={channel} onChange={(value) => update({ ...c, channel: value, campaignIds: [] })}>
+            <option value="">Email and LinkedIn</option>
+            <option value="email">Email</option>
+            <option value="linkedin">LinkedIn</option>
+          </Select>
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="caption-style text-subtle pb-1">Campaigns (all live if none ticked)</legend>
+            <div className="flex flex-col gap-2">
+              {[...live, ...ended.map((item) => ({ ...item, name: `${item.name || "Untitled campaign"} (not live)` })), ...missing].map((item) => (
+                <label key={item.id} className="flex items-center gap-2 text-[13.5px]">
+                  <Checkbox
+                    checked={chosen.includes(item.id)}
+                    onCheckedChange={(value) => update({ ...c, campaignIds: value === true ? [...chosen, item.id] : chosen.filter((id) => id !== item.id) })}
+                  />
+                  <span className="min-w-0 wrap-anywhere">{item.name || "Untitled campaign"}</span>
+                </label>
+              ))}
+              {live.length + ended.length + missing.length === 0 && <p className="ui-style text-subtle">No live campaigns</p>}
+            </div>
+          </fieldset>
+          <p className="caption-style text-subtle leading-[1.4]">Gives each campaign&apos;s goal, steps, results, replies, settings and notes.</p>
+        </div>
+      );
+    }
     case "add_to_campaign": {
       const campaigns = options.campaigns ?? [];
       const chosen = str(c.campaignId);

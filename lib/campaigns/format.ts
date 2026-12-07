@@ -4,6 +4,7 @@ import {
   type CampaignChannel,
   type CampaignEventKind,
   type CampaignProviderId,
+  type CampaignResults,
   type CampaignStatus,
   type CampaignSummary,
   type CampaignDetail,
@@ -68,6 +69,17 @@ export const PROVIDER_STATS: Record<CampaignProviderId, { funnel: FunnelLabel[];
 export function providerFigure(campaign: Pick<CampaignDetail, "provider" | "stats" | "leadFunnel">, key: StatKey): number | undefined {
   if (campaign.provider === "heyreach" && (key === "contacted" || key === "accepted" || key === "replied" || key === "interested")) return (campaign.leadFunnel as Partial<Record<StatKey, number>> | null)?.[key];
   return campaign.stats[key];
+}
+
+const RESULT_KEYS = ["leads", "contacted", "invites", "accepted", "messages", "sent", "opened", "replied", "interested", "positive", "bounced", "unsubscribed"] as const satisfies readonly StatKey[];
+
+export function campaignResults(campaign: Pick<CampaignDetail, "provider" | "stats" | "leadFunnel">): CampaignResults {
+  const results: CampaignResults = {};
+  for (const key of RESULT_KEYS) {
+    const value = providerFigure(campaign, key) ?? campaign.stats[key];
+    if (value !== undefined) results[key] = value;
+  }
+  return results;
 }
 
 export const HEYREACH_STATUS_LABELS: Record<string, string> = {
@@ -351,4 +363,25 @@ export function linkedinCapacityLine(capacity: { senders: number; invites: numbe
   if (capacity.invites === null) return `${senders}.`;
   const fit = linkedinFit(capacity.invites, capacity.messages, messageSteps) ?? capacity.invites;
   return `${senders} ${capacity.senders === 1 ? "sends" : "send"} ${count(capacity.invites)} invites a day. About ${count(fit)} new prospects a day fit.`;
+}
+
+export function noteParts(body: string): { wording: boolean; text: string }[] {
+  const parts: { wording: boolean; text: string }[] = [];
+  let lines: string[] = [];
+  let wording = false;
+  const push = () => {
+    const text = lines.join("\n").trim();
+    if (text) parts.push({ wording, text });
+    lines = [];
+  };
+  for (const line of body.replace(/\r\n/g, "\n").split("\n")) {
+    if (!/^\s*```\w*\s*$/.test(line)) {
+      lines.push(line);
+      continue;
+    }
+    push();
+    wording = !wording;
+  }
+  push();
+  return parts;
 }

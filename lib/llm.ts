@@ -93,7 +93,17 @@ function baseUrl() {
   return (process.env.LLM_API_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, "");
 }
 
+function wholeJson(text: string): { value: unknown } | null {
+  try {
+    return { value: JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) };
+  } catch {
+    return null;
+  }
+}
+
 export function extractJson(text: string): unknown {
+  const whole = wholeJson(text);
+  if (whole) return whole.value;
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
   const unfenced = (fenced ? fenced[1] : text).trim();
   const start = unfenced.indexOf("{");

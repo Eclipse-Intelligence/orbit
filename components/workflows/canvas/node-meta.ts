@@ -52,6 +52,7 @@ export const STEP_META: Record<StepType, { icon: Icon; group: NodeGroup }> = {
   send_email: { icon: EmailIcon, group: "action" },
   linear_issue: { icon: LinearIcon, group: "action" },
   find_records: { icon: SearchIcon, group: "logic" },
+  find_campaigns: { icon: SearchIcon, group: "logic" },
   upsert_record: { icon: BuildingIcon, group: "action" },
   find_email: { icon: AtSignIcon, group: "action" },
   add_to_campaign: { icon: SendIcon, group: "action" },
@@ -64,7 +65,7 @@ export const TRIGGER_ICON = ZapIcon;
 export const PALETTE: { label: string; types: StepType[] }[] = [
   { label: "AI", types: ["ai", "decide"] },
   { label: "Logic", types: ["if", "filter", "loop", "delay", "approval"] },
-  { label: "Records", types: ["find_records", "upsert_record", "update_record", "find_email"] },
+  { label: "Records", types: ["find_records", "find_campaigns", "upsert_record", "update_record", "find_email"] },
   { label: "Actions", types: ["create_task", "add_note", "board", "notify", "post_to_chat", "send_email", "add_to_campaign", "create_proposal", "linear_issue", "webhook"] },
 ];
 
@@ -134,6 +135,11 @@ export function nodeSummary(node: WorkflowNode) {
       const what = c.object === "company" ? "companies" : "contacts";
       const quiet = Number(c.quietDays) > 0 ? `, quiet ${Number(c.quietDays)}+ days` : "";
       return `Up to ${Number(c.limit) || 25} ${what}${quiet}`;
+    }
+    case "find_campaigns": {
+      const chosen = Array.isArray(c.campaignIds) ? c.campaignIds.length : 0;
+      const channel = c.channel === "email" ? "email " : c.channel === "linkedin" ? "LinkedIn " : "";
+      return chosen > 0 ? `${chosen} ${channel}${chosen === 1 ? "campaign" : "campaigns"}` : `All live ${channel}campaigns`;
     }
     case "upsert_record": {
       const tags = plain(text(c.tags));

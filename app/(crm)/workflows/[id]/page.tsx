@@ -47,7 +47,7 @@ export default async function WorkflowPage({
   if (!user) redirect("/login");
   if (!workflow) notFound();
   const query = await searchParams;
-  const [runs, boards, pipeline, members, companies, contacts, lifecycles, proposalTemplates, products, aiFields, chat, senders, campaigns, triggerCampaigns] = await Promise.all([
+  const [runs, boards, pipeline, members, companies, contacts, lifecycles, proposalTemplates, products, aiFields, chat, senders, campaigns, triggerCampaigns, liveCampaigns] = await Promise.all([
     workflow.mine ? listRuns(user, workflow.id) : Promise.resolve([]),
     listBoards(user),
     listPipeline(user),
@@ -62,6 +62,7 @@ export default async function WorkflowPage({
     workflow.mine ? listSenders(user).catch(() => []) : Promise.resolve([]),
     campaignOptions(user).catch(() => []),
     campaignOptions(user, { all: true }).catch(() => []),
+    campaignOptions(user, { live: true }).catch(() => []),
   ]);
   const fullBoards = await Promise.all(boards.map((board) => getBoard(user, board.id)));
   return (
@@ -87,6 +88,7 @@ export default async function WorkflowPage({
         senders: senders.map((sender) => ({ email: sender.email, primary: sender.primary })),
         campaigns,
         triggerCampaigns,
+        liveCampaigns,
       }}
       records={{
         companies: companies.data.map((company) => ({ id: company.id, name: company.name })),

@@ -20,6 +20,26 @@ function graph(trigger: WorkflowDefinition["trigger"], nodes: Omit<WorkflowNode,
 export const NEXT_STEP_INSTRUCTION =
   "Suggest the one next task that moves this on, from what was agreed, promised or asked for in what Orbit knows below. Leave nextTask empty when an open task already covers it, when nothing clearly follows, or when the task wasn't about anyone.";
 
+const CAMPAIGN_REVIEW_PROMPT = `Review this campaign against its goal.
+
+{{campaign.details}}
+
+How to judge it:
+- Go by what people said, not just the counts. Someone who accepts or replies only to sell to us doesn't count towards the goal.
+- Work through who we're contacting, the invite or first email, each later message, the gaps between them, the settings, and whether replies turn into opportunities. Find where people drop out, or where the wrong people come in.
+- Compare with our other live campaigns, not industry averages.
+- Say when the numbers are too small to prove anything. What people wrote, a missing follow-up or a wrong setting can still be worth acting on early.
+- Read the earlier notes. If a step changed since the last one, say whether it helped, using the results then and now. Don't repeat a suggestion unless there is new evidence for it.
+
+What to suggest:
+- At most one change, the one most likely to move the campaign towards its goal. If it's working, or it's too early to tell, say so and suggest nothing.
+- Give the reason, with the replies or numbers behind it.
+- Write any new wording in full, in our own voice, ready to paste, with the same variables as the steps. Put it between two lines of three backticks. Only use claims already in our steps, our replies or what we sell.
+- If someone interested is waiting for an answer or has gone quiet, name them and say when they last wrote.
+- If no goal is set, judge it on interested replies and say the goal is missing.
+
+Write to the person who runs the campaign, as "you". Short paragraphs, no headings.`;
+
 export const STARTER_TEMPLATES: StarterTemplate[] = [
   {
     key: "at-risk-follow-up",
@@ -201,6 +221,38 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         { source: "loop_1", handle: "each", target: "ai_1" },
         ...moveCheckEdges(),
       ],
+    ),
+  },
+  {
+    key: "campaign-review",
+    name: "Review campaigns",
+    description: "Weekly check of every live campaign against its goal. Adds a note to each, and tells you when something should change.",
+    definition: graph(
+      { type: "schedule", frequency: "weekly", weekday: 1, time: "08:00" },
+      [
+        { id: "find_campaigns_1", type: "find_campaigns", config: { channel: "", campaignIds: [] } },
+        { id: "loop_1", type: "loop", label: "Each campaign", config: { items: "{{steps.find_campaigns_1.campaigns}}", limit: 100 } },
+        {
+          id: "ai_1",
+          type: "ai",
+          label: "Review the campaign",
+          config: {
+            model: "claude-opus-5-5",
+            webSearch: false,
+            context: false,
+            prompt: CAMPAIGN_REVIEW_PROMPT,
+            outputs: [
+              { key: "change", type: "boolean", description: "true only when you suggest a change." },
+              { key: "headline", type: "text", description: "The finding in one plain line of up to 12 words, with no full stop." },
+              { key: "review", type: "text", description: "The review, up to 200 words plus any new wording." },
+            ],
+          },
+        },
+        { id: "add_note_1", type: "add_note", config: { target: "campaign", title: "{{steps.ai_1.headline}}", body: "{{steps.ai_1.review}}" } },
+        { id: "filter_1", type: "filter", label: "Something to change", config: { match: "all", conditions: [{ left: "{{steps.ai_1.change}}", op: "is", right: "true" }] } },
+        { id: "notify_1", type: "notify", label: "Tell me", config: { to: "owner", title: "{{campaign.name}}", body: "{{steps.ai_1.headline}}" } },
+      ],
+      chain(["find_campaigns_1", "loop_1:each", "ai_1", "add_note_1", "filter_1", "notify_1"]),
     ),
   },
   {
