@@ -37,10 +37,9 @@ function businessName(actor: UserActor) {
   return actor.workspaceName.trim() || "the business";
 }
 
-const UNIT_MIN_MS = 25_000;
 const FIRST_LOOKBACK_MS = 7 * 86_400_000;
 const STALE_RUN_MS = 10 * 60_000;
-const NIGHTLY_UNIT_MIN_MS = 90_000;
+const UNIT_MIN_MS = 90_000;
 const AI_TOKENS = 32_000;
 const AI_TIMEOUT_MS = 120_000;
 const MARKET_BATCH = 40;
@@ -481,7 +480,7 @@ async function learnMarketBatch(actor: UserActor, options: Options): Promise<Uni
 
 async function learnMarket(actor: UserActor, options: UnitOptions): Promise<UnitResult> {
   let total = await learnMarketBatch(actor, options);
-  while (total.more && options.trigger === "nightly" && options.deadline - Date.now() > NIGHTLY_UNIT_MIN_MS) {
+  while (total.more && options.trigger === "nightly" && options.deadline - Date.now() > UNIT_MIN_MS) {
     const next = await learnMarketBatch(actor, options).catch((error) => {
       console.error("Learning from more market notes failed", error instanceof Error ? error.message : error);
       return null;
@@ -947,7 +946,7 @@ export async function runNightlyLearning(options: Options) {
       ...members.map((member): [LearningKind, UserActor] => ["brief", member]),
     ];
     for (const [kind, actor] of units) {
-      if (options.deadline - Date.now() < NIGHTLY_UNIT_MIN_MS) return { day, report, stopped: "Out of time for this run." };
+      if (options.deadline - Date.now() < UNIT_MIN_MS) return { day, report, stopped: "Out of time for this run." };
       const state = await unitState(actor, kind, day, now);
       if (state !== "todo") continue;
       if (kind === "brief") {
