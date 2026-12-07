@@ -9,7 +9,7 @@ type DeferralPrecision = (typeof DEFERRAL_PRECISIONS)[number];
 export type DeferralWhen = { precision: DeferralPrecision; date: string; theirs?: boolean };
 
 export const DEFER_SCHEMA = z
-  .object({ note: z.string().nullable().optional(), precision: z.string(), date: z.string(), theirs: z.boolean().nullable().optional().catch(null) })
+  .object({ note: z.string().nullable().optional(), precision: z.string(), date: z.string(), theirs: z.boolean().nullable().optional().catch(null), onlyDefers: z.boolean().nullable().optional().catch(null) })
   .nullable()
   .optional()
   .catch(null);

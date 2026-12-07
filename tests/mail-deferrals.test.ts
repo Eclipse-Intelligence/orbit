@@ -200,7 +200,7 @@ describe("not now replies", () => {
   });
 
   it("creates one reminder and one linked task, even with prepared replies off", async () => {
-    const { fetchImpl, prompts } = model([{ deferrals: [{ n: 1, note: "Asked to pick this up in January.", precision: "month", date: when }] }]);
+    const { fetchImpl, prompts } = model([{ deferrals: [{ n: 1, note: "Asked to pick this up in January.", precision: "month", date: when, onlyDefers: true }] }]);
     const report = await prepareMail(owner, { deadline: soon(), fetchImpl });
     assert.equal(report.deferrals, 1);
     assert.equal(prompts.length, 1, "one batched call, and none for a sender who isn't in Orbit");
@@ -677,7 +677,7 @@ describe("deferrals after review", () => {
       await createTask(owner, { title: "Chase Ross for next steps", description: `${MAIL_SUGGESTION_NOTE} Due in two days.`, mailThreadKey: `${sourceId}|conv-suggested`, dueDate: dayKeyAt(new Date()) })
     ).body.task;
     const own = (await createTask(owner, { title: "Price the extra units", mailThreadKey: `${sourceId}|conv-mine`, dueDate: dayKeyAt(new Date()) })).body.task;
-    const found = { note: "Said they'd get back to you next week.", precision: "month", date: when };
+    const found = { note: "Said they'd get back to you next week.", precision: "month", date: when, onlyDefers: true };
     const taken = await applyDeferral(owner, candidate(await messageId("r-suggested"), "conv-suggested"), found);
     assert.equal(taken?.taskId, suggested.id);
     const task = await getTask(owner, suggested.id);
@@ -688,6 +688,16 @@ describe("deferrals after review", () => {
     const added = await applyDeferral(owner, candidate(await messageId("r-mine"), "conv-mine"), found);
     assert.notEqual(added?.taskId, own.id);
     assert.equal((await getTask(owner, own.id)).dueDate, own.dueDate);
+
+    inbox.push(message("r-asks", "Could you send the case studies? We will get back to you next week.", { ...ross, conversationId: "conv-asks" }));
+    await sync();
+    const todo = (
+      await createTask(owner, { title: "Send Ross the case studies", description: MAIL_SUGGESTION_NOTE, mailThreadKey: `${sourceId}|conv-asks`, dueDate: dayKeyAt(new Date()) })
+    ).body.task;
+    const beside = await applyDeferral(owner, candidate(await messageId("r-asks"), "conv-asks"), { ...found, onlyDefers: false });
+    assert.notEqual(beside?.taskId, todo.id);
+    const kept = await getTask(owner, todo.id);
+    assert.deepEqual([kept.title, kept.dueDate], ["Send Ross the case studies", todo.dueDate], "something they asked for stays its own task");
   });
 
   it("asks each email on its own when a batch call fails, so one bad email never sinks the rest", async () => {

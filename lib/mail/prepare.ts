@@ -392,7 +392,7 @@ async function prepareReply(
   const askDefer = await deferralEligible(actor, candidate.id, candidate.from_email).catch(() => false);
   const request = {
     system:
-      `You prepare email replies for ${name}, who reviews and sends them from their CRM. Reply with JSON only: {"needsReply": boolean, "meeting": boolean, ${askPitch ? '"pitch": boolean, ' : ""}${askDefer ? '"defer": {"note": string, "precision": string, "date": string, "theirs": boolean} or null, ' : ""}"body": string or null}. ` +
+      `You prepare email replies for ${name}, who reviews and sends them from their CRM. Reply with JSON only: {"needsReply": boolean, "meeting": boolean, ${askPitch ? '"pitch": boolean, ' : ""}${askDefer ? '"defer": {"note": string, "precision": string, "date": string, "theirs": boolean, "onlyDefers": boolean} or null, ' : ""}"body": string or null}. ` +
       (askDefer ? `defer is set when the latest email is a deferral, otherwise null. ${DEFERRAL_RULES} ` : "") +
       (askPitch
         ? `The sender isn't in the CRM and has never written to ${name} before. pitch is true when the latest email is an unsolicited sales, marketing, recruiting, link-building or partnership pitch (cold outreach), and false for anything that could be a real enquiry, an introduction or a request for help. When unsure, pitch is false. When pitch is true, needsReply is false. `

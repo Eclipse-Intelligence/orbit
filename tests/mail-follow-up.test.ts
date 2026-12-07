@@ -449,10 +449,10 @@ describe("follow-ups Orbit sends when nobody replies", () => {
       await remove();
     });
 
-    it("asks nothing about an old call, an invite, someone else's call or a call with someone else", async () => {
+    it("asks nothing about a call before the email, an invite, a booking, someone else's call or a call with someone else", async () => {
       const other = (await createContact(owner, { firstName: "Sam", lastName: "Other", email: "sam@acme.test" })).body.contact.id;
       const colleague = await createUser("colleague@orbit.test", "Col League");
-      const removals = [await call(-180), await call(-6, { metadata: { source: "orbit" } }), await call(-6, { user: colleague.userId }), await call(-6, { contact: other }), await call(60)];
+      const removals = [await call(-180), await call(-30), await call(-6, { metadata: { source: "orbit" } }), await call(-6, { metadata: { source: "booking" } }), await call(-6, { user: colleague.userId }), await call(-6, { contact: other }), await call(60)];
       await automatic("conv-unspoken");
       const run = judge(true);
       await processDueMail(owner, { fetchImpl: run.fetchImpl, origin: ORIGIN });
