@@ -148,7 +148,7 @@ Settings has one page per area. If you are in more than one workspace, the pages
 | You | General | `/settings/general` | Your account, You (LinkedIn, how you write, what you care about; with one workspace, About you with your role and about as well), notifications, the meeting link for invites, keyboard shortcuts (saved for this browser) |
 | You | Email | `/settings/email` | Microsoft 365 mail (and Reconnect when the calendar permission is missing), a Workspace choice for each address (more than one workspace only), domain rules, sending addresses, your other addresses, signatures, prepared replies and reminders, read statuses |
 | You | Calendars | `/settings/calendars` | Calendar accounts and links, Show and Use for CRM, Add mail for extra Microsoft accounts, where task blocks go, Working hours, Learned times |
-| You | Tasks | `/settings/tasks` | Prepare each morning: a brief or email draft for your call, meeting and email tasks due that day (on by default) |
+| You | Tasks | `/settings/tasks` | Prepare each morning: a brief for each meeting with someone outside the business, and a brief or email draft for your call, meeting and email tasks due that day (on by default) |
 | You | Connections | `/settings/connections` | Teams calls and transcripts, Granola, Readwise Reader, Recall, MCP servers, LinkedIn capture, AI accounts and Orbit Agent |
 | You | Memory | `/settings/memory` | What Orbit has learned about you, from every workspace (more than one workspace only) |
 | You | API tokens | `/settings/api-tokens` | Personal tokens (MCP) and the iPhone Shortcut |
@@ -299,6 +299,14 @@ Compose on Mail, `C` then `M` anywhere, and Send email in the plus menu (or `Q`)
 ### Every email on the contact
 
 Every email to or from a contact is logged on that contact's activity, whichever mailbox it is in and whichever app sent it (Orbit, Outlook or your phone). After each mail sync, Orbit files emails from a contact (on the sender) and emails you sent (on the first contact in To and Cc), with the text of the message without the quoted history. Each email is one activity per workspace, linked to every existing contact among its From (received mail only), To and Cc, never your own or a colleague's address, and never creating a contact. Drafts and junk are skipped, and each email is filed once even if it was also logged when you sent it from a contact. Emails from the last 60 days are caught up a hundred at a time; older ones are not filed. Catch-up filings older than a day don't start "An activity is logged" workflows. Logged emails are activities, so everyone in the workspace can see them on the contact.
+
+### Meeting brief
+
+Brief on a calendar event, and on the next meeting on a contact or company page, opens what to know before you go in: a short summary, who's coming, what each side still owes, what to find out, concerns they've raised and anything worth mentioning. A section with nothing in it is left out. It is offered on meetings on your own calendar with at least one guest from outside the business, until they end; not on all day, declined or cancelled ones, or Orbit's own task and reminder blocks. Only you see it.
+
+It runs on Opus 5.5 and reads the same things as Prepare, in full, plus your email with guests who aren't contacts and recent LinkedIn posts by guests whose contact has a LinkedIn link (through Mindcase, inside its monthly limit, at most once a day for each person). It uses the records of the workspace the meeting's calendar is in. Each fact links to the call, email or record it came from, and anything without one is left out. Concerns are exact quotes. Find out asks about opportunity fields that are blank and AI fields that are unknown. First meeting shows only when nothing in Orbit says you've met.
+
+Orbit prepares the day's meetings from 04:00, picks up ones booked later that day, and prepares one again when something changed and it starts within two hours. Prepare makes one at any time, and an out of date one offers Prepare again. The notification before a meeting opens its brief when there is one. Turn the automatic ones off with Prepare each morning in Settings › Tasks. It needs `LLM_API_KEY`.
 
 ### Outlook calendar
 
