@@ -42,7 +42,8 @@ export const STEP_TYPES = [
 export type StepType = (typeof STEP_TYPES)[number];
 
 const RECORD_OBJECTS = ["company", "contact"] as const;
-type RecordObject = (typeof RECORD_OBJECTS)[number];
+const FIELD_OBJECTS = [...RECORD_OBJECTS, "opportunity"] as const;
+export type FieldObject = (typeof FIELD_OBJECTS)[number];
 
 export const CONDITION_OPS = [
   "is",
@@ -122,7 +123,8 @@ export const AI_MODELS = [
   { id: "claude-opus-5-5", label: "Opus 5.5 (strongest)" },
 ] as const;
 
-export const FIELD_OPTIONS: Record<RecordObject, { key: string; label: string }[]> = {
+export const FIELD_OPTIONS: Record<FieldObject, { key: string; label: string }[]> = {
+  opportunity: [],
   company: [
     { key: "lifecycle", label: "Lifecycle" },
     { key: "health", label: "Health" },
@@ -158,7 +160,7 @@ const triggerSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("record_created"), object: z.enum(RECORD_OBJECTS), mine: z.boolean().optional() }),
   z.object({
     type: z.literal("field_changed"),
-    object: z.enum(RECORD_OBJECTS),
+    object: z.enum(FIELD_OBJECTS),
     field: z.string().min(1).max(60),
     to: z.string().max(200).nullable().optional(),
     mine: z.boolean().optional(),
@@ -532,7 +534,7 @@ export function safeDefinition(value: unknown): WorkflowDefinition | null {
 export function eventTriggerTypes(eventType: string, entityType: string, changes: Record<string, unknown>): TriggerType[] {
   if (eventType === "call_summary.ready") return ["call_summary_ready"];
   if (eventType === "company.created" || eventType === "contact.created") return ["record_created"];
-  if (eventType === "company.updated" || eventType === "contact.updated" || eventType === "company.ai_field_changed") return ["field_changed"];
+  if (eventType === "company.updated" || eventType === "contact.updated" || eventType === "company.ai_field_changed" || eventType === "opportunity.ai_field_changed") return ["field_changed"];
   if (eventType === "opportunity.stage_changed") return ["stage_changed"];
   if (eventType === "opportunity.created") {
     const after = (changes.after ?? {}) as { pipelineKind?: string };

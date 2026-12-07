@@ -223,6 +223,7 @@ async function readSources(db: Db, workspaceId: string, companyId: string) {
        and a.archived_at is null and a.occurred_at <= now()
        and a.type in ('call', 'meeting', 'note')
        and (a.type <> 'meeting' or coalesce(a.metadata->>'source', '') not in ('orbit', 'booking'))
+       and coalesce(a.metadata->>'source', '') <> 'workflow'
      union all
      select null, m.id, null, 'campaigns', m.subject,
        case when m.direction = 'inbound' then coalesce(nullif(trim(concat_ws(' ', t.first_name, t.last_name)), ''), 'Them') else 'Us' end,

@@ -665,6 +665,8 @@ Settings › AI fields (per workspace) turns your own questions into columns on 
 - **When they check.** After each new or changed call, note, meeting or campaign reply, usually within a few minutes, and on Check again. Adding a field reads the conversations already there, after any new ones.
 - **Sources.** Every answer has a quote that is in the conversation it names, or it is Unknown. Press the source, such as Call · 3 Dec, to open the transcript or note at those words. A campaign reply opens its thread.
 - **Answers you set** are final until Clear and check again. A lost opportunity keeps its answers until it is reopened.
+- **Workflows.** A field changes can watch an AI field on an opportunity, such as creating a task when Might do in-house becomes Yes. When an opportunity changes stage, or one of its AI fields changes, If and Continue only if can check its AI fields. The first answer counts as a change, so add fields and let them fill before turning on a workflow you only want for new ones. Notes written by a workflow are never read.
+- **Elsewhere.** The assistant and MCP read and filter by the answers with their quotes, the export has a column for each field, and webhooks can subscribe to `opportunity.ai_field_changed`.
 - **Settings** shows how many answers each field has, how many companies are left to read, and any AI failure. These fields need `LLM_API_KEY`, not `PARALLEL_API_KEY`, and don't count towards the $100 limit.
 
 ### Logos
@@ -1041,7 +1043,7 @@ A workflow is built on a canvas, like n8n. It always starts with a When step (th
 | --- | --- |
 | A call summary is ready | A call or meeting summary finishes (Granola, Teams, or a pasted transcript) |
 | A record is created | A company or contact is created |
-| A field changes | A chosen company or contact field changes, optionally to a set value |
+| A field changes | A chosen company or contact field, or an AI field on a company or opportunity, changes, optionally to a set value. For a list that takes several options, one option matches when it is added |
 | An opportunity or card changes stage | On Opportunities or a board, optionally to a chosen stage |
 | A company is added to a board | A card is added to the chosen board |
 | An activity is logged | Optionally of one type (call, email, meeting, note) |

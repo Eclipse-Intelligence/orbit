@@ -21,6 +21,7 @@ import {
   TRIGGER_TYPES,
   type CampaignEvent,
   type EmailKind,
+  type FieldObject,
   type LinkedinAction,
   type ProposalEvent,
   type Trigger,
@@ -76,6 +77,11 @@ export default function TriggerEditor({
   onChange: (trigger: Trigger) => void;
   options: BuilderOptions;
 }) {
+  const aiFor = (object: string) => (options.aiFields ?? []).filter((field) => field.object === object);
+  const aiField = trigger.type === "field_changed" ? aiFor(trigger.object).find((field) => `ai:${field.id}` === trigger.field) : undefined;
+  const aiAnswers = aiField?.kind === "yes_no" ? ["Yes", "No"] : aiField?.kind === "pick" ? aiField.options : null;
+  const changeField = (current: Extract<Trigger, { type: "field_changed" }>, object: FieldObject, field: string) =>
+    onChange({ ...current, object, field, mine: object === "opportunity" ? undefined : current.mine, to: field.startsWith("ai:") || current.field.startsWith("ai:") ? null : current.to });
   const stagesFor = (pipelineId: string | null | undefined) =>
     pipelineId ? (options.boards.find((board) => board.id === pipelineId)?.stages ?? []) : options.salesStages;
 
@@ -97,44 +103,25 @@ export default function TriggerEditor({
       </Labelled>
 
       {(trigger.type === "record_created" || trigger.type === "manual" || trigger.type === "field_changed") && (
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <Labelled id="trigger-object" label="Record">
             <select
               id="trigger-object"
               value={trigger.object}
               onChange={(event) => {
-                const object = event.target.value as "company" | "contact";
-                onChange(trigger.type === "field_changed" ? { ...trigger, object, field: FIELD_OPTIONS[object][0].key } : { ...trigger, object });
+                const object = event.target.value as FieldObject;
+                if (trigger.type === "field_changed") changeField(trigger, object, FIELD_OPTIONS[object][0]?.key ?? `ai:${aiFor(object)[0]?.id}`);
+                else if (object !== "opportunity") onChange({ ...trigger, object });
               }}
               className={recordSelectClass}
             >
               <option value="company">Company</option>
               <option value="contact">Contact</option>
+              {trigger.type === "field_changed" && (trigger.object === "opportunity" || aiFor("opportunity").length > 0) && <option value="opportunity">Opportunity</option>}
             </select>
           </Labelled>
           {trigger.type === "field_changed" && (
             <>
-              <Labelled id="trigger-field" label="Field">
-                <select id="trigger-field" value={trigger.field} onChange={(event) => onChange({ ...trigger, field: event.target.value })} className={recordSelectClass}>
-                  {FIELD_OPTIONS[trigger.object].map((field) => (
-                    <option key={field.key} value={field.key}>
-                      {field.label}
-                    </option>
-                  ))}
-                  {trigger.object === "company" && (options.aiFields?.length ?? 0) > 0 && (
-                    <optgroup label="AI fields">
-                      {options.aiFields?.map((field) => (
-                        <option key={field.id} value={`ai:${field.id}`}>
-                          {field.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {trigger.object === "company" && trigger.field.startsWith("ai:") && !options.aiFields?.some((field) => `ai:${field.id}` === trigger.field) && (
-                    <option value={trigger.field}>Deleted AI field</option>
-                  )}
-                </select>
-              </Labelled>
               <Labelled id="trigger-to" label="Changes to">
                 {trigger.field === "lifecycle" ? (
                   <select
@@ -157,9 +144,40 @@ export default function TriggerEditor({
                     <option value="watch">Watch</option>
                     <option value="at_risk">At risk</option>
                   </select>
+                ) : aiAnswers ? (
+                  <select id="trigger-to" value={trigger.to ?? ""} onChange={(event) => onChange({ ...trigger, to: event.target.value || null })} className={recordSelectClass}>
+                    <option value="">Anything</option>
+                    {trigger.to && !aiAnswers.includes(trigger.to) && <option value={trigger.to}>{trigger.to}</option>}
+                    {aiAnswers.map((answer) => (
+                      <option key={answer} value={answer}>
+                        {answer}
+                      </option>
+                    ))}
+                  </select>
                 ) : (
                   <Input id="trigger-to" value={trigger.to ?? ""} placeholder="Anything" onChange={(event) => onChange({ ...trigger, to: event.target.value || null })} />
                 )}
+              </Labelled>
+              <Labelled id="trigger-field" label="Field" className="sm:col-span-2">
+                <select id="trigger-field" value={trigger.field} onChange={(event) => changeField(trigger, trigger.object, event.target.value)} className={recordSelectClass}>
+                  {FIELD_OPTIONS[trigger.object].map((field) => (
+                    <option key={field.key} value={field.key}>
+                      {field.label}
+                    </option>
+                  ))}
+                  {aiFor(trigger.object).length > 0 && (
+                    <optgroup label="AI fields">
+                      {aiFor(trigger.object).map((field) => (
+                        <option key={field.id} value={`ai:${field.id}`}>
+                          {field.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {trigger.field.startsWith("ai:") && !aiField && (
+                    <option value={trigger.field}>Deleted AI field</option>
+                  )}
+                </select>
               </Labelled>
             </>
           )}
@@ -348,7 +366,7 @@ export default function TriggerEditor({
         <p className="caption-style text-subtle">Run it from a {trigger.object === "company" ? "company" : "contact"} page.</p>
       )}
 
-      {trigger.type !== "manual" && trigger.type !== "schedule" && trigger.type !== "email_received" && trigger.type !== "proposal_event" && trigger.type !== "campaign_event" && (
+      {trigger.type !== "manual" && trigger.type !== "schedule" && trigger.type !== "email_received" && trigger.type !== "proposal_event" && trigger.type !== "campaign_event" && !(trigger.type === "field_changed" && trigger.object === "opportunity") && (
         <label className="caption-style text-subtle flex items-center gap-2">
           <Checkbox checked={Boolean(trigger.mine)} onCheckedChange={(value) => onChange({ ...trigger, mine: value === true })} />
           Only when it&apos;s mine

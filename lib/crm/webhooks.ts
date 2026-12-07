@@ -40,6 +40,7 @@ export const WEBHOOK_EVENTS = [
   "opportunity.created",
   "opportunity.updated",
   "opportunity.stage_changed",
+  "opportunity.ai_field_changed",
   "opportunity.archived",
   "opportunity.undone",
   "activity.created",

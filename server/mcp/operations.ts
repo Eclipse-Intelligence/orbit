@@ -7,6 +7,9 @@ import { CrmError } from "@/lib/crm/errors";
 import { bulkIngestLeads } from "@/lib/crm/leads";
 import { mergeCompanies, mergeContacts } from "@/lib/crm/merge";
 import { moveRecordsToWorkspace, previewMoveToWorkspace } from "@/lib/crm/move-workspace";
+import { listAiFields } from "@/lib/ai-fields/fields";
+import { aiFiltersFrom } from "@/lib/ai-fields/named-filters";
+import { withOpportunityAnswers } from "@/lib/ai-fields/opportunities";
 import { archiveOpportunity, listOpportunities } from "@/lib/crm/opportunities";
 import { savePipelineStages } from "@/lib/crm/pipeline";
 import { archiveTask } from "@/lib/crm/tasks";
@@ -54,23 +57,38 @@ export function registerOperationTools(server: McpServer, actor: Actor) {
   server.registerTool(
     "search_opportunities",
     {
-      description: "Search opportunities by name, company or stage. Results include board cards as well as deals; pipelineKind tells them apart.",
+      description:
+        "Search opportunities by name, company or stage. Results include board cards as well as deals; pipelineKind tells them apart. aiFields lists the workspace's AI fields on opportunities, and each result's aiFields has its answers by field name with the quote each came from. Filter by them with ai.",
       inputSchema: {
         query: z.string().optional(),
         company_id: z.uuid().optional(),
         status: z.enum(OPPORTUNITY_STATUSES).optional(),
+        ai: z
+          .array(
+            z.object({
+              field: z.string().describe("The AI field's name or id."),
+              is: z.enum(["yes", "no", "unknown"]).optional(),
+              anyOf: z.array(z.string()).optional().describe("Option names, for a pick from list field."),
+              contains: z.string().optional().describe("For a short text field."),
+              min: z.number().optional(),
+              max: z.number().optional(),
+              from: z.string().optional().describe("YYYY-MM-DD, for a date field."),
+              to: z.string().optional().describe("YYYY-MM-DD, for a date field."),
+              includeUnknown: z.boolean().optional(),
+            }),
+          )
+          .max(10)
+          .optional()
+          .describe("AI field filters, all of which must match."),
         limit: z.number().int().min(1).max(100).optional(),
       },
     },
     async (args) =>
-      run(() =>
-        listOpportunities(actor, {
-          query: args.query,
-          companyId: args.company_id,
-          status: args.status,
-          limit: args.limit,
-        }),
-      ),
+      run(async () => {
+        const ai = args.ai?.length ? aiFiltersFrom(await listAiFields(actor, "opportunity"), args.ai) : [];
+        const listed = await listOpportunities(actor, { query: args.query, companyId: args.company_id, status: args.status, ai, limit: args.limit });
+        return { ...listed, ...(await withOpportunityAnswers(actor, listed.data)) };
+      }),
   );
 
   server.registerTool(

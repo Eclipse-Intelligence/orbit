@@ -94,7 +94,6 @@ import { createTaskWithClickUp, getClickUpPicker, getClickUpState, pushClickUpTa
 import { archiveCompany, createCompany, getCompany, listCompanies, listMembers, updateCompany } from "@/lib/crm/companies";
 import { getCompanyAnswers } from "@/lib/ai-fields/answers";
 import { listAiFields } from "@/lib/ai-fields/fields";
-import type { AiFilter } from "@/lib/ai-fields/params";
 import { displayAiValue, likelihoodText, type AiCell, type AiField } from "@/lib/ai-fields/types";
 import { archiveContact, createContact, getContact, listContacts, updateContact } from "@/lib/crm/contacts";
 import { mergeCompanies, mergeContacts } from "@/lib/crm/merge";
@@ -134,6 +133,8 @@ import {
   respondToInvite,
 } from "@/lib/crm/invites";
 import { latestEmailCheck, verifyEmail } from "@/lib/enrichment/email-check";
+import { aiFiltersFrom, findAiField, requireAiField } from "@/lib/ai-fields/named-filters";
+import { withOpportunityAnswers } from "@/lib/ai-fields/opportunities";
 import { archiveOpportunity, createOpportunity, getOpportunity, listOpportunities, listPipeline, updateOpportunity } from "@/lib/crm/opportunities";
 import { pipelineReport, stageHistory, stalledDeals, STALLED_DAYS } from "@/lib/crm/pipeline-history";
 import { getMyEmails } from "@/lib/crm/profile";
@@ -585,27 +586,26 @@ function withAiFields(company: Company, fields: AiField[]) {
   };
 }
 
-function findAiField(fields: AiField[], name: unknown) {
-  const wanted = typeof name === "string" ? name.trim().toLowerCase() : "";
-  if (!wanted) return null;
-  return fields.find((field) => field.id === wanted || field.label.toLowerCase() === wanted) ?? null;
-}
-
-function aiFiltersFrom(fields: AiField[], value: unknown) {
-  const filters: AiFilter[] = [];
-  for (const raw of Array.isArray(value) ? value.slice(0, 10) : []) {
-    const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-    const field = findAiField(fields, item.field);
-    if (!field) throw new CrmError("invalid_input", `There's no AI field called ${String(item.field ?? "")}.`, 400);
-    const unknown = item.includeUnknown === true;
-    if (item.is === "yes" || item.is === "no" || item.is === "unknown") filters.push({ fieldId: field.id, op: "is", value: item.is });
-    else if (typeof item.contains === "string" && item.contains.trim()) filters.push({ fieldId: field.id, op: "has", text: item.contains.trim().slice(0, 100) });
-    else if (Array.isArray(item.anyOf)) filters.push({ fieldId: field.id, op: "any", options: item.anyOf.filter((option): option is string => typeof option === "string").slice(0, 30), unknown });
-    else if (typeof item.min === "number" || typeof item.max === "number") {
-      filters.push({ fieldId: field.id, op: "range", min: typeof item.min === "number" ? item.min : null, max: typeof item.max === "number" ? item.max : null, unknown });
-    }
-  }
-  return filters;
+function aiFilterParam(noun: string) {
+  return {
+    type: "array",
+    description: `AI field filters, all of which must match. Give field (column name) and one of: is (yes, no or unknown) for yes or no fields; min and/or max for numbers; from and/or to for dates; contains for short text; anyOf (option names) for pick from list. includeUnknown also keeps ${noun} without an answer for ranges, dates and anyOf.`,
+    items: {
+      type: "object",
+      properties: {
+        field: { type: "string", description: "The AI field's column name, as in aiFields." },
+        is: { type: "string", enum: ["yes", "no", "unknown"], description: "For a yes or no field: the answer to match." },
+        min: { type: "number", description: "For a number field: the lowest value to keep." },
+        max: { type: "number", description: "For a number field: the highest value to keep." },
+        from: { type: "string", description: "For a date field: the first day to keep, YYYY-MM-DD." },
+        to: { type: "string", description: "For a date field: the last day to keep, YYYY-MM-DD." },
+        contains: { type: "string", description: "For a short text field: words the answer must contain." },
+        anyOf: { type: "array", items: { type: "string" }, description: `For a pick from list field: keep ${noun} with any of these option names.` },
+        includeUnknown: { type: "boolean", description: `Also keep ${noun} with no answer, for min, max, from, to and anyOf.` },
+      },
+      required: ["field"],
+    },
+  };
 }
 
 function withContact(contact: Contact) {
@@ -1655,10 +1655,10 @@ function pick(args: Args, keys: string[]) {
   return out;
 }
 
-const WORKFLOW_GUIDE = `A definition is {trigger, steps}. trigger.type is one of: ${TRIGGER_TYPES.join(", ")}. call_summary_ready, task_completed: no other fields. record_created and manual: object (company or contact). field_changed: object, field (company: lifecycle, health (healthy, watch or at_risk; set from every summarised call), ownerId, industry, sizeCategory, source, description, or ai:<id> for an AI field, with ids from list_companies; contact: ownerId, jobTitle, companyId, source, notes), optional to. stage_changed: optional pipelineId (board id; omit for Opportunities) and stageId. added_to_board: boardId. activity_logged: optional activityType (call, email, meeting, note). schedule: frequency (daily, weekdays (Monday to Friday), weekly or monthly), weekday (0 Sunday to 6 Saturday, for weekly), dayOfMonth (1 to 28, for monthly), time (HH:mm London). email_received: kind (any: any new email from a contact; reply: a reply to an email the user sent; bounce: an undeliverable notice, where the contact is the person whose address bounced; auto_reply: out of office or "I've left" replies), fromContactsOnly (default true); it runs privately for the user on their own inbox and gives {{email.subject}}, {{email.from}}, {{email.fromName}}, {{email.text}}, {{email.kind}}, {{email.failedRecipient}} and {{email.url}}. proposal_event: event (sent, viewed (first open), signed (by the client), completed (countersigned) or declined), optional kind (proposal or nda); it gives {{proposal.title}}, {{proposal.status}}, {{proposal.total}}, {{proposal.signedBy}}, {{proposal.declineReason}}, {{proposal.url}} (in Orbit) and {{proposal.clientUrl}} (the client's link), with the proposal's company and contact. campaign_event: event (added, step (reached a step, once per person), replied, positive (a positive category such as Interested or a meeting), engaged (opened twice, or clicked more than a minute after sending), bounced, unsubscribed, invite_accepted (LinkedIn) or finished (finished the sequence without replying)), optional channel (email or linkedin), optional campaignId (only that campaign); step needs channel: email with step (the step number that went out), or linkedin with action (profile_viewed, post_liked, followed, invite_sent, invite_accepted, message_sent or inmail_sent) and optional nth (which message, default 1). It gives {{campaign.name}}, {{campaign.channel}}, {{campaign.category}}, {{campaign.step}}, {{campaign.action}}, {{campaign.replied}} (true when this person has replied to any campaign), {{campaign.prospect.firstName}}, {{campaign.prospect.lastName}}, {{campaign.prospect.email}}, {{campaign.prospect.linkedinUrl}}, {{campaign.prospect.companyName}}, {{campaign.prospect.jobTitle}}, {{campaign.prospect.website}}, {{campaign.url}} and {{campaign.threadUrl}}, with the prospect's contact when they are in Orbit; when they aren't, find or create them first with upsert_record from the prospect fields and useInRun true. Any trigger except manual, schedule, email_received, proposal_event and campaign_event can take mine: true to only fire for the user's own changes.
+const WORKFLOW_GUIDE = `A definition is {trigger, steps}. trigger.type is one of: ${TRIGGER_TYPES.join(", ")}. call_summary_ready, task_completed: no other fields. record_created and manual: object (company or contact). field_changed: object (company, contact or opportunity), field (company: lifecycle, health (healthy, watch or at_risk; set from every summarised call), ownerId, industry, sizeCategory, source, description, or ai:<id> for an AI field, with ids from list_companies; opportunity: only ai:<id> for an AI field on opportunities, with ids from list_opportunities; contact: ownerId, jobTitle, companyId, source, notes), optional to (for a list field that takes several options, one option matches when it is added). stage_changed: optional pipelineId (board id; omit for Opportunities) and stageId. added_to_board: boardId. activity_logged: optional activityType (call, email, meeting, note). schedule: frequency (daily, weekdays (Monday to Friday), weekly or monthly), weekday (0 Sunday to 6 Saturday, for weekly), dayOfMonth (1 to 28, for monthly), time (HH:mm London). email_received: kind (any: any new email from a contact; reply: a reply to an email the user sent; bounce: an undeliverable notice, where the contact is the person whose address bounced; auto_reply: out of office or "I've left" replies), fromContactsOnly (default true); it runs privately for the user on their own inbox and gives {{email.subject}}, {{email.from}}, {{email.fromName}}, {{email.text}}, {{email.kind}}, {{email.failedRecipient}} and {{email.url}}. proposal_event: event (sent, viewed (first open), signed (by the client), completed (countersigned) or declined), optional kind (proposal or nda); it gives {{proposal.title}}, {{proposal.status}}, {{proposal.total}}, {{proposal.signedBy}}, {{proposal.declineReason}}, {{proposal.url}} (in Orbit) and {{proposal.clientUrl}} (the client's link), with the proposal's company and contact. campaign_event: event (added, step (reached a step, once per person), replied, positive (a positive category such as Interested or a meeting), engaged (opened twice, or clicked more than a minute after sending), bounced, unsubscribed, invite_accepted (LinkedIn) or finished (finished the sequence without replying)), optional channel (email or linkedin), optional campaignId (only that campaign); step needs channel: email with step (the step number that went out), or linkedin with action (profile_viewed, post_liked, followed, invite_sent, invite_accepted, message_sent or inmail_sent) and optional nth (which message, default 1). It gives {{campaign.name}}, {{campaign.channel}}, {{campaign.category}}, {{campaign.step}}, {{campaign.action}}, {{campaign.replied}} (true when this person has replied to any campaign), {{campaign.prospect.firstName}}, {{campaign.prospect.lastName}}, {{campaign.prospect.email}}, {{campaign.prospect.linkedinUrl}}, {{campaign.prospect.companyName}}, {{campaign.prospect.jobTitle}}, {{campaign.prospect.website}}, {{campaign.url}} and {{campaign.threadUrl}}, with the prospect's contact when they are in Orbit; when they aren't, find or create them first with upsert_record from the prospect fields and useInRun true. Any trigger except manual, schedule, email_received, proposal_event and campaign_event can take mine: true to only fire for the user's own changes.
 steps is a list run in order. Each step is {id, type, label, config}; ids are lowercase like ai_1, if_1, notify_1 and unique. type is one of: ${STEP_TYPES.join(", ")}. An if step has then and else lists; a loop step has a body list run once per item; a path that ends simply stops (inside a loop it moves to the next item).
 config by type: ai {prompt, model (claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5), outputs: [{key, type: text|number|boolean|list|choice, description, choices}], webSearch (true lets it search the web and adds a sources list output), context (true adds the record's details, recent activity, deals and the user's recent emails with the contact), linkedin (true reads the contact's LinkedIn profile now through Mindcase and adds it; best for checking job changes)}. find_records {object: contact|company, lifecycles: [lifecycle names; for contacts, their company's], tag, owner: ""|owner|<member id>, openOpportunity: any|yes|no, quietDays (no activity for at least this many days), search, order: least_contacted|oldest|newest|name, limit (1 to 100, or up to 1,000 when it feeds a loop with parallel on), skipDays (skip records this workflow found within this many days, so weekly runs work through a list in batches)}; it outputs records and count. Feed {{steps.find_records_1.records}} to a loop: inside it, company and contact steps act on each record in turn. upsert_record {object: company|contact, company: name, domain, website; contact: email, linkedinUrl (matched before the name), firstName, lastName, jobTitle, companyId; create (default true; new companies are enriched when auto-enrichment is on), useInRun (true makes it the run's record for later steps), tags (optional, comma separated, added to the record it finds or creates; fields work, such as "Agency run {{today}}")}; it outputs id, name, created, found and url, so update_record {object: contact, field: companyId, value: "{{steps.upsert_record_1.id}}"} moves a contact to it. webhook {url (https), body (optional template; empty sends the run's company, contact and step results as JSON)} posts to Slack, Zapier, Make or any service and outputs status and response. decide {about (optional template added as context, such as "{{contact.name}}, {{contact.jobTitle}}"), questions: up to 20 [{key (lowercase first, letters, numbers or underscores, not sources), type: yes_no|choice|score, question (a template), options (choice: 2 to 50 option texts; score: 2 to 10 level descriptions, lowest first)}]} asks the live web through Parallel for $0.001 a check, sending only the run's company name, domain and website, today's date, the questions and about. Questions and about can only use company name, domain, website, industry and lifecycle, contact name, first and last name, job title and LinkedIn, earlier step answers, loop.item and loop.index; email, call and note fields come out empty. A rate-limited check waits its turn and carries on; a briefly unavailable one is retried once a minute later. Each question key becomes an output: yes_no gives how likely it is true, 0 to 100; choice gives the chosen option's text ("" when the evidence doesn't settle it) and <key>Confidence, 0 to 100; score gives the level from 0 (the first) to one decimal; a refused question gives null, so is_empty catches it. It also outputs sources (up to 10 links) and runs in test runs, so if and filter can branch on it, for example {left: "{{steps.decide_1.hiring}}", op: greater_than, right: "60"}. if and filter {match: all|any, conditions: [{left: "{{path}}", op: is|is_not|contains|not_contains|is_empty|is_not_empty|greater_than|less_than, right}]}; filter stops the path when false. loop {items: "{{steps.ai_1.requests}}", limit (1 to 100), parallel (true runs every item at the same time, up to 1,000 items; limit is then ignored), atOnce (with parallel: how many run at once, default 50, up to 500)}; a parallel loop can't hold an approval or another parallel loop, and outputs succeeded, skipped, failed and skipReasons for steps after Done. delay {amount, unit: minutes|hours|days}. approval {title, details} pauses for the user to approve. create_task {title, notes, dueInDays, dueDate (optional template giving a YYYY-MM-DD day, such as "{{steps.ai_1.followUpOn}}" from an AI output that works out when to follow up; it overrides dueInDays), assignee: owner|record_owner|<member id>, link: contact|company|task|none (set contact on new steps: it links the run's contact, or its company when there is none, or else whoever the title names in full; company links only the run's company; task, for task_completed, links the completed task's person, company and opportunity; none links nothing), clickup: boolean}; due dates never land on a weekend, a bank holiday or 24 Dec to 1 Jan, and skip days when the assignee's own calendar has less than an hour free between 09:00 and 17:30, with the move explained in the notes. add_note {title, body}. update_record {object, field, value}; fields: company lifecycle, health, ownerId, industry, sizeCategory, source, description, name, domain, website, linkedinUrl, phone; contact ownerId, jobTitle, companyId, source, notes, firstName, lastName, email, phone, linkedinUrl, location, salesNavigatorUrl; tags on either, with tagAction add|remove and value the tags, comma separated (fields work). Records keep at most 20 tags of up to 40 characters. find_email {} works on the run's contact: it finds their email through the enrichment providers when they have none, checks it, and outputs status (valid, invalid, unknown or not_found) and address. Only a valid email carries on: otherwise the item is skipped with the reason (inside a loop) or the run stops as succeeded with the reason (with no loop). In test runs it only describes what it would do. add_to_campaign {campaignId (a campaign's id; the user picks it in the editor when you don't know it)} adds the run's contact to that Smartlead or HeyReach campaign: it skips customers, open opportunities, people the workspace has written to or met, people already in another live campaign on that channel, anyone who has replied to a campaign and Do not contact, then fills the campaign's variables from their briefs and the earlier steps' results and adds them; a skip ends the item with its reason, and it outputs state, campaign and threadUrl. Conditions can read {{contact.outreach.email}} (none, queued, sent, opened, clicked, replied, bounced), {{contact.outreach.linkedin}} (none, queued, invited, accepted, replied, finished) and {{contact.outreach.replied}} (true or false), read fresh at each step. board {boardId, stageId} adds the company to a board or moves its card. notify {to: owner|record_owner|<member id>, title, body}. post_to_chat {roomName (a Chat room the user is in, without the #), roomId (optional, set by the room picker; changing roomName without changing roomId clears roomId, so the room is found by name), body (a template)} posts in that room as the user, shown as sent by the workflow. It fails if they're no longer in the room, or if more than one of their rooms has that name and none is linked to this workspace. Only @[Name](member:id) tags written in body itself alert people; tags coming from the run's fields become plain text. send_email {subject, body, from (optional: the main mailbox or another Microsoft account with mail added, as its address; empty sends from the main mailbox)} to the run's contact. linear_issue {title, description, priority: urgent|high|medium|low}. create_proposal {templateId (an active proposal template from list_proposal_templates), currency: GBP|USD, products: ai|fixed, productIds (for fixed), guidance (for ai: how to choose), title (optional)} drafts a proposal for the run's contact at their company; with products ai it reads the call summary and transcript (or the record's history) and picks from the live product catalogue, so the prompt never needs the product list. It outputs url, title, total, products and reason, and creates nothing in test runs.
-Text fields take {{company.name}}, {{company.id}}, {{company.url}}, {{contact.id}}, {{contact.companyName}}, {{contact.linkedinUrl}}, {{company.health}}, {{company.healthReason}}, {{call.sentiment}}, {{contact.name}}, {{contact.firstName}}, {{contact.email}}, {{call.summary}}, {{call.keyPoints}}, {{call.transcript}}, {{activity.title}}, {{deal.name}}, {{deal.stage}}, {{change.to}}, {{task.title}}, {{task.notes}}, {{task.opportunityName}}, {{task.openTasks}}, {{owner.name}}, {{today}}, {{steps.<id>.<output key>}} and {{loop.item}}. Keep workflows small: only the nodes the job needs.`;
+Text fields take {{company.name}}, {{company.id}}, {{company.url}}, {{contact.id}}, {{contact.companyName}}, {{contact.linkedinUrl}}, {{company.health}}, {{company.healthReason}}, {{call.sentiment}}, {{contact.name}}, {{contact.firstName}}, {{contact.email}}, {{call.summary}}, {{call.keyPoints}}, {{call.transcript}}, {{activity.title}}, {{deal.name}}, {{deal.stage}}, {{deal.url}}, {{deal.ai.<AI field id without hyphens>}} (an AI field on the opportunity, for stage_changed on Opportunities and field_changed on an opportunity: Yes or No, a number, text, YYYY-MM-DD, an option, or a list of options to check with contains; empty when unknown), {{change.to}}, {{task.title}}, {{task.notes}}, {{task.opportunityName}}, {{task.openTasks}}, {{owner.name}}, {{today}}, {{steps.<id>.<output key>}} and {{loop.item}}. Keep workflows small: only the nodes the job needs.`;
 
 function stageLines(args: Args, name: Names) {
   const stages = Array.isArray(args.stages) ? (args.stages as Args[]) : [];
@@ -2270,23 +2270,7 @@ const TOOL_LIST: AssistantTool[] = [
         ownerId: { type: "string", description: "Member id, or 'unassigned'." },
         sort: { type: "string", enum: ["name", "domain", "updated", "created", "interaction", "strength", "owner", "fit"], description: "fit sorts by ICP fit, best first; interaction by last contact." },
         order: { type: "string", enum: ["asc", "desc"], description: "asc for A to Z or lowest first, desc for Z to A or highest first." },
-        ai: {
-          type: "array",
-          description: "AI field filters, all of which must match. Give field (column name) and one of: is (yes, no or unknown) for yes or no fields; min and/or max for numbers; contains for short text; anyOf (option names) for pick from list. includeUnknown also keeps companies without an answer for ranges and anyOf.",
-          items: {
-            type: "object",
-            properties: {
-              field: { type: "string", description: "The AI field's column name, as in aiFields." },
-              is: { type: "string", enum: ["yes", "no", "unknown"], description: "For a yes or no field: the answer to match." },
-              min: { type: "number", description: "For a number field: the lowest value to keep." },
-              max: { type: "number", description: "For a number field: the highest value to keep." },
-              contains: { type: "string", description: "For a short text field: words the answer must contain." },
-              anyOf: { type: "array", items: { type: "string" }, description: "For a pick from list field: keep companies with any of these option names." },
-              includeUnknown: { type: "boolean", description: "Also keep companies with no answer, for min, max and anyOf." },
-            },
-            required: ["field"],
-          },
-        },
+        ai: aiFilterParam("companies"),
         aiSort: { type: "string", description: "Column name of an AI field to sort by instead of sort. Use order desc for high to low (Yes first)." },
         limit: limitParam,
         offset: offsetParam,
@@ -2347,11 +2331,12 @@ const TOOL_LIST: AssistantTool[] = [
             likelihood: answer ? likelihoodText(answer) : null,
             reason: answer?.reason ?? null,
             sources: answer?.sources ?? [],
+            saidIn: answer?.conversation ? { type: answer.conversation.label, at: answer.conversation.at } : null,
             checkedAt: answer?.checkedAt ?? null,
           };
         }),
         contacts: context.contacts.map(withContact),
-        opportunities: context.opportunities.map(withOpportunity),
+        opportunities: (await withOpportunityAnswers(actor, context.opportunities.map(withOpportunity))).data,
         tasks: context.tasks.map(withTask),
         timeline: context.timeline.map(withActivity),
         activities: undefined,
@@ -2705,26 +2690,34 @@ const TOOL_LIST: AssistantTool[] = [
     name: "list_opportunities",
     label: "Looking at opportunities",
     description:
-      "List opportunities with optional search, company and status filters. Board cards (Onboarding and other boards) appear too, marked pipelineKind board with the board in pipelineName; read a single board with get_board.",
+      "List opportunities with optional search, company, status and AI field filters. Returns the workspace's AI fields on opportunities, such as Main pain or Blocker, and each opportunity's answers in aiFields by name, with the quote, where it was said (Call, Meeting, Note or Campaign) and when. Use them for questions about what clients have said across opportunities, and give the quote when it helps. Board cards (Onboarding and other boards) appear too, marked pipelineKind board with the board in pipelineName; read a single board with get_board.",
     parameters: {
       type: "object",
       properties: {
         query: { type: "string", description: "One phrase, matched as written against the deal's name, its company or its stage, for example \"retainer\"." },
         companyId: { type: "string", description: "Only deals and cards for this company, by company id." },
         status: { type: "string", enum: [...OPPORTUNITY_STATUSES], description: `Only deals with this status: ${OPPORTUNITY_STATUSES.join(", ")}.` },
+        ai: aiFilterParam("opportunities"),
+        aiSort: { type: "string", description: "Name of an AI field on opportunities to sort by. Highest, latest or Yes first unless order is asc." },
+        order: { type: "string", enum: ["asc", "desc"], description: "Direction for aiSort." },
         limit: limitParam,
         offset: offsetParam,
       },
     },
     run: async (actor, args) => {
+      const asked = typeof args.aiSort === "string" && args.aiSort.trim();
+      const fields = asked || Array.isArray(args.ai) ? await listAiFields(actor, "opportunity") : [];
       const result = await listOpportunities(actor, {
+        ai: aiFiltersFrom(fields, args.ai),
+        ...(asked ? { aiSort: requireAiField(fields, args.aiSort).id, direction: oneOf(args.order, ["asc", "desc"] as const) } : {}),
         query: optionalStr(args.query),
         companyId: optionalStr(args.companyId),
         status: oneOf(args.status, OPPORTUNITY_STATUSES),
         limit: int(args.limit, 50, 1, 100),
         offset: int(args.offset, 0, 0, 10000),
       });
-      return { ...result, data: result.data.map(withOpportunity) };
+      const described = await withOpportunityAnswers(actor, result.data.map(withOpportunity));
+      return { ...result, ...described };
     },
   },
   {

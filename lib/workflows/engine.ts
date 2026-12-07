@@ -15,7 +15,9 @@ import { withActor } from "@/lib/crm/context";
 import { CrmError } from "@/lib/crm/errors";
 import { currentLinksInDb } from "@/lib/crm/links";
 import { emailThreadKey } from "@/lib/crm/task-mail";
-import { companyHref, contactHref } from "@/lib/crm/hrefs";
+import { readField } from "@/lib/ai-fields/fields";
+import { opportunityAnswerVars } from "@/lib/ai-fields/opportunities";
+import { companyHref, contactHref, opportunityHref } from "@/lib/crm/hrefs";
 import { listSenders, sendContactEmail } from "@/lib/crm/inbox";
 import { isSuppressedRefusal } from "@/lib/crm/suppressions";
 import { isUuid } from "@/lib/crm/mutate";
@@ -27,7 +29,7 @@ import { createDocument, getDocument } from "@/lib/proposals/documents";
 import { formatMoney, type Currency } from "@/lib/proposals/model";
 import { FILL_START_MS } from "@/lib/campaigns/fill";
 import { campaignThreadPath, positiveCategory } from "@/lib/campaigns/format";
-import type { Company, CompanyWrite, Contact, ContactWrite, Provenance, UserActor } from "@/lib/crm/types";
+import type { Company, CompanyWrite, Contact, ContactWrite, Opportunity, Provenance, UserActor } from "@/lib/crm/types";
 import { query } from "@/lib/db/pool";
 import { createLinearIssue, LINEAR_PRIORITIES, LinearError } from "@/lib/linear";
 import { assertLinearHere } from "@/lib/crm/linear-connection";
@@ -309,6 +311,32 @@ async function prospectVars(actor: UserActor, prospectId: string) {
   };
 }
 
+function gainsOption(option: string, before: unknown, after: unknown) {
+  const has = (value: unknown) => `, ${display(value).toLowerCase()}, `.includes(`, ${option.trim().toLowerCase()}, `);
+  return has(after) && !has(before);
+}
+
+async function takesSeveral(actor: UserActor, key: string) {
+  if (!key.startsWith("ai:")) return false;
+  const field = await withActor(actor, (db) => readField(db, actor.workspaceId, key.slice(3)));
+  return Boolean(field?.multiple);
+}
+
+async function dealVars(actor: UserActor, deal: Opportunity, previousStage: string | null) {
+  return {
+    id: deal.id,
+    name: deal.name,
+    stage: deal.stageName,
+    previousStage,
+    status: deal.status,
+    board: deal.pipelineKind === "board" ? deal.pipelineName : "Opportunities",
+    value: deal.value,
+    currency: deal.currency,
+    url: link(opportunityHref(deal)),
+    ai: deal.pipelineKind === "board" ? {} : await opportunityAnswerVars(actor, deal.id),
+  };
+}
+
 async function buildContext(actor: UserActor, trigger: Trigger, event: RunEvent): Promise<{ vars: Vars; matches: boolean }> {
   const data = event.data ?? {};
   const links = await userLinks(actor).catch(() => null);
@@ -360,23 +388,22 @@ async function buildContext(actor: UserActor, trigger: Trigger, event: RunEvent)
     const before = (data.before ?? {}) as Record<string, unknown>;
     const afterValues = (data.after ?? {}) as Record<string, unknown>;
     vars.change = { field: trigger.field, from: before[trigger.field] ?? null, to: afterValues[trigger.field] ?? null };
-    if (trigger.to && display(afterValues[trigger.field]).toLowerCase() !== trigger.to.toLowerCase()) matches = false;
-    if (trigger.object === "company") companyId = event.entityId ?? null;
+    if (trigger.to && display(afterValues[trigger.field]).toLowerCase() !== trigger.to.toLowerCase()) {
+      matches = (await takesSeveral(actor, trigger.field)) && gainsOption(trigger.to, before[trigger.field], afterValues[trigger.field]);
+    }
+    if (trigger.object === "opportunity") {
+      const deal = event.entityId ? await maybe(() => getOpportunity(actor, event.entityId!)) : null;
+      if (!deal || deal.archivedAt) return { vars, matches: false };
+      vars.deal = await dealVars(actor, deal, null);
+      companyId = deal.companyId;
+      contactId = deal.primaryContactId;
+    } else if (trigger.object === "company") companyId = event.entityId ?? null;
     else contactId = event.entityId ?? null;
   } else if (trigger.type === "stage_changed" || trigger.type === "added_to_board") {
     const deal = event.entityId ? await maybe(() => getOpportunity(actor, event.entityId!)) : null;
     if (!deal) return { vars, matches: false };
     const before = ((data.before ?? {}) as { stageName?: string }).stageName ?? null;
-    vars.deal = {
-      id: deal.id,
-      name: deal.name,
-      stage: deal.stageName,
-      previousStage: before,
-      status: deal.status,
-      board: deal.pipelineKind === "board" ? deal.pipelineName : "Opportunities",
-      value: deal.value,
-      currency: deal.currency,
-    };
+    vars.deal = await dealVars(actor, deal, before);
     if (trigger.type === "added_to_board") matches = deal.pipelineId === trigger.boardId;
     else {
       const pipelineMatches = trigger.pipelineId ? deal.pipelineId === trigger.pipelineId : deal.pipelineKind !== "board";
