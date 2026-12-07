@@ -12,6 +12,7 @@ import { withActor } from "@/lib/crm/context";
 import { contextText, withSourceIds, wholeContext } from "@/lib/crm/full-context";
 import { prepareBriefRequest, prepareBriefsPass, prepareMeetingBrief, prepareTodaysBriefs, readBriefRequest, readMeetingBrief } from "@/lib/crm/meeting-brief";
 import { withBriefs, withNextBrief } from "@/lib/crm/meeting-brief-store";
+import { runPrepareWorker } from "@/lib/crm/prepare-worker";
 import { createOpportunity, listPipeline } from "@/lib/crm/opportunities";
 import { createProof } from "@/lib/crm/proof";
 import { scopesForRole } from "@/lib/crm/scopes";
@@ -126,7 +127,7 @@ before(async () => {
   sam = await join(await createUser("sam@eclipse.test", "Sam Okafor"), "admin");
   await saveMailbox(mark, { email: mark.email, refreshToken: "refresh", accessToken: "access", expiresAt: new Date(Date.now() + HOUR).toISOString() });
   mail.connection = (await sql<{ id: string }>("select id from crm.mailbox_connections where user_id = $1", [mark.userId]))[0].id;
-  calendarId = (await sql<{ id: string }>("insert into crm.calendars (workspace_id, user_id, connection_id, provider_calendar_id, name, color, is_default, use_for_crm) values ($1, $2, $3, 'cal-1', 'Calendar', '#4124fb', true, true) returning id", [mark.workspaceId, mark.userId, mail.connection]))[0].id;
+  calendarId = (await sql<{ id: string }>("insert into crm.calendars (workspace_id, user_id, connection_id, provider_calendar_id, name, color, is_default, use_for_crm, created_at) values ($1, $2, $3, 'cal-1', 'Calendar', '#4124fb', true, true, now() - interval '120 days') returning id", [mark.workspaceId, mark.userId, mail.connection]))[0].id;
   mail.source = (await sql<{ id: string }>("insert into crm.mail_sources (workspace_id, user_id, connection_id, email) values ($1, $2, $3, $4) on conflict do nothing returning id", [mark.workspaceId, mark.userId, mail.connection, mark.email]))[0]?.id ?? (await sql<{ id: string }>("select id from crm.mail_sources where user_id = $1", [mark.userId]))[0].id;
   mail.inbox = (await sql<{ id: string }>("insert into crm.mail_folders (workspace_id, user_id, source_id, provider_folder_id, name, role) values ($1, $2, $3, 'inbox', 'Inbox', 'inbox') returning id", [mark.workspaceId, mark.userId, mail.source]))[0].id;
   company = (await createCompany(mark, { name: "Northgate Clinics", domain: "northgate.test" })).body.company.id;
@@ -193,10 +194,15 @@ describe("what gets a brief", () => {
     const first = await event({ ical_uid: "twin" }, start);
     const second = await event({ ical_uid: "twin", calendar_id: other }, start);
     await prepared(first);
-    assert.equal((await readMeetingBrief(mark, second)).meeting.id, first);
+    const copy = await readMeetingBrief(mark, second);
+    assert.equal(copy.meeting.id, second);
+    assert.ok(copy.brief);
     await prepared(second);
     assert.deepEqual(await sql("select event_id from crm.meeting_briefs"), [{ event_id: first }]);
-    assert.deepEqual(await offered(second), { id: first, ready: true });
+    assert.deepEqual(await offered(second), { id: second, ready: true });
+    await sql("update crm.calendar_events set response_status = 'declined' where id = $1", [first]);
+    await sql("update crm.calendar_events set response_status = 'accepted' where id = $1", [second]);
+    assert.ok((await readMeetingBrief(mark, second)).brief, "the copy they accepted still opens it");
     const base = { subject: "x", startsAt: "a", endsAt: "b", icalUid: "twin", alsoIn: [], canCancel: false, granolaHref: null };
     assert.deepEqual(mergeDuplicateEvents([{ ...base, calendarId: "1", brief: { id: "1", ready: false } }, { ...base, calendarId: "2", brief: { id: "2", ready: true } }])[0].brief, { id: "2", ready: true });
   });
@@ -295,7 +301,7 @@ describe("what a brief says", () => {
       const source = idOf(prompt, "The January start really worries me.");
       return { concerns: [{ quote: "The January start really worries me", who: "Sarah Cole", source }, { quote: "The January start really worries me", who: "Mark Ridgeon", source }] };
     });
-    assert.deepEqual(brief.concerns.map((item) => [item.quote, item.who]), [["The January start really worries me.", "Sarah"]]);
+    assert.deepEqual(brief.concerns.map((item) => [item.quote, item.who]), [["The January start really worries me.", null]]);
     await sql("delete from crm.activities where id = $1", [call]);
   });
 
@@ -350,12 +356,127 @@ describe("what a brief says", () => {
     assert.equal((await prepared(await event(), () => ({ people: [{ guest: "g2" }] }))).people[1].firstMeeting, false);
     await event({}, new Date(Date.now() - 48 * HOUR));
     assert.deepEqual(await flags(await event()), [false, false]);
+    await sql("update crm.calendar_events set response_status = 'declined' where starts_at < now()");
+    const declined = await prepared(await event(), reply);
+    assert.doesNotMatch(declined.people[0].history!, /meeting/, "a meeting they declined isn't counted");
+    assert.equal(declined.people[1].history, null);
     await sql("delete from crm.calendar_events");
     assert.deepEqual(await flags(await event()), [false, false], "an earlier meeting that has left the calendar still counts");
     await sql("delete from crm.mail_known_addresses");
     await email({ from: DANIEL.email, subject: "Old", body: "Hello again.", at: new Date(Date.now() - 200 * 24 * HOUR) });
     assert.deepEqual(await flags(await event()), [false, false], "they were in touch before Orbit had the calendar");
     await sql("delete from crm.mail_messages where subject = 'Old'");
+    const namesake = (await createContact(mark, { firstName: "Daniel", lastName: "Price", email: "dan@personal.test" })).body.contact.id;
+    for (const name of ["Daniel Price", "Price, Daniel", "DANIEL  PRICE (Northgate)", "Daniel J Price", "Daniel", null]) {
+      assert.deepEqual(await flags(await event({ attendees: JSON.stringify([SARAH, { ...DANIEL, name }]) })), [false, false], `${name} may be the contact`);
+      await sql("delete from crm.mail_known_addresses");
+    }
+    await sql("update crm.contacts set archived_at = now() where id = $1", [namesake]);
+    assert.deepEqual(await flags(await event()), [false, true]);
+    await sql("update crm.calendars set created_at = now() - interval '80 days' where id = $1", [calendarId]);
+    assert.deepEqual(await flags(await event()), [false, false], "the calendar hasn't been watched for long enough");
+    await sql("update crm.calendars set created_at = now() - interval '120 days' where id = $1", [calendarId]);
+  });
+
+  it("never shows our side's words, or someone else's earlier email, as their concern", async () => {
+    const ours = "The rollout date really worries us";
+    const at = new Date(Date.now() - 5 * 24 * HOUR);
+    const wraps = [
+      `Thanks.\n\nOn Thu, 3 Dec 2026 at 10:00, Mark Ridgeon <mark@eclipse.test> wrote:\n> ${ours}`,
+      `Thanks.\n\nOn Thu, 3 Dec 2026 at 10:00, Mark Ridgeon\n<mark@eclipse.test>\nwrote:\n${ours}`,
+      `Thanks. On 3 Dec Mark wrote: ${ours}`,
+      `Thanks.\n\n*From:* Mark Ridgeon\n*Sent:* Thursday\n${ours}`,
+      `From: Mark Ridgeon\nSubject: Dates\n${ours}`,
+      `Thanks.\n\n-----Original Message-----\n${ours}`,
+      `Merci.\n\nLe 3 déc. 2026, Mark <mark@eclipse.test> a écrit :\n${ours}`,
+      `You said:\n> ${ours}`,
+    ];
+    for (const [index, body] of wraps.entries()) await email({ from: SARAH.email, subject: "Voices", body: `Case ${index}. ${body}`.replace("Case 4. From", "From"), at });
+    await email({ from: "leaver@eclipse.test", to: SARAH.email, subject: "Voices", body: "Colleague here. Our own team cannot staff this.", at });
+    await email({ from: mark.email, to: SARAH.email, subject: "Voices", body: "We have never done this before.", at: new Date(at.getTime() - HOUR) });
+    await email({ from: SARAH.email, subject: "Voices", body: "Pasting it here. We have never done this before. But budgets are very tight.", at });
+    await email({ from: DANIEL.email, subject: "Voices", body: "The invoice terms are far too short.", at: new Date(at.getTime() - HOUR) });
+    await email({ from: SARAH.email, subject: "Voices", body: "From Daniel today: The invoice terms are far too short.", at });
+    const logged = (await createActivity(mark, { type: "email", title: "Logged", body: `Logged reply. On 3 Dec Mark wrote: ${ours}`, contactId: sarah, occurredAt: at.toISOString(), metadata: { direction: "inbound", from: SARAH.email } })).body.activity.id;
+    const campaign = (await sql<{ id: string }>("insert into crm.campaigns (workspace_id, provider, channel, external_id, name) values ($1, 'smartlead', 'email', 'voices', 'Voices') returning id", [mark.workspaceId]))[0].id;
+    const prospect = (await sql<{ id: string }>("insert into crm.campaign_prospects (workspace_id, campaign_id, contact_id) values ($1, $2, $3) returning id", [mark.workspaceId, campaign, sarah]))[0].id;
+    const pitch = "Most clinics lose a third of calls";
+    for (const [direction, body] of [["outbound", `Pitch. ${pitch}.`], ["inbound", `Reply A. Not now. ${pitch}.`], ["inbound", `Reply B. On 3 Dec Mark wrote: ${ours}`]]) {
+      await sql("insert into crm.campaign_messages (workspace_id, campaign_id, prospect_id, channel, direction, body, sent_at) values ($1, $2, $3, 'email', $4, $5, $6)", [mark.workspaceId, campaign, prospect, direction, body, at]);
+    }
+    const { fetchImpl, prompts } = outside((prompt) => {
+      const say = (near: string, quote: string) => ({ quote, who: "Sarah Cole", source: idOf(prompt, near) });
+      return {
+        concerns: [
+          ...wraps.map((body, index) => say(index === 4 ? "Subject: Dates" : `Case ${index}.`, ours)),
+          say("Colleague here.", "Our own team cannot staff this"),
+          say("Pasting it here.", "We have never done this before"),
+          say("From Daniel today", "The invoice terms are far too short"),
+          say("Logged reply.", ours),
+          say("Pitch.", pitch),
+          say("Reply A.", pitch),
+          say("Reply B.", ours),
+          say("Pasting it here.", "budgets are very tight"),
+        ],
+      };
+    });
+    const brief = (await prepareMeetingBrief(mark, await event(), { fetchImpl })).brief!.content;
+    assert.deepEqual(brief.concerns.map((item) => [item.quote, item.who]), [["budgets are very tight.", "Sarah"]]);
+    assert.ok(prompts[0].user.split(ours).length > wraps.length, "the model still reads the whole email");
+    await sql("delete from crm.mail_messages where subject = 'Voices'");
+    await sql("delete from crm.activities where id = $1", [logged]);
+    await sql("delete from crm.campaigns where id = $1", [campaign]);
+  });
+
+  it("drops a speaker who may be one of ours", async () => {
+    const call = (await createActivity(mark, { type: "call", title: "Three voices", contactId: sarah, occurredAt: new Date(Date.now() - 6 * 24 * HOUR).toISOString() })).body.activity.id;
+    await sql("insert into crm.call_insights (workspace_id, activity_id, contact_id, company_id, source, transcript, status) values ($1, $2, $3, $4, 'manual', $5, 'ready')", [mark.workspaceId, call, sarah, company, "Okafor, Sam (Eclipse): We are short of people.\nSam: The date may slip badly.\nThem: Our board is nervous about this."]);
+    const brief = await prepared(await event(), (prompt) => ({
+      concerns: ["We are short of people", "The date may slip badly", "Our board is nervous about this"].map((quote) => ({ quote, who: "Sarah Cole", source: idOf(prompt, "Three voices") })),
+    }));
+    assert.deepEqual(brief.concerns.map((item) => [item.quote, item.who]), [["Our board is nervous about this.", "Sarah"]]);
+    await sql("delete from crm.activities where id = $1", [call]);
+  });
+
+  it("never names a Described only client anywhere, unless they are who you're meeting", async () => {
+    await createProof(mark, { client: "The Harbour & Quay (UK) L.L.P.", description: "A law firm", result: "Saved a day", permission: "described" }, { source: "ui", operation: "create_proof" });
+    await createProof(mark, { client: "Northgate Clinics Limited", description: "A clinic group", result: "Fewer missed calls", permission: "described" }, { source: "ui", operation: "create_proof" });
+    const brief = await prepared(await event(), (prompt) => {
+      const source = idOf(prompt, TRANSCRIPT);
+      const proof = idOf(prompt, "Alder Dental (");
+      return {
+        summary: ["Harbour and Quay did this.", "Northgate Clinics wants a pilot."].map((text) => ({ text, sources: [source] })),
+        people: [{ guest: "[g1]", note: "Knows Harbour & Quay LLP.", source }, { guest: " [G2] ", note: "Approves spending.", source }],
+        youOwe: [{ text: "the Harbour & Quay’s case study", source }, { text: "a version", source }],
+        theyOwe: [{ text: "an intro to HARBOUR AND QUAY", source }],
+        questions: [{ field: gapId(prompt, "Close date is blank"), question: "Have you spoken to HarbourandQuay?" }],
+        mentions: [{ text: "Harbour & Quay saved a day.", source: proof }, { text: "A law firm saved a day.", source: proof }],
+      };
+    });
+    assert.doesNotMatch(JSON.stringify(brief), /harbour/i);
+    assert.equal(brief.summary, "Northgate Clinics wants a pilot.");
+    assert.deepEqual(brief.people.map((person) => person.note?.text ?? null), [null, "Approves spending."]);
+    assert.deepEqual([brief.open.map((item) => item.text), brief.questions, brief.mentions.map((item) => item.text)], [["a version"], [], ["A law firm saved a day."]]);
+  });
+
+  it("loses only a badly shaped entry, and fails on a reply with nothing in it", async () => {
+    const reply = (prompt: string) => {
+      const source = idOf(prompt, TRANSCRIPT);
+      return { summary: "not a list", people: [null, { guest: 3 }], youOwe: [{ text: 7, source }, "words", { text: "a version", source }], questions: {}, concerns: [{ quote: null }] } as unknown as Partial<Answer>;
+    };
+    const brief = await prepared(await event(), reply);
+    assert.deepEqual([brief.summary, brief.open.map((item) => item.text), brief.people.length], ["", ["a version"], 2]);
+    for (const content of ["No idea.", "{}", '{"error":"no"}']) {
+      const fetchImpl: typeof fetch = async () => Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] });
+      await assert.rejects(prepareMeetingBrief(mark, await event(), { fetchImpl }), /unusable/);
+    }
+  });
+
+  it("links only https news", async () => {
+    for (const url of ["http://news.test/a", "https://news.test/b"]) await sql("insert into crm.market_notes (workspace_id, kind, headline, url, company_id) values ($1, 'signal', $2, $2, $3)", [mark.workspaceId, url, company]);
+    const brief = await prepared(await event(), (prompt) => ({ youOwe: ["http://news.test/a", "https://news.test/b"].map((url) => ({ text: url, source: idOf(prompt, url) })) }));
+    assert.deepEqual(brief.open.map((item) => item.source.href), [null, "https://news.test/b"]);
+    await sql("delete from crm.market_notes");
   });
 
   it("leaves a guest who declined out of who's coming", async () => {
@@ -394,6 +515,13 @@ describe("LinkedIn posts", () => {
     assert.equal(third.lookups.length, 1);
   });
 
+  it("doesn't look up a guest who declined", async () => {
+    await sql("update crm.meeting_briefs set posts = '{}'");
+    const faked = outside(undefined, { posts });
+    await prepareMeetingBrief(mark, await event({ attendees: JSON.stringify([{ ...SARAH, response: "declined" }, DANIEL]) }), { fetchImpl: faked.fetchImpl });
+    assert.equal(faked.lookups.length, 0);
+  });
+
   it("keeps a paid lookup when the model then fails", async () => {
     const id = await event();
     await assert.rejects(prepareMeetingBrief(mark, id, { fetchImpl: outside(undefined, { posts, status: 400 }).fetchImpl }));
@@ -422,6 +550,7 @@ describe("who sees a brief", () => {
     const rows = (actor: UserActor) => withActor(actor, async (db) => (await db.query("select * from crm.meeting_briefs")).rowCount);
     assert.equal(await rows(mark), 1);
     assert.equal(await rows(sam), 0);
+    await assert.rejects(withActor(mark, (db) => db.query("delete from crm.meeting_briefs")), /permission denied/);
     assert.equal((await readBriefRequest(sam, { eventId: id })).status, 404);
     assert.equal((await prepareBriefRequest(sam, { eventId: id })).status, 404);
     assert.equal((await readBriefRequest(null, { eventId: id })).status, 401);
@@ -559,6 +688,46 @@ describe("the morning run", () => {
     assert.equal((await readMeetingBrief(mark, id)).brief?.stale, true);
   });
 
+  it("rebuilds once in the two hours when new email can't be checked, and never says out of date on a guess", async () => {
+    const id = await event({}, at(14));
+    await run(at(4));
+    const blocked = async <T>(work: () => Promise<T>) => {
+      const client = await getAdminPool().connect();
+      await client.query("begin; lock table crm.mail_messages in access exclusive mode");
+      const released = new Promise<void>((resolve) => setTimeout(() => void client.query("rollback").then(() => (client.release(), resolve())), 3_000));
+      try {
+        return await work();
+      } finally {
+        await released;
+      }
+    };
+    assert.equal((await blocked(() => readMeetingBrief(mark, id))).brief?.stale, false);
+    assert.equal((await blocked(() => run(at(12, 15)))).prepared, 1);
+    assert.deepEqual(await blocked(() => run(at(12, 30))), { prepared: 0, fresh: 1, failed: 0, calls: 0 });
+  });
+
+  it("gives each pass its own chance and never chains without progress", async () => {
+    const none = { prepared: 0, fresh: 0, failed: 0, more: false };
+    const worker = async (options: { deadline: number; tasksOnly?: boolean }, briefs: () => Promise<typeof none>, tasks: () => Promise<typeof none>) => {
+      const log: string[] = [];
+      await runPrepareWorker(options, {
+        briefs: async () => (log.push("briefs"), briefs()),
+        tasks: async () => (log.push("tasks"), tasks()),
+        start: async (next) => (log.push(next?.tasksOnly ? "start tasks" : "start"), true),
+      });
+      return log;
+    };
+    const fails = async () => {
+      throw new Error("broken");
+    };
+    const soon = Date.now() + 1_000;
+    assert.deepEqual(await worker({ deadline: far() }, fails, async () => none), ["briefs", "tasks"]);
+    assert.deepEqual(await worker({ deadline: soon }, fails, fails), ["briefs", "tasks", "start tasks"]);
+    assert.deepEqual(await worker({ deadline: soon }, async () => ({ ...none, prepared: 1, more: true }), async () => none), ["briefs", "tasks", "start"]);
+    assert.deepEqual(await worker({ deadline: soon, tasksOnly: true }, fails, fails), ["tasks"]);
+    assert.deepEqual(await worker({ deadline: soon, tasksOnly: true }, fails, async () => ({ ...none, prepared: 1, more: true })), ["tasks", "start tasks"]);
+  });
+
   it("never prepares the same meeting twice at once", async () => {
     const id = await event({}, at(14));
     const inner: Awaited<ReturnType<typeof run>>[] = [];
@@ -595,6 +764,27 @@ describe("the reminder before a meeting", () => {
     assert.match(withBrief.body, /Tap for the brief$/);
     assert.equal(without.url, join);
     assert.match(without.body, /Tap to join$/);
+  });
+
+  it("opens the meeting's own workspace, and the call when they declined", async () => {
+    const other = await createWorkspace(mark, { name: "Second" });
+    const home = (await workspaceActors(mark))[0];
+    const start = new Date(Date.now() + 4 * 60_000);
+    const join = "https://teams.microsoft.com/l/meetup-join/abc";
+    const id = await event({ subject: "Away" }, start);
+    const plain = await event({ subject: "Plain" }, start);
+    const declined = await event({ subject: "Declined", online_meeting_url: join }, start);
+    await prepared(declined);
+    await sql("update crm.calendar_events set response_status = 'declined' where id = $1", [declined]);
+    await sql("update crm.calendar_events set workspace_id = $2 where id = any($1::uuid[])", [[id, plain], other.id]);
+    await prepared(id);
+    const sent: { title: string; url: string }[] = [];
+    await calendarAlerts(home, { send: async (_subscription, payload) => void sent.push(JSON.parse(payload)) });
+    const url = (title: string) => sent.find((item) => item.title.startsWith(title))!.url;
+    assert.ok(url("Away").startsWith(`/open?workspace=${other.id}&to=${encodeURIComponent("/calendar?date=")}`) && url("Away").endsWith(id));
+    assert.equal(url("Plain"), `/open?workspace=${other.id}&to=%2Fcalendar`);
+    assert.equal(url("Declined"), join);
+    await sql("delete from crm.workspace_members where workspace_id = $1", [other.id]);
   });
 
   useServerlessPool();

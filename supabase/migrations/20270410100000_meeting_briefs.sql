@@ -40,7 +40,7 @@ create policy meeting_briefs_own on crm.meeting_briefs for all to authenticated
   );
 
 revoke all on crm.meeting_briefs from anon, authenticated, crm_agent;
-grant select, insert, update, delete on crm.meeting_briefs to authenticated;
+grant select, insert, update on crm.meeting_briefs to authenticated;
 
 create or replace function private.meeting_brief_leaves_workspace()
 returns trigger

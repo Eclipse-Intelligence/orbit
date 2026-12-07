@@ -485,11 +485,11 @@ export async function prepareMorningPass(options: { deadline: number; fetchImpl?
   return total;
 }
 
-export async function startMorningPass(options: { fetchImpl?: typeof fetch; now?: Date } = {}) {
+export async function startMorningPass(options: { fetchImpl?: typeof fetch; now?: Date; tasksOnly?: boolean } = {}) {
   const origin = siteOrigin();
   const secret = process.env.CRON_SECRET?.trim();
-  if (!origin || !secret || !aiReady() || zonedParts(options.now ?? new Date()).hour < BRIEF_HOUR) return false;
-  const response = await (options.fetchImpl ?? fetch)(`${origin}/api/tasks/prepare/worker`, {
+  if (!origin || !secret || !aiReady() || zonedParts(options.now ?? new Date()).hour < (options.tasksOnly ? MORNING_HOUR : BRIEF_HOUR)) return false;
+  const response = await (options.fetchImpl ?? fetch)(`${origin}/api/tasks/prepare/worker${options.tasksOnly ? "?only=tasks" : ""}`, {
     method: "POST",
     headers: { authorization: `Bearer ${secret}` },
     signal: AbortSignal.timeout(START_TIMEOUT_MS),

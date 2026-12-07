@@ -1,8 +1,9 @@
 import { sendAlert } from "@/lib/alerts";
 import { memberActor } from "@/lib/crm/conversations";
 import { withActor } from "@/lib/crm/context";
-import { READY_BRIEF_JOIN } from "@/lib/crm/meeting-brief-store";
+import { ATTENDING, READY_BRIEF_JOIN } from "@/lib/crm/meeting-brief-store";
 import type { UserActor } from "@/lib/crm/types";
+import { alertLink } from "@/lib/crm/workspaces";
 import { query } from "@/lib/db/pool";
 import { briefHref } from "@/lib/meeting-brief";
 import type { PushSender } from "@/lib/push";
@@ -16,7 +17,9 @@ type EventRow = {
   online_meeting_url: string | null;
   ical_uid: string | null;
   provider_event_id: string | null;
-  brief_id: string | null;
+  id: string;
+  workspace_id: string;
+  has_brief: boolean;
 };
 
 function time(value: Date | string) {
@@ -43,15 +46,15 @@ export async function calendarAlerts(actor: UserActor, options: { now?: number; 
     const minutes = pref.rows.length ? pref.rows[0].notify_calendar_minutes : 10;
     if (minutes === null) return { minutes, events: [] as EventRow[] };
     const result = await db.query<EventRow>(
-      `select e.subject, e.starts_at, e.ends_at, e.location, coalesce(e.online_meeting_url, l.join_url) as online_meeting_url,
-              e.ical_uid, e.provider_event_id, case when brief.ready then brief.event_id end as brief_id
+      `select e.id, e.workspace_id, e.subject, e.starts_at, e.ends_at, e.location, coalesce(e.online_meeting_url, l.join_url) as online_meeting_url,
+              e.ical_uid, e.provider_event_id, (coalesce(brief.ready, false) and ${ATTENDING}) as has_brief
        from crm.calendar_events e
        left join crm.calendar_event_links l on l.event_id = e.id
        ${READY_BRIEF_JOIN}
        where e.user_id = $1 and not e.is_cancelled and not e.is_all_day and e.task_id is null and e.reminder_id is null
          and e.starts_at > $2::timestamptz - interval '2 minutes'
          and e.starts_at <= $2::timestamptz + make_interval(mins => $3)
-       order by e.starts_at, coalesce(brief.ready, false) desc
+       order by e.starts_at, has_brief desc
        limit 20`,
       [actor.userId, new Date(now).toISOString(), minutes],
     );
@@ -64,14 +67,15 @@ export async function calendarAlerts(actor: UserActor, options: { now?: number; 
     const key = eventAlertKey(event);
     if (seen.has(key)) continue;
     seen.add(key);
-    const place = event.brief_id ? "Tap for the brief" : event.online_meeting_url ? "Tap to join" : event.location?.trim() || null;
+    const here = (path: string) => alertLink({ ...actor, workspaceId: event.workspace_id }, path);
+    const place = event.has_brief ? "Tap for the brief" : event.online_meeting_url ? "Tap to join" : event.location?.trim() || null;
     const result = await sendAlert(
       actor,
       {
         key,
         title: `${event.subject?.trim() || "Meeting"} ${startsIn(event.starts_at, now)}`,
         body: [`${time(event.starts_at)}${event.ends_at ? ` to ${time(event.ends_at)}` : ""}`, place].filter(Boolean).join(" · "),
-        url: event.brief_id ? briefHref(event.brief_id, event.starts_at) : (event.online_meeting_url ?? "/calendar"),
+        url: event.has_brief ? await here(briefHref(event.id, event.starts_at)) : (event.online_meeting_url ?? (await here("/calendar"))),
         tag: key,
       },
       { send: options.send },

@@ -46,8 +46,10 @@ export type ContextSource = {
   at: string | null;
   href: string | null;
   people?: string[];
-  from?: { name: string; address: string } | null;
+  from?: { name: string | null; address: string } | null;
   said?: string | null;
+  written?: boolean;
+  ours?: boolean;
   proof?: Pick<ProofEntry, "client" | "permission">;
 };
 
@@ -179,6 +181,7 @@ async function activitiesInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
     opportunity_id: string | null;
     contacts: string[] | null;
     direction: string | null;
+    sender: string | null;
     not_held: boolean;
     type: ActivityType;
     title: string | null;
@@ -191,7 +194,7 @@ async function activitiesInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
     action_items: unknown;
     transcript: string | null;
   }>(
-    `select a.id, a.contact_id, a.company_id, a.opportunity_id, a.metadata->>'direction' as direction,
+    `select a.id, a.contact_id, a.company_id, a.opportunity_id, a.metadata->>'direction' as direction, a.metadata->>'from' as sender,
        ((a.type = 'meeting' and a.metadata->>'source' in ('orbit', 'booking')) or (a.type = 'call' and a.metadata->>'durationSeconds' = '0')) is true as not_held,
        (select array_agg(l.contact_id::text) from crm.activity_contacts l where l.activity_id = a.id) as contacts,
        a.type, a.title, a.body, a.occurred_at, co.name as company, ci.summary, ci.key_points, ci.action_items, ci.transcript,
@@ -216,7 +219,9 @@ async function activitiesInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
       at: row.occurred_at.toISOString(),
       href: page ? `${page}#activity-${row.id}` : row.opportunity_id ? dealHref(row.opportunity_id) : null,
       people: row.contacts ?? [],
-      said: row.transcript ?? (row.type === "email" && row.direction === "inbound" ? row.body : null),
+      ...(row.type === "email"
+        ? { written: true, ours: row.direction !== "inbound", said: row.body, from: row.sender?.includes("@") ? { name: null, address: row.sender.trim().toLowerCase() } : null }
+        : { said: row.transcript }),
     };
     const text = lines(
       `${when(row.occurred_at)}, ${row.type}${row.title ? `: ${row.title}` : ""}${row.people ? `, with ${row.people}` : row.company ? `, with ${row.company}` : ""}`,
@@ -325,6 +330,7 @@ function emailItems(rows: MailRow[]): Item[] {
       source: {
         ...mailSource(row, "Email"),
         people: unique([row.from_email, ...[row.to_recipients, row.cc_recipients, row.bcc_recipients].flatMap((people) => (people ?? []).map((person) => person.address))].map((address) => address?.toLowerCase())),
+        written: true,
         said: bodies[index],
       },
     }))
@@ -391,7 +397,7 @@ async function marketInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
      where workspace_id = $1 and company_id = any($2::uuid[]) order by at desc, id`,
     [actor.workspaceId, scope.companyIds],
   );
-  return result.rows.map((row) => ({ text: lines(`${when(row.at)}: ${row.headline}`, row.summary, row.url), source: record("News", row.url, row.at) }));
+  return result.rows.map((row) => ({ text: lines(`${when(row.at)}: ${row.headline}`, row.summary, row.url), source: record("News", row.url?.startsWith("https://") ? row.url : null, row.at) }));
 }
 
 async function campaignsInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
@@ -407,13 +413,16 @@ async function campaignsInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
   );
   return result.rows.map((row) => ({
     text: lines(`${when(row.sent_at)}, ${row.channel} campaign "${row.campaign}", ${row.direction} message${row.person ? ` (conversation with ${row.person})` : ""}`, row.subject && `Subject: ${row.subject}`, row.body),
-    source: { ...record("Campaign", `/campaigns/${row.campaign_id}`, row.sent_at), people: row.contact_id ? [row.contact_id] : [], said: row.direction === "inbound" ? row.body : null },
+    source: { ...record("Campaign", `/campaigns/${row.campaign_id}`, row.sent_at), people: row.contact_id ? [row.contact_id] : [], written: true, ours: row.direction !== "inbound", said: row.body },
   }));
 }
 
 async function meetingsInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
-  const result = await db.query<{ subject: string | null; starts_at: Date; organizer: { email?: string | null } | null; attendees: { name?: string | null; email?: string | null }[] | null }>(
-    `select distinct on (coalesce(ical_uid, id::text), starts_at) subject, starts_at, organizer, attendees from crm.calendar_events
+  const result = await db.query<{ subject: string | null; starts_at: Date; declined: boolean; organizer: { email?: string | null } | null; attendees: { name?: string | null; email?: string | null; response?: string | null }[] | null }>(
+    `select distinct on (coalesce(ical_uid, id::text), starts_at) subject, starts_at, organizer, attendees,
+       (select bool_and(d.response_status = 'declined') from crm.calendar_events d
+        where d.user_id = e.user_id and d.starts_at = e.starts_at and (d.id = e.id or d.ical_uid = e.ical_uid) and d.response_status not in ('none', 'notResponded')) is true as declined
+     from crm.calendar_events e
      where not is_cancelled and (user_id = $1 or workspace_id = $4) and (contact_ids && $2::uuid[] or company_ids && $3::uuid[]
        or (user_id = $1 and cardinality($5::text[]) > 0 and (lower(organizer ->> 'email') = any($5::text[])
          or exists (select 1 from jsonb_array_elements(attendees) g where jsonb_typeof(g) = 'object' and lower(g ->> 'email') = any($5::text[])))))
@@ -429,7 +438,7 @@ async function meetingsInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
         label: "Calendar",
         at: row.starts_at.toISOString(),
         href: `/calendar?date=${dayKeyIn(row.starts_at)}`,
-        people: unique([row.organizer, ...(Array.isArray(row.attendees) ? row.attendees : [])].map((person) => person?.email?.toLowerCase())),
+        people: row.declined ? [] : unique([row.organizer, ...(Array.isArray(row.attendees) ? row.attendees : []).filter((person) => person?.response !== "declined")].map((person) => person?.email?.toLowerCase())),
       },
     }));
 }

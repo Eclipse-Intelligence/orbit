@@ -23,7 +23,9 @@ export type StoredBrief = { content: BriefContent | null; basis: StoredBasis | n
 
 export type BriefableMeeting = {
   id: string;
-  eventId: string;
+  briefId: string;
+  watchedSince: Date;
+  ready: boolean;
   workspaceId: string;
   key: string;
   subject: string | null;
@@ -48,6 +50,8 @@ type MeetingRow = {
   join_url: string | null;
   notes: string | null;
   linked: boolean;
+  watched_since: Date;
+  ready: boolean;
   brief_id: string | null;
   content: BriefContent | null;
   basis: StoredBasis | null;
@@ -74,14 +78,19 @@ async function ownInDb(db: Db, actor: UserActor) {
   return new Set([...(await myAddresses(db, actor)), ...(await ownCallAddresses(db, actor))]);
 }
 
-async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } | { from: Date; to: Date }): Promise<BriefableMeeting[]> {
+export const ATTENDING = `(e.response_status is distinct from 'declined' and not (e.response_status is null and exists (
+  select 1 from crm.calendar_events d
+  where d.user_id = e.user_id and d.starts_at = e.starts_at and d.ical_uid = e.ical_uid and (d.is_cancelled or d.response_status = 'declined'))))`;
+
+async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } | { from: Date; to: Date }, contents = true): Promise<BriefableMeeting[]> {
   const own = await ownInDb(db, actor);
   const byId = "ids" in where;
   const result = await db.query<MeetingRow>(
     `select e.id, e.workspace_id, e.ical_uid, e.subject, e.starts_at, e.ends_at, e.organizer, e.attendees,
        coalesce(e.online_meeting_url, l.join_url) as join_url, n.notes,
        cardinality(e.contact_ids) + cardinality(e.company_ids) > 0 as linked,
-       brief.event_id as brief_id, case when brief.ready then brief.content end as content, brief.basis, brief.failures, brief.prepared_at,
+       c.created_at as watched_since, brief.event_id as brief_id, coalesce(brief.ready, false) as ready,
+       ${contents ? "case when brief.ready then brief.content end as content, brief.basis," : "null as content, null as basis,"} brief.failures, brief.prepared_at,
        case when isfinite(brief.checked_at) then floor(extract(epoch from brief.checked_at) * 1000)::text end as checked_ms
      from crm.calendar_events e
      join crm.calendars c on c.id = e.calendar_id
@@ -89,12 +98,9 @@ async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } |
      left join crm.calendar_event_notes n on n.event_id = e.id and n.user_id = e.user_id
      ${READY_BRIEF_JOIN}
      where e.user_id = $1 and not e.is_cancelled and not e.is_all_day and e.task_id is null and e.reminder_id is null
-       and e.response_status is distinct from 'declined' and c.removed_at is null
+       and ${ATTENDING} and c.removed_at is null
        and (c.is_default or c.owner_email is null or lower(c.owner_email) = any($2::text[])
          or lower(c.owner_email) in (select lower(d.owner_email) from crm.calendars d where d.user_id = $1 and d.is_default))
-       and not (e.response_status is null and exists (
-         select 1 from crm.calendar_events d
-         where d.user_id = e.user_id and d.starts_at = e.starts_at and d.ical_uid = e.ical_uid and (d.is_cancelled or d.response_status = 'declined')))
        and ${byId ? "e.id = any($3::uuid[])" : "e.starts_at >= $3 and e.starts_at < $4"}
      order by e.starts_at, e.id`,
     [actor.userId, [...own], ...(byId ? [where.ids] : [where.from.toISOString(), where.to.toISOString()])],
@@ -106,8 +112,10 @@ async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } |
     if (guests.length === 0) return [];
     return [
       {
-        id: row.brief_id ?? row.id,
-        eventId: row.id,
+        id: row.id,
+        briefId: row.brief_id ?? row.id,
+        watchedSince: row.watched_since,
+        ready: row.ready,
         workspaceId: row.workspace_id,
         key: row.ical_uid ? `${row.ical_uid}|${row.starts_at.toISOString()}` : row.id,
         subject: row.subject,
@@ -159,9 +167,8 @@ export async function briefableBetween(actor: UserActor, from: Date, to: Date) {
 async function briefRefs(actor: UserActor, ids: string[], now: number) {
   const refs = new Map<string, BriefRef>();
   if (ids.length === 0) return refs;
-  for (const meeting of await withActor(actor, (db) => meetingsInDb(db, actor, { ids }))) {
-    const isReady = Boolean(meeting.stored?.content);
-    if (isReady || meeting.endsAt.getTime() > now) refs.set(meeting.eventId, { id: meeting.id, ready: isReady });
+  for (const meeting of await withActor(actor, (db) => meetingsInDb(db, actor, { ids }, false))) {
+    if (meeting.ready || meeting.endsAt.getTime() > now) refs.set(meeting.id, { id: meeting.id, ready: meeting.ready });
   }
   return refs;
 }
@@ -200,7 +207,7 @@ type Facts = Record<string, unknown>;
 
 export type StoredBasis = { contacts: string[]; companies: string[]; emailAt: string | null; facts: Facts };
 
-export type CurrentBasis = { basis: StoredBasis; scope: ContextScope; gaps: Gap[]; records: GuestRecord[]; knownNames: string[]; own: Set<string> };
+export type CurrentBasis = { basis: StoredBasis; scope: ContextScope; gaps: Gap[]; records: GuestRecord[]; knownNames: string[]; companyNames: string[]; isInternal: (email: string) => boolean; mailChecked: boolean };
 
 type OpportunityRow = {
   id: string;
@@ -250,7 +257,8 @@ async function recordsInDb(db: Db, actor: UserActor, meeting: BriefableMeeting) 
          where m.workspace_id = $1 and (p.contact_id = any($2::uuid[]) or p.company_id = any($3::uuid[]))) as replies`,
     [actor.workspaceId, ...ids],
   );
-  return { own: await ownInDb(db, actor), scope, resolved, opportunities: opportunities.rows, companies: about.rows, history: history.rows[0], work: work.rows[0] };
+  const internal = await internalAddresses(db, actor.workspaceId, [...(await ownInDb(db, actor))], actor.userId);
+  return { internal, scope, resolved, opportunities: opportunities.rows, companies: about.rows, history: history.rows[0], work: work.rows[0] };
 }
 
 async function gapsFor(actor: UserActor, opportunities: OpportunityRow[], companies: { id: string; name: string }[]): Promise<Gap[]> {
@@ -278,7 +286,7 @@ async function gapsFor(actor: UserActor, opportunities: OpportunityRow[], compan
 }
 
 async function emailSince(actor: UserActor, addresses: string[], since: Date) {
-  if (addresses.length === 0) return null;
+  if (addresses.length === 0) return { at: null, checked: true };
   return withActor(actor, async (db) => {
     await db.query("select set_config('statement_timeout', $1, true)", [String(EMAIL_CHECK_MS)]);
     const result = await db.query<{ at: Date | null }>(
@@ -289,9 +297,9 @@ async function emailSince(actor: UserActor, addresses: string[], since: Date) {
            where jsonb_typeof(r) = 'object' and lower(r ->> 'address') = any($2::text[])))`,
       [actor.userId, addresses, since.toISOString()],
     );
-    return result.rows[0]?.at ?? null;
+    return { at: result.rows[0]?.at ?? null, checked: true };
   }).catch((error) => {
-    if (isPgError(error) && error.code === "57014") return null;
+    if (isPgError(error) && error.code === "57014") return { at: null, checked: false };
     throw error;
   });
 }
@@ -317,12 +325,14 @@ export async function currentBasis(actor: UserActor, meeting: BriefableMeeting):
     work: read.work,
   };
   return {
-    own: read.own,
+    isInternal: read.internal.isInternal,
+    mailChecked: latest.checked,
+    companyNames: read.companies.map((company) => company.name),
     scope: read.scope,
     gaps,
     records: people.map((person) => ({ id: person.id, email: person.email?.trim().toLowerCase() ?? "", name: person.name, jobTitle: person.job_title?.trim() || null, linkedinUrl: person.linkedin_url, main: main.has(person.id) })),
-    knownNames: read.resolved.people.map((person) => person.name),
-    basis: { contacts: read.scope.contactIds, companies: read.resolved.companyIds, emailAt: latest?.toISOString() ?? null, facts: JSON.parse(JSON.stringify(facts)) as Facts },
+    knownNames: read.resolved.people.filter((person) => !person.email || !read.internal.isInternal(person.email)).map((person) => person.name),
+    basis: { contacts: read.scope.contactIds, companies: read.resolved.companyIds, emailAt: latest.at?.toISOString() ?? null, facts: JSON.parse(JSON.stringify(facts)) as Facts },
   };
 }
 

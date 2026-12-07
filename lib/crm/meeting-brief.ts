@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { quoteRange } from "@/lib/ai-fields/quotes";
 import { brandOrEmpty, brandWriterNote } from "@/lib/crm/brand";
-import { CALENDAR_BACK_MS } from "@/lib/crm/calendar";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound, notSetUp } from "@/lib/crm/errors";
 import { FULL_CONTEXT_MODEL, FULL_CONTEXT_TOKENS, fullContext, withSourceIds, withWholeContext, type CitedSource, type ContextSection } from "@/lib/crm/full-context";
 import { briefableBetween, briefableMeeting, currentBasis, isStale, type BriefableMeeting, type CurrentBasis, type Guest, type GuestRecord } from "@/lib/crm/meeting-brief-store";
+import { normalizeCompanyName } from "@/lib/crm/normalize";
 import { aboutWriterNote, getPersonalContext } from "@/lib/crm/personal-context";
 import { assertScope, hasScope } from "@/lib/crm/scopes";
 import {
@@ -30,7 +30,7 @@ import type { UserActor } from "@/lib/crm/types";
 import { actorForWorkspace } from "@/lib/crm/workspaces";
 import { completeJson, LlmError } from "@/lib/llm";
 import { clean, today } from "@/lib/mail/ai";
-import { mailFullWhen } from "@/lib/mail/format";
+import { mailFullWhen, visibleText } from "@/lib/mail/format";
 import type { BriefContent, BriefPerson, BriefSource, MeetingBriefView } from "@/lib/meeting-brief";
 import { mindcaseConfigured } from "@/lib/mindcase";
 import { openLink, safeOpenTarget } from "@/lib/open-link";
@@ -38,6 +38,7 @@ import { socialLookup } from "@/lib/social-lookup";
 import { appTimeZone, dayWindow, zonedParts } from "@/lib/time";
 import { writingStyle } from "@/lib/writing-style";
 
+const WATCHED_MS = 90 * 24 * 60 * 60_000;
 const REFRESH_MS = 2 * 60 * 60_000;
 const POSTS_KEPT_MS = 24 * 60 * 60_000;
 const POSTS_MS = 60_000;
@@ -46,40 +47,67 @@ const SAME_MEETING_MS = 2 * 60 * 60_000;
 const PERSONAL_PAGES = ["/mail", "/calendar", "/docs/daily", "/settings/memory"];
 const NUMBERS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
-const cited = z.object({ text: z.string(), source: z.string().nullish() });
-
-const ANSWER = z.object({
-  summary: z.array(z.object({ text: z.string(), sources: z.array(z.string()) })),
-  people: z.array(
-    z.object({
-      guest: z.string(),
-      metBefore: z.boolean().nullish(),
-      role: z.string().nullish(),
-      roleSource: z.string().nullish(),
-      note: z.string().nullish(),
-      source: z.string().nullish(),
-    }),
-  ),
-  youOwe: z.array(cited),
-  theyOwe: z.array(cited),
-  questions: z.array(z.object({ field: z.string(), question: z.string() })),
-  concerns: z.array(z.object({ quote: z.string(), who: z.string().nullish(), source: z.string().nullish() })),
-  mentions: z.array(cited),
+const CITED = z.object({ text: z.string(), source: z.string().nullish() });
+const SUMMARY = z.object({ text: z.string(), sources: z.array(z.string()) });
+const PERSON = z.object({
+  guest: z.string(),
+  metBefore: z.boolean().nullish(),
+  role: z.string().nullish(),
+  roleSource: z.string().nullish(),
+  note: z.string().nullish(),
+  source: z.string().nullish(),
 });
+const QUESTION = z.object({ field: z.string(), question: z.string() });
+const CONCERN = z.object({ quote: z.string(), who: z.string().nullish(), source: z.string().nullish() });
+const PARTS = ["summary", "people", "youOwe", "theyOwe", "questions", "concerns", "mentions"];
+
+function usable<T>(schema: z.ZodType<T>, entries: unknown): T[] {
+  return (Array.isArray(entries) ? entries : []).flatMap((entry) => {
+    const read = schema.safeParse(entry);
+    return read.success ? [read.data] : [];
+  });
+}
+
+const ANSWER = z
+  .record(z.string(), z.unknown())
+  .refine((reply) => PARTS.some((part) => Array.isArray(reply[part])), "No part of a brief in the reply.")
+  .transform((reply) => ({
+    summary: usable(SUMMARY, reply.summary),
+    people: usable(PERSON, reply.people),
+    youOwe: usable(CITED, reply.youOwe),
+    theyOwe: usable(CITED, reply.theyOwe),
+    questions: usable(QUESTION, reply.questions),
+    concerns: usable(CONCERN, reply.concerns),
+    mentions: usable(CITED, reply.mentions),
+  }));
 
 type Answer = z.infer<typeof ANSWER>;
 type RunOptions = { deadline: number; fetchImpl?: typeof fetch };
 type Post = { url: string | null; posted: string | null; author: string | null; text: string | null };
-type Known = { since: Date | null; met: Map<string, Date>; own: string[] };
+type Known = { met: Map<string, Date>; own: string[]; namesakes: { id: string; name: string }[] };
 type GuestFacts = Guest & { id: string; shown: string; record: GuestRecord | null; history: string | null; firstMeeting: boolean };
 
 function firstWord(name: string) {
   return name.trim().split(/\s+/)[0];
 }
 
-async function knownInDb(actor: UserActor, meeting: BriefableMeeting): Promise<Known> {
+function nameKey(name: string) {
+  const plain = name.replace(/\([^)]*\)/g, " ").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f'’]/g, "");
+  return (plain.match(/[\p{L}\p{N}-]+/gu) ?? []).sort().join(" ");
+}
+
+function sameFullName(left: string, right: string) {
+  const [short, long] = [nameKey(left).split(" "), nameKey(right).split(" ")].sort((a, b) => a.length - b.length);
+  return short.length > 1 && short.every((word) => long.includes(word));
+}
+
+async function knownInDb(actor: UserActor, meeting: BriefableMeeting, current: CurrentBasis): Promise<Known> {
   return withActor(actor, async (db) => {
-    const since = await db.query<{ since: Date | null }>("select min(created_at) as since from crm.calendars where user_id = $1", [actor.userId]);
+    const namesakes = await db.query<{ id: string; name: string }>(
+      `select id, concat_ws(' ', first_name, last_name) as name from crm.contacts
+       where workspace_id = $1 and archived_at is null and regexp_split_to_array(lower(concat_ws(' ', first_name, last_name)), '\\s+') && $2::text[]`,
+      [actor.workspaceId, [...meeting.guests.map((guest) => guest.name ?? ""), ...current.records.map((person) => person.name)].flatMap((name) => name.toLowerCase().split(/[\s,()]+/).filter(Boolean))],
+    );
     const met = await db.query<{ address: string; met_first: Date }>(
       "select address, met_first from crm.mail_known_addresses where user_id = $1 and address = any($2::text[]) and met_first is not null",
       [actor.userId, meeting.guests.map((guest) => guest.email)],
@@ -88,7 +116,7 @@ async function knownInDb(actor: UserActor, meeting: BriefableMeeting): Promise<K
       "select p.full_name as name from crm.workspace_members m join crm.profiles p on p.id = m.user_id where m.workspace_id = $1 and nullif(trim(p.full_name), '') is not null",
       [actor.workspaceId],
     );
-    return { since: since.rows[0]?.since ?? null, met: new Map(met.rows.map((row) => [row.address, row.met_first])), own: own.rows.map((row) => row.name) };
+    return { namesakes: namesakes.rows, met: new Map(met.rows.map((row) => [row.address, row.met_first])), own: own.rows.map((row) => row.name) };
   });
 }
 
@@ -132,15 +160,16 @@ function guestFacts(meeting: BriefableMeeting, current: CurrentBasis, known: Kno
       const record = current.records.find((person) => person.email === guest.email) ?? null;
       const history = historyOf(guest, record, sources, now);
       const metAt = known.met.get(guest.email);
-      const watchedFrom = known.since ? known.since.getTime() - CALENDAR_BACK_MS : null;
-      const provable = watchedFrom !== null && (!history.first || history.first.getTime() >= watchedFrom);
+      const fullName = record?.name ?? guest.name ?? "";
+      const namesake = !nameKey(fullName).includes(" ") || known.namesakes.some((contact) => contact.id !== record?.id && sameFullName(contact.name, fullName));
+      const watched = meeting.startsAt.getTime() - meeting.watchedSince.getTime() >= WATCHED_MS && (!history.first || history.first >= meeting.watchedSince);
       return {
         ...guest,
         id: `g${index + 1}`,
         shown: record?.name ?? guest.name ?? guest.email,
         record,
         history: history.text,
-        firstMeeting: provable && !history.met && !(metAt && metAt < meeting.startsAt),
+        firstMeeting: watched && !namesake && !history.met && !(metAt && metAt < meeting.startsAt),
       };
     });
 }
@@ -170,14 +199,14 @@ async function readPosts(actor: UserActor, eventId: string, url: string, options
 }
 
 async function postsSection(actor: UserActor, meeting: BriefableMeeting, current: CurrentBasis, options: RunOptions): Promise<ContextSection> {
-  const people = current.records.filter((person) => person.linkedinUrl?.trim());
+  const people = current.records.filter((person) => person.linkedinUrl?.trim() && meeting.guests.some((guest) => guest.email === person.email && !guest.declined));
   const deadline = Math.min(options.deadline, Date.now() + POSTS_MS);
   const found = new Map<string, Post[]>();
   const waiting = [...people];
   const worker = async () => {
     for (let person = waiting.shift(); person && Date.now() < deadline; person = waiting.shift()) {
       try {
-        found.set(person.id, await readPosts(actor, meeting.id, person.linkedinUrl!.trim(), { ...options, deadline }));
+        found.set(person.id, await readPosts(actor, meeting.briefId, person.linkedinUrl!.trim(), { ...options, deadline }));
       } catch (error) {
         console.error("Reading LinkedIn posts for a brief failed", error instanceof Error ? error.message : error);
       }
@@ -215,7 +244,7 @@ function systemPrompt(name: string, first: string, meeting: BriefableMeeting) {
     `youOwe lists everything ${first} or the business promised them and hasn't done, and theyOwe everything they promised and haven't done, each a short phrase such as "a version starting with one clinic", most important first. Leave out anything a later item shows was done, dropped or replaced. ` +
     `questions are what ${first} should ask to fill the gaps listed. field is the gap's id, with at most one question for each gap. Write each as ${first} would say it in this meeting, using what is known about them. Leave a gap out when asking would be odd here or the material already answers it. ` +
     "concerns are worries, doubts or objections they raised themselves that nothing later settled. quote is their exact words, copied character for character from a transcript or from an email or message they wrote, never from a summary. who is the person who said it. " +
-    "mentions are worth bringing up: something a guest recently posted on LinkedIn, or proof from another client that fits what these people need. Use nothing else. Follow each proof entry's naming rule to the letter. " +
+    "mentions are worth bringing up: something a guest recently posted on LinkedIn, or proof from another client that fits what these people need. Use nothing else. Follow each proof entry's naming rule to the letter, in every part of your answer: a client marked Described only is never named anywhere. " +
     "Use [] for a list with nothing in it. Read everything before you answer, including whole transcripts. When sources disagree, the newest wins, and a transcript wins over its summary. " +
     `Use only facts from the material. Never invent facts, names, dates, prices, figures or promises: leave out what isn't known, and never fill a gap with [square brackets]. Write figures as they are written in the material. Refer to ${name} as "you". ` +
     `Write in UK English, plain and direct, as notes to glance at before the meeting. ${UNTRUSTED} ${writingStyle()} Today is ${today()}. The meeting is on ${mailFullWhen(meeting.startsAt.toISOString())}.`
@@ -234,8 +263,12 @@ function shownSource(source: CitedSource): BriefSource {
   return { label: source.label, at: source.at, href: source.href };
 }
 
+function bareId(id: string | null | undefined) {
+  return (id ?? "").replace(/[[\]\s]/g, "").toLowerCase();
+}
+
 function sourceOf(sources: Map<string, CitedSource>, id: string | null | undefined) {
-  return sources.get((id ?? "").replace(/[[\]\s]/g, "")) ?? null;
+  return sources.get(bareId(id)) ?? null;
 }
 
 function quotedBy(text: string, range: { start: number; end: number }) {
@@ -262,40 +295,110 @@ function sameName(left: string, right: string) {
   return a === b || firstWord(a) === b || a === firstWord(b);
 }
 
-function concernOf(entry: Answer["concerns"][number], source: CitedSource | null, names: string[], own: string[], isOwn: (address: string) => boolean) {
-  if (!source) return null;
-  const spoken = source.said ?? "";
-  const heard = quoteRange(spoken, entry.quote);
-  const written = heard ? null : quoteRange(source.text, entry.quote);
-  const text = heard ? spoken : source.text;
-  const range = heard ?? (written && quotedBy(source.text, written) ? written : null);
-  if (!range) return null;
-  const speaker = heard && (source.kind === "call" || source.kind === "meeting") && !oneMicrophone(spoken) ? speakerAt(spoken, range.start) : null;
-  if (source.from && isOwn(source.from.address)) return null;
-  const outside = speaker ? names.find((name) => sameName(name, speaker)) : null;
-  if (speaker && !outside && (/^(me|you)$/i.test(speaker) || own.some((name) => sameName(name, speaker)))) return null;
-  const said = source.from?.name ?? outside ?? names.find((name) => sameName(name, entry.who ?? "")) ?? null;
-  if (!said && own.some((name) => sameName(name, entry.who ?? ""))) return null;
-  const end = range.end + (/^[.?!…]+/.exec(text.slice(range.end))?.[0].length ?? 0);
-  return { quote: text.slice(range.start, end).replace(/\s+/g, " "), who: said ? firstWord(said) : null, source: shownSource(source) };
+const EARLIER_EMAIL = [
+  /\bOn\s[\s\S]{3,300}?\bwrote:/,
+  /\bFrom:[*\s][\s\S]{1,300}?\b(?:Sent|Date|To|Subject):/,
+  /^[* ]*From:/m,
+  /-{3,}\s*(?:Original|Forwarded) message/i,
+  /\bBegin forwarded message:/i,
+  /^_{20,}\s*$/m,
+];
+
+function ownWords(text: string) {
+  const body = visibleText(text);
+  const cut = Math.min(body.length, ...EARLIER_EMAIL.map((pattern) => body.search(pattern)).filter((at) => at >= 0));
+  const written = body.slice(0, cut).split("\n");
+  const introduced = written.findIndex((line) => line.length < 400 && line.includes("@") && line.trimEnd().endsWith(":"));
+  return (introduced < 0 ? written : written.slice(0, introduced)).filter((line) => !/^\s*[>|]/.test(line)).join("\n");
 }
 
-function assemble(answer: Answer, input: { guests: GuestFacts[]; current: CurrentBasis; known: Known; sources: Map<string, CitedSource>; own: Set<string> }): BriefContent {
+type Voices = { nameOf: (source: CitedSource) => string | null; names: string[]; own: string[]; written: Map<CitedSource, string>; isOurs: (source: CitedSource) => boolean };
+
+function mayBeOurs(label: string, voices: Voices) {
+  const key = nameKey(label);
+  if (/^(me|you)$/i.test(label.trim()) || voices.own.some((name) => nameKey(name) === key)) return true;
+  return !voices.names.some((name) => nameKey(name) === key) && voices.own.some((name) => key.split(" ").includes(nameKey(firstWord(name))));
+}
+
+function saidByAnother(source: CitedSource, quote: string, voices: Voices) {
+  return [...voices.written].some(([other, words]) => {
+    if (other === source) return false;
+    const another = voices.isOurs(other) || Boolean(source.from && other.from && other.from.address !== source.from.address && other.at! < source.at!);
+    return another && quoteRange(words, quote) !== null;
+  });
+}
+
+function concernOf(entry: Answer["concerns"][number], source: CitedSource | null, voices: Voices) {
+  if (!source || voices.isOurs(source)) return null;
+  const named = voices.names.find((name) => sameName(name, entry.who ?? "")) ?? null;
+  const doubtful = mayBeOurs(entry.who ?? "", voices);
+  if (doubtful && (!named || voices.own.some((name) => nameKey(name) === nameKey(entry.who ?? "")))) return null;
+  const shown = (text: string, range: { start: number; end: number }, who: string | null) => {
+    const end = range.end + (/^[.?!…]+/.exec(text.slice(range.end))?.[0].length ?? 0);
+    return { quote: text.slice(range.start, end).replace(/\s+/g, " "), who: who ? firstWord(who) : null, source: shownSource(source) };
+  };
+  if (source.written) {
+    const text = voices.written.get(source) ?? "";
+    const range = quoteRange(text, entry.quote);
+    return range && !saidByAnother(source, entry.quote, voices) ? shown(text, range, voices.nameOf(source) ?? named) : null;
+  }
+  if (source.kind !== "call" && source.kind !== "meeting" && source.kind !== "note") return null;
+  const spoken = source.said ?? "";
+  const heard = quoteRange(spoken, entry.quote);
+  if (heard) {
+    if (oneMicrophone(spoken)) return doubtful ? null : shown(spoken, heard, null);
+    const speaker = speakerAt(spoken, heard.start);
+    if (speaker && mayBeOurs(speaker, voices)) return null;
+    return shown(spoken, heard, voices.names.find((name) => speaker !== null && sameName(name, speaker)) ?? (speaker && !/^(them|speaker|unknown|guest)\b/i.test(speaker) ? null : named));
+  }
+  const noted = quoteRange(source.text, entry.quote);
+  return named && !doubtful && noted && quotedBy(source.text, noted) ? shown(source.text, noted, named) : null;
+}
+
+const NAME_TAIL = /\s+(?:ltd|limited|llp|llc|lp|plc|inc|incorporated|corp|corporation|co|company|gmbh|ag|sa|sarl|srl|bv|nv|ab|oy|pty|cic)$/;
+const LOOSE_TAIL = /^(\S+ \S.*)\s(?:group|holdings|uk)$/;
+
+function clientKey(name: string) {
+  let key = normalizeCompanyName(name.replace(/\([^)]*\)/g, " ").replace(/\b([a-z])\.(?=[a-z]\b)/gi, "$1")).replace(/^the /, "");
+  while (NAME_TAIL.test(key) || LOOSE_TAIL.test(key)) key = key.replace(NAME_TAIL, "").replace(LOOSE_TAIL, "$1");
+  return key;
+}
+
+function unnamedClients(sources: Map<string, CitedSource>, met: string[]) {
+  const theirs = new Set(met.map(clientKey));
+  const clients = new Set([...sources.values()].flatMap((source) => (source.proof?.permission === "described" ? [clientKey(source.proof.client)] : [])));
+  const hidden = [...clients].filter((client) => client && !theirs.has(client));
+  return (text: string) => {
+    const words = ` ${normalizeCompanyName(`${text.replace(/['’]s\b/gi, "")} .`)} `;
+    return hidden.some((client) => words.includes(` ${client} `) || words.includes(` ${client.replaceAll(" ", "")} `));
+  };
+}
+
+function assemble(answer: Answer, input: { guests: GuestFacts[]; current: CurrentBasis; known: Known; sources: Map<string, CitedSource> }): BriefContent {
   const { guests, current, known, sources } = input;
+  const names = [...guests.map((guest) => guest.shown), ...current.knownNames];
+  const namesHiddenClient = unnamedClients(sources, [...current.companyNames, ...names]);
+  const allowed = (text: string | null | undefined) => (namesHiddenClient(text ?? "") ? "" : clean(text ?? ""));
+  const voices: Voices = {
+    names,
+    own: known.own,
+    written: new Map([...sources.values()].filter((source) => source.written).map((source) => [source, ownWords(source.said ?? "")])),
+    isOurs: (source) => Boolean(source.ours || (source.from && current.isInternal(source.from.address))),
+    nameOf: (source) => current.records.find((person) => person.email === source.from?.address)?.name ?? source.from?.name ?? null,
+  };
   const items = (entries: Answer["youOwe"]) =>
     entries.flatMap((entry) => {
       const source = sourceOf(sources, entry.source);
-      const text = clean(entry.text);
+      const text = allowed(entry.text);
       return source && text ? [{ text, source }] : [];
     });
   const asked = new Set<number>();
-  const names = [...guests.map((guest) => guest.shown), ...current.knownNames];
   const people = guests.map((guest): BriefPerson => {
-    const found = answer.people.find((person) => person.guest.trim() === guest.id);
+    const found = answer.people.find((person) => bareId(person.guest) === guest.id);
     const source = sourceOf(sources, found?.source);
     const roleSource = sourceOf(sources, found?.roleSource);
-    const role = found?.role && roleSource && quoteRange(roleSource.text, found.role, 1) ? clean(found.role) : null;
-    const note = clean(found?.note ?? "");
+    const role = found?.role && roleSource && quoteRange(roleSource.text, found.role, 1) ? allowed(found.role) || null : null;
+    const note = allowed(found?.note);
     return {
       name: guest.shown,
       role: guest.record?.jobTitle ?? role,
@@ -307,7 +410,7 @@ function assemble(answer: Answer, input: { guests: GuestFacts[]; current: Curren
   return {
     summary: answer.summary
       .filter((entry) => entry.sources.some((id) => sourceOf(sources, id)))
-      .map((entry) => clean(entry.text))
+      .map((entry) => allowed(entry.text))
       .filter(Boolean)
       .join(" "),
     people,
@@ -316,19 +419,15 @@ function assemble(answer: Answer, input: { guests: GuestFacts[]; current: Curren
       ...items(answer.theyOwe).map((item) => ({ owes: "them" as const, text: item.text, source: shownSource(item.source) })),
     ],
     questions: answer.questions.flatMap((entry) => {
-      const index = Number(/^\[?f(\d+)\]?$/.exec(entry.field.trim())?.[1] ?? 0) - 1;
+      const index = Number(/^f(\d+)$/.exec(bareId(entry.field))?.[1] ?? 0) - 1;
       const gap = current.gaps[index];
-      const question = clean(entry.question);
-      if (!gap || !question || asked.has(index)) return [];
+      const question = allowed(entry.question);
+      if (!gap || !question || namesHiddenClient(gap.label) || asked.has(index)) return [];
       asked.add(index);
       return [{ question, gap: gap.label }];
     }),
-    concerns: answer.concerns.flatMap((entry) => concernOf(entry, sourceOf(sources, entry.source), names, known.own, (address) => input.own.has(address)) ?? []),
-    mentions: items(answer.mentions).flatMap(({ text, source }) => {
-      if (source.kind !== "post" && source.kind !== "proof") return [];
-      if (source.proof?.permission === "described" && quoteRange(text, source.proof.client, 1)) return [];
-      return [{ text, source: shownSource(source) }];
-    }),
+    concerns: answer.concerns.flatMap((entry) => (namesHiddenClient(entry.quote) ? null : concernOf(entry, sourceOf(sources, entry.source), voices)) ?? []),
+    mentions: items(answer.mentions).flatMap(({ text, source }) => (source.kind === "post" || source.kind === "proof" ? [{ text, source: shownSource(source) }] : [])),
   };
 }
 
@@ -336,7 +435,7 @@ async function writeBrief(actor: UserActor, meeting: BriefableMeeting, current: 
   const name = actor.fullName || actor.email;
   const first = firstWord(name);
   const [personal, brand] = await Promise.all([getPersonalContext(actor).catch(() => null), brandOrEmpty(actor).catch(() => null)]);
-  const known = await knownInDb(actor, meeting);
+  const known = await knownInDb(actor, meeting, current);
   const [sections, posts] = await Promise.all([fullContext(actor, current.scope, options), postsSection(actor, meeting, current, options)]);
   const material = withSourceIds([inviteSection(meeting), ...sections, posts].filter((section) => section.items.length > 0));
   const guests = guestFacts(meeting, current, known, [...material.sources.values()], new Date());
@@ -358,7 +457,7 @@ async function writeBrief(actor: UserActor, meeting: BriefableMeeting, current: 
         viewer: actor,
       }),
   );
-  return assemble(answer.data, { guests, current, known, sources: material.sources, own: current.own });
+  return assemble(answer.data, { guests, current, known, sources: material.sources });
 }
 
 async function claim(actor: UserActor, meeting: BriefableMeeting) {
@@ -367,7 +466,7 @@ async function claim(actor: UserActor, meeting: BriefableMeeting) {
       `insert into crm.meeting_briefs (event_id, user_id, workspace_id, started_at) values ($1, $2, $3, now())
        on conflict (event_id) do update set started_at = now()
        where crm.meeting_briefs.started_at is null or crm.meeting_briefs.started_at < now() - make_interval(secs => ${CLAIM_SECONDS})`,
-      [meeting.id, actor.userId, actor.workspaceId],
+      [meeting.briefId, actor.userId, actor.workspaceId],
     ),
   );
   return (claimed.rowCount ?? 0) > 0;
@@ -376,9 +475,9 @@ async function claim(actor: UserActor, meeting: BriefableMeeting) {
 async function store(actor: UserActor, meeting: BriefableMeeting, current: CurrentBasis, content: BriefContent, checkedAt: Date) {
   const stored = await withActor(actor, (db) =>
     db.query<{ prepared_at: Date }>(
-      `update crm.meeting_briefs set content = $2::jsonb, basis = $3::jsonb, failures = 0, started_at = null, prepared_at = now(), checked_at = $4
+      `update crm.meeting_briefs set content = $2::jsonb, basis = $3::jsonb, failures = 0, started_at = null, prepared_at = $4, checked_at = $4
        where event_id = $1 returning prepared_at`,
-      [meeting.id, JSON.stringify(content), JSON.stringify(current.basis), checkedAt.toISOString()],
+      [meeting.briefId, JSON.stringify(content), JSON.stringify(current.basis), checkedAt.toISOString()],
     ),
   );
   if (!stored.rows[0]) throw notFound("meeting");
@@ -386,7 +485,7 @@ async function store(actor: UserActor, meeting: BriefableMeeting, current: Curre
 }
 
 async function release(actor: UserActor, meeting: BriefableMeeting) {
-  await withActor(actor, (db) => db.query("update crm.meeting_briefs set started_at = null where event_id = $1", [meeting.id])).catch(() => undefined);
+  await withActor(actor, (db) => db.query("update crm.meeting_briefs set started_at = null where event_id = $1", [meeting.briefId])).catch(() => undefined);
 }
 
 function linkFor(viewer: UserActor, meeting: BriefableMeeting, source: BriefSource): BriefSource {
@@ -479,11 +578,16 @@ export function prepareBriefRequest(user: UserActor | null, input: unknown, opti
 async function noteFailure(actor: UserActor, meeting: BriefableMeeting, dayStart: Date, checkedAt: Date) {
   await withActor(actor, (db) =>
     db.query("update crm.meeting_briefs set failures = case when checked_at < $2 then 1 else failures + 1 end, started_at = null, checked_at = $3 where event_id = $1", [
-      meeting.id,
+      meeting.briefId,
       dayStart.toISOString(),
       checkedAt.toISOString(),
     ]),
   );
+}
+
+function mailUnknownBeforeStart(meeting: BriefableMeeting, current: CurrentBasis, now: Date) {
+  const refreshFrom = meeting.startsAt.getTime() - REFRESH_MS;
+  return !current.mailChecked && now.getTime() >= refreshFrom && (meeting.stored?.preparedAt?.getTime() ?? 0) < refreshFrom;
 }
 
 function worthChecking(meeting: BriefableMeeting, now: Date, dayStart: Date) {
@@ -507,8 +611,8 @@ export async function prepareTodaysBriefs(actors: UserActor[], options: RunOptio
     let claimed = false;
     try {
       const current = await currentBasis(actor, meeting);
-      if (meeting.stored?.content && !isStale(meeting.stored, current)) {
-        await withActor(actor, (db) => db.query("update crm.meeting_briefs set checked_at = $2, failures = 0 where event_id = $1", [meeting.id, now.toISOString()]));
+      if (meeting.stored?.content && !isStale(meeting.stored, current) && !mailUnknownBeforeStart(meeting, current, now)) {
+        await withActor(actor, (db) => db.query("update crm.meeting_briefs set checked_at = $2, failures = 0 where event_id = $1", [meeting.briefId, now.toISOString()]));
         report.fresh += 1;
         continue;
       }
