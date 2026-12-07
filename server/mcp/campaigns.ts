@@ -84,7 +84,7 @@ export function registerCampaignTools(server: McpServer, actor: Actor, options: 
     "campaign_action",
     {
       description:
-        "Change a campaign or a person in one. add puts contact_ids (or the people at company_ids) into campaign_id, up to 1,000; Orbit fills the campaign's variables and pushes them, and skips anyone it shouldn't contact with the reason. start takes campaign_id alone and starts a campaign that has never run. pause and resume take campaign_id alone for the whole campaign, or a person (prospect_id, or contact_id with campaign_id) on an email campaign. remove takes a person out of a campaign. set_category sets a person's category (null clears it). set_goal sets what campaign_id should achieve in plain words (goal, replacing the whole text; an empty string clears it), which campaign reviews judge it against; it needs a personal token. A campaign just made in Smartlead or HeyReach shows in read_campaigns after the next sync. Nothing here lifts Do not contact: only a person can, in Orbit. Audited.",
+        "Change a campaign or a person in one. add puts contact_ids (or the people at company_ids) into campaign_id, up to 1,000; Orbit fills the campaign's variables and pushes them, and skips anyone it shouldn't contact with the reason. start takes campaign_id alone and starts a campaign that has never run. pause and resume take campaign_id alone for the whole campaign, or a person (prospect_id, or contact_id with campaign_id) on an email campaign. remove takes a person out of a campaign. set_category sets a person's category (null clears it). set_goal sets what campaign_id should achieve in plain words (goal, replacing the whole text; null clears it), which campaign reviews judge it against; it needs a personal token. A campaign just made in Smartlead or HeyReach shows in read_campaigns after the next sync. Nothing here lifts Do not contact: only a person can, in Orbit. Audited.",
       inputSchema: {
         action: z.enum(MCP_ACTIONS),
         campaign_id: z.uuid().optional(),
@@ -93,7 +93,7 @@ export function registerCampaignTools(server: McpServer, actor: Actor, options: 
         prospect_id: z.uuid().optional(),
         contact_id: z.uuid().optional(),
         category: z.string().max(100).nullable().optional().describe(`For set_category: for example ${CAMPAIGN_CATEGORIES.join(", ")}, or null to clear it.`),
-        goal: z.string().max(GOAL_MAX).optional().describe("For set_goal: the whole goal, plain text. An empty string clears it."),
+        goal: z.string().max(GOAL_MAX).nullable().optional().describe("For set_goal: the whole goal, plain text, or null to clear it."),
         ...provenanceFields,
       },
     },
@@ -109,7 +109,7 @@ export function registerCampaignTools(server: McpServer, actor: Actor, options: 
             prospectId: args.prospect_id ?? null,
             contactId: args.contact_id ?? null,
             category: args.category,
-            goal: args.goal ?? null,
+            goal: args.goal,
           },
           { provenance: provenance(args, `campaign_${args.action}`), allowReply: false, fetchImpl: options.fetchImpl },
         ),

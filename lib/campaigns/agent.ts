@@ -201,7 +201,7 @@ export async function runCampaignAction(actor: Actor, input: CampaignActionInput
     }
     case "set_goal": {
       const campaignId = needed(input.campaignId, "campaignId", "Pass campaignId from the list.");
-      const goal = await setCampaignGoal(actor, campaignId, input.goal, { provenance });
+      const goal = await setCampaignGoal(actor, campaignId, input.goal === null ? "" : input.goal, { provenance });
       return { goal, campaign: await campaignSummaryOf(actor, campaignId) };
     }
     case "reply":
