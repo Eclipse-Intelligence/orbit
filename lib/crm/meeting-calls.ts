@@ -21,13 +21,13 @@ export async function callsOfMeetingsInDb(db: Db, actor: UserActor, eventIds: st
      from crm.calendar_events e
      join crm.activities a on a.type in ('call', 'meeting') and a.archived_at is null and ${FITS("a", "e")}
      join crm.call_insights ci on ci.activity_id = a.id and ci.status = 'ready'
-     left join crm.follow_up_suggestions s on s.activity_id = a.id and s.user_id = $1 and s.state = 'ready'
+     left join crm.follow_up_suggestions s on s.activity_id = a.id and s.user_id = $1 and s.state <> 'failed'
      where e.id = any($2::uuid[]) and e.user_id = $1 and e.starts_at <= $3
        and not exists (
          select 1 from crm.calendar_events other
          where other.user_id = $1 and other.id <> e.id and ${REAL_MEETING("other")} and ${FITS("a", "other")} and ${APART("a", "other")} < ${APART("a", "e")}
        )
-     order by e.id, (s.id is not null) desc, ${APART("a", "e")}, a.id`,
+     order by e.id, (s.id is not null) desc, exists (select 1 from crm.conversation_imports own where own.activity_id = a.id and own.user_id = $1) desc, ${APART("a", "e")}, a.id`,
     [actor.userId, eventIds, now.toISOString()],
   );
   return new Map(result.rows.map((row) => [row.event_id, row.activity_id]));

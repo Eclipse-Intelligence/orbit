@@ -243,7 +243,7 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
   async function dismissFollowUp(followUp: FollowUpEmail) {
     if (!open) return;
     const { id } = open;
-    setFollowUp(id, null);
+    clearFollowUp(followUp.id);
     if (!(await mark(followUp, "dismissed"))) {
       setFollowUp(id, followUp);
       return;

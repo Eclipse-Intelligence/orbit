@@ -45,7 +45,8 @@ export const useMeetingBriefs = create<BriefState>((set, get) => {
       if (entry.loading || entry.preparing) return;
       patch(id, { loading: true, error: null });
       const result = await ask(`/api/calendar/brief?event=${encodeURIComponent(id)}`, undefined, FAILED.load);
-      patch(id, briefEntry(get().entries, id).preparing ? { loading: false } : { loading: false, ...result });
+      const now = briefEntry(get().entries, id);
+      patch(id, now.preparing || now.view !== entry.view ? { loading: false } : { loading: false, ...result });
     },
     prepare: async (id) => {
       if (briefEntry(get().entries, id).preparing) return;

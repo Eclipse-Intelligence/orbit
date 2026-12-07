@@ -13,7 +13,7 @@ import { isUuid } from "@/lib/crm/mutate";
 import { canonicalDomain } from "@/lib/crm/normalize";
 import type { UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
-import { isMeetingNoise } from "@/lib/mail/senders";
+import { isMeetingGuest } from "@/lib/mail/senders";
 import type { BriefContent, BriefRef } from "@/lib/meeting-brief";
 
 const EMAIL_CHECK_MS = 2_000;
@@ -141,7 +141,7 @@ function outsideGuests(row: Pick<MeetingRow, "organizer" | "attendees">, interna
   );
   const guests = new Map<string, Guest>();
   for (const person of [readPerson(row.organizer), ...readPeople(row.attendees)]) {
-    if (!person || internal.isInternal(person.email) || isMeetingNoise(person.email)) continue;
+    if (!person || internal.isInternal(person.email) || !isMeetingGuest(person.email)) continue;
     const known = guests.get(person.email);
     guests.set(person.email, { name: known?.name ?? person.name, email: person.email, declined: declined.has(person.email) });
   }

@@ -531,7 +531,7 @@ async function readAfter(viewer: UserActor, meeting: BriefableMeeting): Promise<
       )
     ).rows[0];
     const tasks = await db.query<{ id: string; title: string; due_at: Date | null }>(
-      "select id, title, due_at from crm.tasks where workspace_id = $1 and id::text = any($2::text[]) and archived_at is null order by due_at nulls last, created_at, id",
+      "select id, title, due_at from crm.tasks where workspace_id = $1 and id = any($2::uuid[]) and archived_at is null order by due_at nulls last, created_at, id",
       [actor.workspaceId, call.task_ids],
     );
     const page = call.contact_id ? contactHref(call.contact_id) : call.company_id ? companyHref(call.company_id) : null;

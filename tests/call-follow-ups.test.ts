@@ -327,6 +327,13 @@ describe("who it goes to", () => {
     assert.match(prompts[0].user, new RegExp(`The email goes to:\n- Sarah Cole <${at("sarah")}>\n- Daniel Price`));
   });
 
+  it("writes to a firm's info address and never to a notetaker", async () => {
+    const call = await seedCall({ contactEmail: "info@solefirm.test", participants: [{ name: "Jane Doe", email: "info@solefirm.test" }, { name: "Fireflies Notetaker", email: "fred@fireflies.ai" }] });
+    await event(call, [{ name: "Fred", email: "fred@fireflies.ai" }, { name: "Jane Doe", email: "info@solefirm.test" }]);
+    await run();
+    assert.deepEqual((await listFollowUps(owner))[0].to, [{ name: "Jane Doe", address: "info@solefirm.test" }]);
+  });
+
   it("uses the contact's address for someone on the call with only a name", async () => {
     const call = await seedCall({ source: "teams", participants: [{ name: "Mark Ridgeon", email: null }, { name: "Jane Doe", email: null }] });
     await run();

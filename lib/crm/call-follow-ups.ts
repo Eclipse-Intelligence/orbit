@@ -4,7 +4,6 @@ import { looseNameKey } from "@/lib/crm/call-names";
 import { withActor } from "@/lib/crm/context";
 import { internalAddresses, type Participant } from "@/lib/crm/conversations";
 import { emailVoiceInDb, SUBJECT_MAX, voiceBlocks, writeEmail, type EmailVoice } from "@/lib/crm/email-draft";
-import { CrmError } from "@/lib/crm/errors";
 import { CALL_END, callTitle, emailedSince, settleFollowUps, type FollowUpSource, type Recipient } from "@/lib/crm/follow-ups";
 import { fullContext, withWholeContext } from "@/lib/crm/full-context";
 import { meetingsInDb, ownInDb, type BriefableMeeting } from "@/lib/crm/meeting-brief-store";
@@ -18,7 +17,7 @@ import type { Db } from "@/lib/db/pool";
 import { LlmError } from "@/lib/llm";
 import { mailFullWhen } from "@/lib/mail/format";
 import { mailNotifyLevel } from "@/lib/mail/notify";
-import { isMeetingNoise } from "@/lib/mail/senders";
+import { isMeetingGuest } from "@/lib/mail/senders";
 import { briefHref } from "@/lib/meeting-brief";
 import type { PushSender } from "@/lib/push";
 
@@ -104,7 +103,7 @@ async function meetingElsewhereInDb(db: Db, actor: UserActor, call: Call, now: D
 async function recipientsInDb(db: Db, actor: UserActor, call: Call, meeting: BriefableMeeting | null): Promise<Claimed["to"]> {
   const internal = await internalAddresses(db, actor.workspaceId, [...(await ownInDb(db, actor))], actor.userId);
   const declined = new Set(meeting?.guests.filter((guest) => guest.declined).map((guest) => guest.email));
-  const wanted = (email: string | null): email is string => Boolean(email && !declined.has(email) && !internal.isInternal(email) && !isMeetingNoise(email));
+  const wanted = (email: string | null): email is string => Boolean(email && !declined.has(email) && !internal.isInternal(email) && isMeetingGuest(email));
   const participants = participantsOf(call.participants);
   const people = new Map<string, string | null>();
   for (const person of [...participants, ...(meeting?.guests ?? [])]) {
@@ -218,8 +217,7 @@ async function writeFollowUp(actor: UserActor, call: Call, claimed: Claimed, opt
         { ...options, timeoutMs: ON_DEMAND_MS },
       ),
   );
-  if (written.subject.length > SUBJECT_MAX) throw new CrmError("unavailable", "The subject came back too long.", 502);
-  return { subject: written.subject || `Following up on our ${kind}`, body: written.body };
+  return { subject: written.subject.slice(0, SUBJECT_MAX) || `Following up on our ${kind}`, body: written.body };
 }
 
 async function store(actor: UserActor, id: string, draft: { subject: string; body: string }) {
