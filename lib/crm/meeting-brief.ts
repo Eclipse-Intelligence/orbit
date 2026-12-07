@@ -366,11 +366,17 @@ function clientKey(name: string) {
 
 function unnamedClients(sources: Map<string, CitedSource>, met: string[]) {
   const theirs = new Set(met.map(clientKey));
-  const clients = new Set([...sources.values()].flatMap((source) => (source.proof?.permission === "described" ? [clientKey(source.proof.client)] : [])));
-  const hidden = [...clients].filter((client) => client && !theirs.has(client));
+  const clients = new Map([...sources.values()].flatMap((source) => (source.proof?.permission === "described" ? [[clientKey(source.proof.client), source.proof.client] as const] : [])));
+  const hidden = [...clients].filter(([client]) => client && !theirs.has(client));
+  const wordsOf = (text: string) => ` ${normalizeCompanyName(`${text} .`)} `;
   return (text: string) => {
-    const words = ` ${normalizeCompanyName(`${text.replace(/['’]s\b/gi, "")} .`)} `;
-    return hidden.some((client) => words.includes(` ${client} `) || words.includes(` ${client.replaceAll(" ", "")} `));
+    const plain = text.replace(/['’]s\b/gi, "");
+    const words = wordsOf(plain);
+    const asNames = wordsOf(plain.replace(/(?<![\p{L}\p{N}])\p{Ll}+(?![\p{L}\p{N}])/gu, "-"));
+    return hidden.some(([client, name]) => {
+      const everyday = !client.includes(" ") && name !== name.toLowerCase();
+      return everyday ? asNames.includes(` ${client} `) : words.includes(` ${client} `) || words.includes(` ${client.replaceAll(" ", "")} `);
+    });
   };
 }
 

@@ -459,6 +459,16 @@ describe("what a brief says", () => {
     assert.deepEqual([brief.open.map((item) => item.text), brief.questions, brief.mentions.map((item) => item.text)], [["a version"], [], ["A law firm saved a day."]]);
   });
 
+  it("keeps an everyday word that is also a Described only client's name", async () => {
+    await createProof(mark, { client: "Next PLC", description: "A retailer", result: "Faster returns", permission: "described" }, { source: "ui", operation: "create_proof" });
+    const brief = await prepared(await event(), (prompt) => {
+      const source = idOf(prompt, TRANSCRIPT);
+      return { youOwe: ["the next version", "what we did for Next", "the NEXT plc case study"].map((text) => ({ text, source })) };
+    });
+    assert.deepEqual(brief.open.map((item) => item.text), ["the next version"]);
+    await sql("delete from crm.proof_entries where client = 'Next PLC'");
+  });
+
   it("loses only a badly shaped entry, and fails on a reply with nothing in it", async () => {
     const reply = (prompt: string) => {
       const source = idOf(prompt, TRANSCRIPT);
