@@ -1425,7 +1425,7 @@ function withdrawRefusal(proposal: DocumentDetail) {
 
 const LEARNING_LABELS: Record<LearningKind, string> = { business: "Business", market: "Market", personal: "About you", brief: "Morning brief" };
 const LEARN_NOW_MS = 270_000;
-const LEARN_MIN_MS = 30_000;
+const LEARN_MIN_MS = 90_000;
 
 function learningChoice(value: unknown): LearningKind | "all" {
   return oneOf(value, LEARNING_KINDS) ?? "all";

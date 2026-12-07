@@ -1045,7 +1045,7 @@ describe("Capture relevance", () => {
     await decide("learn-filed", "jane@acme-health.test", "personal", 0.95);
     await withActor(eclipse, (db) => recordFiledInDb(db, eclipse, eclipse.workspaceId, "jane@acme-health.test"));
     const fake = gateway({});
-    await learnNow(eclipse, { deadline: Date.now() + 60_000, fetchImpl: fake.fetchImpl, kinds: ["personal"] });
+    await learnNow(eclipse, { deadline: Date.now() + 600_000, fetchImpl: fake.fetchImpl, kinds: ["personal"] });
     assert.equal(fake.learning.length, 1);
     for (const kept of ["BUSINESS-REPLY", "BANKER-REPLY", "UNSURE-REPLY", "ELSEWHERE-REPLY", "FILED-REPLY", "HEALTH-OTHER-REPLY"]) assert.match(fake.learning[0], new RegExp(kept));
     assert.doesNotMatch(fake.learning[0], /HEALTH-REPLY|STATEMENT-REPLY|DEBT-REPLY/);
@@ -1093,7 +1093,7 @@ describe("Capture relevance", () => {
       await admin.query("insert into crm.activity_tones (activity_id, workspace_id, tone, reason) values ($1, $2, $3, 'Test.')", [id, eclipse.workspaceId, tone]);
     }
     const fake = gateway({});
-    await learnNow(eclipse, { deadline: Date.now() + 60_000, fetchImpl: fake.fetchImpl, kinds: ["business"] });
+    await learnNow(eclipse, { deadline: Date.now() + 600_000, fetchImpl: fake.fetchImpl, kinds: ["business"] });
     assert.equal(fake.business.length, 1);
     assert.match(fake.business[0], /CLIENT-TONE/);
     assert.match(fake.business[0], /BUYER-TONE/);

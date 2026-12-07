@@ -27,7 +27,7 @@ const ARTICLE = "https://reading.test/why-new-tools-fail";
 
 type Highlight = { id: number; text: string; note?: string; created_at?: string };
 type Book = { title: string; source_url: string | null; highlights: Highlight[] };
-type World = { books: Book[]; pages: Record<string, string>; confirm: { helps: boolean; shareable: boolean }; match: boolean; asked: Record<string, unknown>[]; exports: string[]; recallDown: boolean; inventQuote: boolean };
+type World = { books: Book[]; pages: Record<string, string>; confirm: { helps: boolean; shareable: boolean }; match: boolean; asked: Record<string, unknown>[]; exports: string[]; recallDown: boolean; cutOff: boolean; inventQuote: boolean };
 
 describe("worth sending", () => {
   let mark: UserActor;
@@ -56,6 +56,7 @@ describe("worth sending", () => {
     if (url.endsWith("/chat/completions")) {
       const body = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
       const system = body.messages[0].content;
+      if (world.cutOff) return Response.json({ model: "test", choices: [{ message: { content: "{" }, finish_reason: "length" }] });
       if (!body.messages[1].content.startsWith("{")) return answer({ brief: "", suggestions: [] });
       const user = JSON.parse(body.messages[1].content) as Record<string, unknown>;
       world.asked.push(user);
@@ -129,6 +130,7 @@ describe("worth sending", () => {
       asked: [],
       exports: [],
       recallDown: false,
+      cutOff: false,
       inventQuote: false,
     };
   });
@@ -207,6 +209,14 @@ describe("worth sending", () => {
     world.recallDown = false;
     await run();
     assert.notEqual(await checked(), null);
+  });
+
+  it("reads a conversation again when the model's answer was cut off", async () => {
+    await call(`Sarah Cole: ${WORRY}.`);
+    world.cutOff = true;
+    assert.equal((await run()).read, 0);
+    world.cutOff = false;
+    assert.deepEqual(await run(), { read: 1, found: 1 });
   });
 
   it("drops an invented quote, our own words, a page that no longer says it, a page that won't open and a source that fails the check", async () => {
@@ -302,7 +312,7 @@ describe("worth sending", () => {
     for (const minutes of [15, 30]) {
       await admin().query("insert into crm.learning_runs (workspace_id, user_id, kind, trigger, started_at) values ($1, $2, 'reading', 'nightly', $3)", [mark.workspaceId, mark.userId, new Date(now.getTime() - minutes * 60_000)]);
     }
-    const { report } = await runNightlyLearning({ deadline: Date.now() + 50_000, fetchImpl, now });
+    const { report } = await runNightlyLearning({ deadline: Date.now() + 130_000, fetchImpl, now });
     const kinds = report.filter((item) => item.userId === mark.userId).map((item) => item.kind);
     assert.ok(kinds.includes("brief") && !kinds.includes("reading"), kinds.join());
   });
@@ -315,9 +325,9 @@ describe("worth sending", () => {
       return report.filter((item) => item.userId === mark.userId).map((item) => item.kind);
     };
     await sharedDone(at(1));
-    const early = await kinds(at(1), 50_000);
+    const early = await kinds(at(1), 130_000);
     assert.ok(early.includes("reading") && !early.includes("brief"), early.join());
-    const late = await kinds(at(4), 50_000);
+    const late = await kinds(at(4), 130_000);
     assert.ok(late.includes("reading") && late.includes("brief"), late.join());
   });
 

@@ -3,7 +3,7 @@ import { findQuote, quoteRange, QUOTE_MIN_WORDS } from "@/lib/ai-fields/quotes";
 import { withActor } from "@/lib/crm/context";
 import type { UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
-import { completeJson, failedOnTheInput, LlmError, windowShare, withinWindow } from "@/lib/llm";
+import { completeJson, CUT_OFF, failedOnTheInput, LlmError, windowShare, withinWindow } from "@/lib/llm";
 import { appTimeZone, dayKeyIn } from "@/lib/time";
 import { findPassages, loadLibrary, openSource, type LibraryOptions, type Passage, type SourceKind } from "@/lib/worth-sending/library";
 import { hashOf, readAudience, worthReading, type Audience, type Conversation, type Person } from "@/lib/worth-sending/people";
@@ -12,6 +12,7 @@ export const READING_MODEL = "claude-opus-5-5";
 export const MATCHES_A_DAY = 3;
 const READ_TIMEOUT_MS = 60_000;
 const MATCH_TIMEOUT_MS = 40_000;
+const ANSWER_TOKENS = 32_000;
 const PARALLEL = 4;
 const READ_RESERVE_MS = 65_000;
 const MATCH_RESERVE_MS = 200_000;
@@ -60,7 +61,7 @@ const matchSchema = z.object({ match: z.object({ point: z.string(), source: z.st
 const confirmSchema = z.object({ helps: z.boolean(), shareable: z.boolean(), why: z.string() });
 
 function ask<T>(system: string, user: unknown, schema: z.ZodType<T>, timeoutMs: number, options: LibraryOptions) {
-  return completeJson({ system, user: JSON.stringify(user), schema, model: READING_MODEL, timeoutMs, attempts: 1, deadline: options.deadline, fetchImpl: options.fetchImpl }).then((result) => result.data);
+  return completeJson({ system, user: JSON.stringify(user), schema, model: READING_MODEL, maxTokens: ANSWER_TOKENS, timeoutMs, attempts: 1, deadline: options.deadline, fetchImpl: options.fetchImpl }).then((result) => result.data);
 }
 
 function skipped(error: unknown) {
@@ -157,7 +158,7 @@ async function readNew(actor: UserActor, audience: Audience, options: LibraryOpt
   let read = 0;
   const finished = await inParallel(unread, READ_RESERVE_MS, options, async (conversation) => {
     const points = await readPoints(conversation, audience.us, options).catch((error) => {
-      if (failedOnTheInput(error)) return [];
+      if (failedOnTheInput(error) && !(error instanceof LlmError && error.message === CUT_OFF)) return [];
       return skipped(error);
     });
     if (!points) return;

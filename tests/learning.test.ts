@@ -13,7 +13,7 @@ import { addWatchItems, listMarketNotes } from "@/lib/learning/market";
 import { insertMemory, lessTrusted, listMemories, memoryBriefing, pickForBriefing, reviseMemory, searchTerms, type Memory } from "@/lib/learning/memories";
 import { addMarketNotes } from "@/lib/learning/market";
 import { withActor } from "@/lib/crm/context";
-import { isTidyDay, latestBrief, learnNow, londonDay, runNightlyLearning } from "@/lib/learning/nightly";
+import { isTidyDay, latestBrief, learnNow, londonDay, runNightlyLearning, runUnit } from "@/lib/learning/nightly";
 import { createUser, queryAsUser, resetDatabase } from "./helpers";
 
 type Kind = "personal" | "business" | "market" | "brief";
@@ -328,6 +328,31 @@ describe("nightly learning", () => {
     const lateEmpty = await runNightlyLearning({ deadline: Date.now() + 600_000, fetchImpl, now: new Date("2026-11-03T03:10:00Z") });
     assert.deepEqual(lateEmpty.report.find((item) => item.kind === "market")?.result, { skipped: "No new market notes." });
     assert.ok(lateEmpty.report.some((item) => item.kind === "brief"));
+  });
+
+  it("works through a backlog of market notes in batches, keeps each batch it finishes and leaves room for the model to think", async () => {
+    const admin = getAdminPool();
+    const waiting = async () => Number((await admin.query<{ count: string }>("select count(*) from crm.market_notes where workspace_id = $1 and processed_at is null", [owner.workspaceId])).rows[0].count);
+    await admin.query("update crm.market_notes set processed_at = now() where processed_at is null");
+    await admin.query("insert into crm.market_notes (workspace_id, kind, headline, url) select $1, 'news', 'Backlog story ' || i, 'https://news.test/backlog-' || i from generate_series(1, 100) i", [owner.workspaceId]);
+    const tokens: number[] = [];
+    let failAfter = 1;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      tokens.push((JSON.parse(String(init?.body)) as { max_tokens: number }).max_tokens);
+      const cut = tokens.length > failAfter;
+      return Response.json({ model: "test", choices: [{ message: { content: cut ? "{" : '{"add": []}' }, finish_reason: cut ? "length" : "stop" }] });
+    };
+    const run = (trigger: "nightly" | "manual") => runUnit(owner, "market", { deadline: Date.now() + 600_000, fetchImpl, trigger, now: new Date("2026-11-04T01:00:00Z") });
+    const first = await run("nightly");
+    assert.equal(first.error, undefined);
+    assert.equal(first.more, true);
+    assert.equal(await waiting(), 60);
+    failAfter = 100;
+    assert.equal((await run("manual")).more, true);
+    assert.equal(await waiting(), 20);
+    assert.equal((await run("nightly")).more, undefined);
+    assert.equal(await waiting(), 0);
+    assert.ok(tokens.every((value) => value >= 20_000));
   });
 
   it("tidies memory on Sunday nights, merging duplicates, retiring stale notes and keeping each scope under its limit", async () => {
