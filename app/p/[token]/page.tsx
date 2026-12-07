@@ -6,6 +6,7 @@ import StandaloneBack from "@/components/_common/standalone-back";
 import ProposalPage from "@/components/proposals/proposal-page";
 import { getUserActor } from "@/lib/auth/user";
 import { clientIp } from "@/lib/booking/book";
+import { isLinkBot } from "@/lib/link-bots";
 import { logoIsDark } from "@/lib/proposals/png";
 import { openDocument } from "@/lib/proposals/public";
 
@@ -16,7 +17,7 @@ const ROBOTS = { index: false, follow: false, nocache: true };
 const loadDocument = cache(async (token: string) => {
   const store = await headers();
   const viewer = await getUserActor().catch(() => null);
-  const document = await openDocument(token, { track: !viewer, ip: clientIp(store), userAgent: store.get("user-agent") });
+  const document = await openDocument(token, { track: !viewer && !isLinkBot(store), ip: clientIp(store), userAgent: store.get("user-agent") });
   return { document, preview: Boolean(viewer) };
 });
 

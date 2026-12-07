@@ -2,13 +2,14 @@ import { getUserActor } from "@/lib/auth/user";
 import { clientIp } from "@/lib/booking/book";
 import { CrmError } from "@/lib/crm/errors";
 import { query } from "@/lib/db/pool";
+import { isLinkBot } from "@/lib/link-bots";
 import { recordReading } from "@/lib/proposals/public";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  if (await getUserActor().catch(() => null)) return new Response(null, { status: 204 });
+  if (isLinkBot(request.headers) || (await getUserActor().catch(() => null))) return new Response(null, { status: 204 });
   const ip = clientIp(request.headers);
   const allowed = (await query<{ allowed: boolean }>("select private.consume_rate_limit($1, $2, $3) as allowed", [`proposal-reading:${ip}`, 120, 600])).rows[0]?.allowed;
   if (!allowed) return new Response(null, { status: 429 });

@@ -567,17 +567,6 @@ export async function loadBookingOwner(raw: string): Promise<UserActor | null> {
   return row ? memberActor(row) : null;
 }
 
-const BOOKING_BOT_PATTERN =
-  /bot|crawler|spider|preview|headless|slurp|facebookexternalhit|linkedinbot|slackbot|whatsapp|twitterbot|discordbot|telegrambot|curl|wget|python-requests/i;
-
-export function isBookingViewBot(headerList: Headers) {
-  const purpose = (headerList.get("sec-purpose") ?? headerList.get("purpose") ?? "").toLowerCase();
-  if (purpose.includes("prefetch") || purpose.includes("preview")) return true;
-  const userAgent = headerList.get("user-agent") ?? "";
-  if (!userAgent || BOOKING_BOT_PATTERN.test(userAgent)) return true;
-  return false;
-}
-
 export function bookingVisitorHash(headerList: Headers, now = new Date()) {
   const forwarded = headerList.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
   const ip = forwarded || headerList.get("x-real-ip")?.trim() || "";

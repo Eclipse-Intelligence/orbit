@@ -27,6 +27,10 @@ import { addStep, moveStep, removeStep, updateStep } from "@/lib/proposals/steps
 import { addKnowledgeText } from "@/lib/knowledge/store";
 import { saveBookingPage } from "@/lib/booking/pages";
 import { DEFAULT_WEEKLY_HOURS } from "@/lib/booking/rules";
+import { GET as getFile } from "@/app/api/p/[token]/files/[itemId]/route";
+import { GET as getPdf } from "@/app/api/p/[token]/pdf/route";
+import { POST as postReading } from "@/app/api/p/[token]/reading/route";
+import { isLinkBot } from "@/lib/link-bots";
 import { runWorkflowTick } from "@/lib/workflows/engine";
 import { createWorkflow, listNotifications, listRuns, saveWorkflow, setWorkflowStatus } from "@/lib/workflows/store";
 import { removeMember } from "@/lib/crm/team";
@@ -327,6 +331,37 @@ describe("proposals", () => {
     const nda = await make("Ndaco");
     await createDocument(owner, { templateId: ndaTemplateId, companyId: nda.companyId, contactId: nda.contactId });
     assert.equal((await listOpportunities(owner, { companyId: nda.companyId })).data.length, 0);
+  });
+
+  it("leaves link previews and bots out of what the client did", async () => {
+    const messages = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0";
+    const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Mobile/15E148 Safari/604.1";
+    for (const agent of [messages, "WhatsApp/2.24", "LinkedInBot/1.0", "Slackbot-LinkExpanding 1.0", ""]) assert.equal(isLinkBot(new Headers({ "user-agent": agent })), true, agent);
+    const people = [
+      iphone,
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0]",
+      "Mozilla/5.0 (Linux; Android 13; CUBOT X70) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+    ];
+    for (const agent of people) assert.equal(isLinkBot(new Headers({ "user-agent": agent })), false, agent);
+
+    const deck = await addKnowledgeText(owner, { companyId: pulseId }, { kind: "attachment", title: "Preview deck", content: "A deck.", sourceRef: "test:preview" }, { operation: "test" });
+    const id = await createDocument(owner, { templateId: proposalTemplateId, companyId: pulseId, contactId: andrewId, items: [{ productId: pilotId }] });
+    const detail = await getDocument(owner, id);
+    await updateDocument(owner, id, {
+      blocks: [...detail.blocks, { id: "d1", type: "documents", heading: "Reading", intro: "", items: [{ id: deck.item.id, title: "", kind: "", sourceUrl: "", fingerprint: "" }] }],
+    });
+    const token = tokenOf((await sendDocument(owner, id, { email: false })).url);
+    const label = tabsOf((await openDocument(token, { track: false }))!.content.blocks)?.[0].label ?? "Proposal";
+    const visit = async (agent: string) => {
+      const request = (path: string, init: RequestInit = {}) => new Request(`https://orbit.test/api/p/${token}/${path}`, { ...init, headers: { "user-agent": agent, "x-forwarded-for": "203.0.113.77" } });
+      assert.equal((await getPdf(request("pdf"), { params: Promise.resolve({ token }) })).status, 200);
+      assert.equal((await getFile(request(`files/${deck.item.id}`), { params: Promise.resolve({ token, itemId: deck.item.id }) })).status, 200);
+      assert.equal((await postReading(request("reading", { method: "POST", body: JSON.stringify({ tabs: { [label]: 30 } }) }), { params: Promise.resolve({ token }) })).status, 204);
+      return (await getDocument(owner, id)).events.filter((event) => event.actor === "client").map((event) => event.type).sort();
+    };
+    assert.deepEqual(await visit(messages), []);
+    assert.deepEqual(await visit(iphone), ["document_opened", "downloaded", "reading"]);
   });
 
   it("shares Knowledge documents with fingerprints, serves only listed ones, and embeds the owner's booking page", async () => {

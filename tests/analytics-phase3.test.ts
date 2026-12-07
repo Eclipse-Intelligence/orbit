@@ -3,10 +3,11 @@ import { after, before, describe, it } from "node:test";
 import { parseAnalyticsTab } from "@/lib/analytics/scope";
 import { getSystemsAnalytics } from "@/lib/analytics/systems";
 import { deduplicateMeetings, getWorkAnalytics } from "@/lib/analytics/work";
-import { bookingVisitorHash, isBookingViewBot, recordBookingPageView } from "@/lib/booking/pages";
+import { bookingVisitorHash, recordBookingPageView } from "@/lib/booking/pages";
 import { scopesForRole } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
+import { isLinkBot } from "@/lib/link-bots";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
 const DAY = 86_400_000;
@@ -399,19 +400,19 @@ describe("analytics phase 3 (my work and systems)", () => {
 
   it("identifies booking bots and hashes real visitors without storing raw IPs", () => {
     const botHeaders = new Headers({ "user-agent": "LinkedInBot/1.0" });
-    assert.equal(isBookingViewBot(botHeaders), true);
+    assert.equal(isLinkBot(botHeaders), true);
 
     const prefetchHeaders = new Headers({
       "user-agent": "Mozilla/5.0",
       "sec-purpose": "prefetch",
     });
-    assert.equal(isBookingViewBot(prefetchHeaders), true);
+    assert.equal(isLinkBot(prefetchHeaders), true);
 
     const realHeaders = new Headers({
       "user-agent": "Mozilla/5.0 (Macintosh)",
       "x-forwarded-for": "203.0.113.10, 10.0.0.1",
     });
-    assert.equal(isBookingViewBot(realHeaders), false);
+    assert.equal(isLinkBot(realHeaders), false);
     const hash1 = bookingVisitorHash(realHeaders, now);
     const hash2 = bookingVisitorHash(realHeaders, now);
     assert.ok(hash1);
