@@ -4,7 +4,7 @@ import { brandOrEmpty, brandWriterNote } from "@/lib/crm/brand";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound, notSetUp } from "@/lib/crm/errors";
 import { FULL_CONTEXT_MODEL, FULL_CONTEXT_TOKENS, fullContext, withSourceIds, withWholeContext, type CitedSource, type ContextSection } from "@/lib/crm/full-context";
-import { briefableBetween, briefableMeeting, currentBasis, isStale, type BriefableMeeting, type CurrentBasis, type Guest, type GuestRecord } from "@/lib/crm/meeting-brief-store";
+import { unbriefedBetween, briefableMeeting, currentBasis, isStale, type BriefableMeeting, type CurrentBasis, type Guest, type GuestRecord } from "@/lib/crm/meeting-brief-store";
 import { normalizeCompanyName } from "@/lib/crm/normalize";
 import { aboutWriterNote, getPersonalContext } from "@/lib/crm/personal-context";
 import { assertScope, hasScope } from "@/lib/crm/scopes";
@@ -591,10 +591,10 @@ export async function prepareUpcomingBriefs(actors: UserActor[], options: RunOpt
   const now = options.now ?? new Date();
   if (!person || !aiReady() || !hasScope(person.scopes, "crm:read")) return report;
   if (options.deadline - Date.now() < STEP_MS || !(await taskPrepareSettings(person)).prepareEachMorning) return report;
-  for (const meeting of await briefableBetween(person, now, new Date(now.getTime() + AHEAD_MS))) {
+  for (const meeting of await unbriefedBetween(person, now, new Date(now.getTime() + AHEAD_MS))) {
     if (options.deadline - Date.now() < STEP_MS) break;
     const actor = actors.find((item) => item.workspaceId === meeting.workspaceId);
-    if (!actor || meeting.stored?.content || meeting.stored?.tried || !(await claim(actor, meeting, true))) continue;
+    if (!actor || !(await claim(actor, meeting, true))) continue;
     try {
       const current = await currentBasis(actor, meeting);
       await store(actor, meeting, current, await writeBrief(actor, meeting, current, options));

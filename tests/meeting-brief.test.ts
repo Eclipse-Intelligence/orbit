@@ -668,6 +668,22 @@ describe("the automatic run", () => {
     await sql("delete from crm.mail_messages where subject = 'Late'");
   });
 
+  it("makes one for a meeting on calendars in two workspaces, whichever copy was tried", async () => {
+    const other = await createWorkspace(mark, { name: "Both" });
+    const first = await event({ ical_uid: "two-workspaces" }, at(14));
+    const second = await event({ ical_uid: "two-workspaces" }, at(14));
+    await sql("update crm.calendar_events set workspace_id = $2 where id = $1", [second, other.id]);
+    const actors = await workspaceActors(mark);
+    const { fetchImpl, prompts } = outside();
+    const again = () => prepareUpcomingBriefs(actors, { deadline: far(), now: at(13, 30), fetchImpl });
+    await again();
+    assert.equal(prompts.length, 1);
+    for (const id of [first, second]) await prepareMeetingBrief(mark, id, { fetchImpl: outside(undefined, { status: 400 }).fetchImpl }).catch(() => undefined);
+    await again();
+    assert.equal(prompts.length, 1);
+    await sql("delete from crm.workspace_members where workspace_id = $1", [other.id]);
+  });
+
   it("leaves one the person prepared earlier alone", async () => {
     await prepared(await event({}, at(14)));
     await touch();

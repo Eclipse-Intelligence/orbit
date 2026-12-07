@@ -152,11 +152,12 @@ export async function briefableMeeting(actor: UserActor, eventId: string) {
   return (await withActor(actor, (db) => meetingsInDb(db, actor, { ids: [eventId] })))[0] ?? null;
 }
 
-export async function briefableBetween(actor: UserActor, from: Date, to: Date) {
+export async function unbriefedBetween(actor: UserActor, from: Date, to: Date) {
   const found = await withActor(actor, (db) => meetingsInDb(db, actor, { from, to }));
+  const done = new Set(found.filter((meeting) => meeting.stored?.content || meeting.stored?.tried).map((meeting) => meeting.key));
   const chosen = new Map<string, BriefableMeeting>();
   const rank = (meeting: BriefableMeeting) => (meeting.stored ? 2 : 0) + (meeting.linked ? 1 : 0);
-  for (const meeting of found) {
+  for (const meeting of found.filter((item) => !done.has(item.key))) {
     const known = chosen.get(meeting.key);
     if (!known || rank(meeting) > rank(known)) chosen.set(meeting.key, meeting);
   }
