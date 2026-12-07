@@ -179,7 +179,7 @@ describe("nightly learning", () => {
     assert.equal(first.day, londonDay(now));
     assert.deepEqual(
       first.report.map((item) => `${item.kind}:${item.userId === sam.userId ? "sam" : item.userId ? "mark" : "shared"}`),
-      ["business:shared", "market:shared", "personal:mark", "personal:sam", "brief:mark", "brief:sam"],
+      ["business:shared", "market:shared", "personal:mark", "personal:sam", "reading:mark", "reading:sam", "brief:mark", "brief:sam"],
     );
     assert.equal(first.report.find((item) => item.kind === "personal" && item.userId === sam.userId)!.result.skipped, "Nothing new to learn from.");
     assert.deepEqual(calls.map((call) => call.kind).sort(), ["brief", "brief", "business", "market", "personal"]);

@@ -22,6 +22,7 @@ import type { MailAddress } from "@/lib/mail/types";
 export const CAPTURE_LOOKBACK_DAYS = 30;
 const REPLY_AFTER_WORKING_DAYS = 2;
 const REPLY_LIMIT = 100;
+const WAITING_PEOPLE_LIMIT = 2_000;
 const NUDGE_LIMIT = 50;
 const REMINDER_LIMIT = 50;
 export const CLOSED_ROLES = ["drafts", "outbox", "junk", "trash"];
@@ -258,7 +259,7 @@ function repliesSql() {
     limit $6`;
 }
 
-async function waitingRepliesInDb(db: Db, actor: UserActor, actors: UserActor[], now: Date) {
+async function waitingRepliesInDb(db: Db, actor: UserActor, actors: UserActor[], now: Date, before = workingDaysCutoff(now, REPLY_AFTER_WORKING_DAYS), limit = REPLY_LIMIT) {
   const crm = await crmValues(
     db,
     actor,
@@ -268,14 +269,18 @@ async function waitingRepliesInDb(db: Db, actor: UserActor, actors: UserActor[],
     actor.userId,
     actor.email,
     captureCutoff(now.getTime()),
-    workingDaysCutoff(now, REPLY_AFTER_WORKING_DAYS),
+    before,
     CLOSED_ROLES,
-    REPLY_LIMIT,
+    limit,
     crm.workspaceIds,
     crm.free,
     crm.own,
   ]);
   return result.rows.sort((left, right) => new Date(left.at).getTime() - new Date(right.at).getTime());
+}
+
+export async function peopleWaitingInDb(db: Db, actor: UserActor, actors: UserActor[], now: Date) {
+  return new Set((await waitingRepliesInDb(db, actor, actors, now, now, WAITING_PEOPLE_LIMIT)).map((row) => row.from_email));
 }
 
 type NudgeRow = {

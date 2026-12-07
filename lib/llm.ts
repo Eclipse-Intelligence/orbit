@@ -12,6 +12,7 @@ const DEADLINE_MARGIN_MS = 2_000;
 const MIN_ATTEMPT_MS = 5_000;
 export const OUT_OF_TIME = "Ran out of time. Try again.";
 const UNUSABLE = "The AI gave an unusable answer. Try again.";
+export const CUT_OFF = "The AI's answer was cut off.";
 const UNREACHABLE = "Couldn't reach the AI. Try again.";
 const AI_ERROR = "The AI returned an error. Try again.";
 const TRANSCRIBE_FAILED = "Couldn't transcribe. Try again.";
@@ -201,7 +202,7 @@ async function attempt<T>(
   const choice = body.choices?.[0];
   const text = messageText(choice?.message?.content);
   if (choice?.finish_reason === "length") {
-    throw new LlmError("The AI's answer was cut off.", false);
+    throw new LlmError(CUT_OFF, false);
   }
   if (!text.trim()) throw new LlmError(UNUSABLE, true);
   const parsed = request.schema.safeParse(extractJson(text));

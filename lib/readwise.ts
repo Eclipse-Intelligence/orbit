@@ -53,6 +53,8 @@ export type ReaderListParams = {
 
 export type ReaderTag = { key: string; name: string };
 
+export type ReadwiseHighlight = { id: string; text: string; note: string | null; addedAt: string | null; title: string; author: string | null; sourceUrl: string | null };
+
 export class ReadwiseError extends ShownError {
   readonly status: number;
 
@@ -92,6 +94,33 @@ function waitLabel(ms: number) {
 async function failure(response: Response) {
   if (response.status === 404) return "Not found in Readwise.";
   return upstreamFailure("Readwise", response, { credential: "token", fix: "Reconnect it in Settings › Connections." });
+}
+
+function filled(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function highlightsOf(raw: unknown): ReadwiseHighlight[] {
+  const book = (raw ?? {}) as Record<string, unknown>;
+  if (book.is_deleted === true || !Array.isArray(book.highlights)) return [];
+  const title = filled(book.readable_title) ?? filled(book.title);
+  if (!title) return [];
+  return book.highlights.flatMap((entry): ReadwiseHighlight[] => {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const text = filled(item.text);
+    if (!text || item.is_deleted === true || item.is_discard === true || (typeof item.id !== "number" && typeof item.id !== "string")) return [];
+    return [
+      {
+        id: String(item.id),
+        text,
+        note: filled(item.note),
+        addedAt: filled(item.created_at) ?? filled(item.highlighted_at) ?? filled(item.updated_at),
+        title,
+        author: filled(book.author),
+        sourceUrl: filled(book.source_url),
+      },
+    ];
+  });
 }
 
 export function readerClient(options: ReaderClientOptions) {
@@ -151,7 +180,7 @@ export function readerClient(options: ReaderClientOptions) {
     }
     return {
       count: typeof body.count === "number" ? body.count : 0,
-      nextPageCursor: typeof body.nextPageCursor === "string" && body.nextPageCursor ? body.nextPageCursor : null,
+      nextPageCursor: typeof body.nextPageCursor === "string" || typeof body.nextPageCursor === "number" ? String(body.nextPageCursor) || null : null,
       results: body.results as unknown[],
     };
   }
@@ -196,6 +225,20 @@ export function readerClient(options: ReaderClientOptions) {
     return { count, nextPageCursor: cursor, results };
   }
 
+  async function highlights(params: { updatedAfter?: string } = {}): Promise<ReadwiseHighlight[]> {
+    const found: ReadwiseHighlight[] = [];
+    let cursor: string | null = null;
+    do {
+      const query = new URLSearchParams();
+      if (params.updatedAfter) query.set("updatedAfter", params.updatedAfter);
+      if (cursor) query.set("pageCursor", cursor);
+      const body = await resultsPage("/v2/export/", query);
+      for (const raw of body.results) found.push(...highlightsOf(raw));
+      cursor = body.nextPageCursor;
+    } while (cursor);
+    return found;
+  }
+
   async function listTags(): Promise<ReaderTag[]> {
     const tags: ReaderTag[] = [];
     let cursor: string | null = null;
@@ -217,6 +260,7 @@ export function readerClient(options: ReaderClientOptions) {
     validate,
     listPage,
     listDocuments,
+    highlights,
     listTags,
     canRequest,
     get requests() {
