@@ -375,6 +375,107 @@ describe("follow-ups Orbit sends when nobody replies", () => {
     assert.equal((await reminder("conv-auto")).state, "due");
   });
 
+  describe("after a call with them", () => {
+    let contactId: string;
+
+    before(async () => {
+      contactId = (await admin().query<{ id: string }>("select id from crm.contacts where normalized_email = 'jane@acme.test'")).rows[0].id;
+    });
+
+    async function call(minutesFromNow: number, options: { metadata?: object; user?: string; contact?: string } = {}) {
+      const id = (
+        await admin().query<{ id: string }>(
+          `insert into crm.activities (workspace_id, type, title, body, occurred_at, contact_id, actor_user_id, metadata)
+           values ($1, 'meeting', 'Pilot call', 'We went through the pilot.', now() + make_interval(mins => $2), $3, $4, $5) returning id`,
+          [owner.workspaceId, minutesFromNow, options.contact ?? contactId, options.user ?? owner.userId, options.metadata ?? {}],
+        )
+      ).rows[0].id;
+      return () => admin().query("delete from crm.activities where id = $1", [id]);
+    }
+
+    async function automatic(conversation: string) {
+      mailbox.inbox.push(message(`in-${conversation}`, conversation));
+      mailbox.sent.push(mine(`out-${conversation}`, conversation, "Waiting in the call for you."));
+      await sync();
+      const sourceId = (await mailNav(owner)).accounts[0].id;
+      await admin().query(
+        `insert into crm.mail_reminders (workspace_id, user_id, source_id, thread_key, kind, due_at, automatic) values ($1, $2, $3, $4, 'follow_up', now() - interval '1 minute', true)`,
+        [owner.workspaceId, owner.userId, sourceId, conversation],
+      );
+    }
+
+    function judge(settled: boolean | null, quote = "We went through the pilot.") {
+      const run = outlook();
+      const asked: string[] = [];
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const url = String(input);
+        if (url.startsWith(GRAPH) || url.includes("login.microsoftonline.com")) return run.fetchImpl(input, init);
+        asked.push(String(init?.body ?? ""));
+        if (settled === null) return Response.json({ error: { message: "Model unavailable" } }, { status: 503 });
+        return Response.json({ model: "test-model", choices: [{ message: { content: JSON.stringify({ waitingFor: "Joining the call", reached: true, quote: settled ? quote : null, settled }) }, finish_reason: "stop" }] });
+      };
+      return { fetchImpl, asked, calls: run.calls };
+    }
+
+    it("ends an automatic reminder when the call settled it, including one that started before the email", async () => {
+      await automatic("conv-spoken");
+      const remove = await call(-6);
+      const run = judge(true);
+      const report = await processDueMail(owner, { fetchImpl: run.fetchImpl, origin: ORIGIN });
+      assert.equal(report.followUps, 0);
+      assert.equal((await reminder("conv-spoken")).state, "done");
+      assert.equal(run.asked.length, 1);
+      assert.match(run.asked[0], /Waiting in the call for you/);
+      assert.match(run.asked[0], /We went through the pilot/);
+      await remove();
+    });
+
+    it("still reminds when the call didn't settle it or the check fails", async () => {
+      const remove = await call(-6);
+      for (const [conversation, settled] of [["conv-spoken-open", false], ["conv-spoken-fail", null]] as const) {
+        await automatic(conversation);
+        const report = await processDueMail(owner, { fetchImpl: judge(settled).fetchImpl, origin: ORIGIN });
+        assert.equal(report.followUps, 1);
+        assert.equal((await reminder(conversation)).state, "due");
+      }
+      await remove();
+    });
+
+    it("keeps the reminder when the model quotes words that aren't in the notes", async () => {
+      const remove = await call(-6);
+      await automatic("conv-spoken-invented");
+      await processDueMail(owner, { fetchImpl: judge(true, "Jane signed everything.").fetchImpl, origin: ORIGIN });
+      assert.equal((await reminder("conv-spoken-invented")).state, "due");
+      await remove();
+    });
+
+    it("asks nothing about an old call, an invite, someone else's call or a call with someone else", async () => {
+      const other = (await createContact(owner, { firstName: "Sam", lastName: "Other", email: "sam@acme.test" })).body.contact.id;
+      const colleague = await createUser("colleague@orbit.test", "Col League");
+      const removals = [await call(-180), await call(-6, { metadata: { source: "orbit" } }), await call(-6, { user: colleague.userId }), await call(-6, { contact: other }), await call(60)];
+      await automatic("conv-unspoken");
+      const run = judge(true);
+      await processDueMail(owner, { fetchImpl: run.fetchImpl, origin: ORIGIN });
+      assert.equal(run.asked.length, 0);
+      assert.equal((await reminder("conv-unspoken")).state, "due");
+      for (const remove of removals) await remove();
+    });
+
+    it("turns a follow-up set to send into a reminder when settled or unchecked, and sends it otherwise", async () => {
+      const remove = await call(-6);
+      for (const [conversation, settled, sent] of [["conv-send-settled", true, 0], ["conv-send-unknown", null, 0], ["conv-send-open", false, 1]] as const) {
+        await startThread(conversation, { followUpDays: 1, followUpBody: "Any news?" });
+        await makeDue(conversation);
+        const run = judge(settled);
+        await processDueMail(owner, { fetchImpl: run.fetchImpl, origin: ORIGIN });
+        assert.equal(sends(run.calls).length, sent, conversation);
+        assert.equal((await reminder(conversation)).state, sent ? "sent" : "due");
+      }
+      assert.ok((await notes()).some((item) => item.body?.startsWith("You've spoken since.")));
+      await remove();
+    });
+  });
+
   it("sends now from the thread, and edits the text first", async () => {
     await startThread("conv-now", { followUpDays: 3 });
     const id = (await reminder("conv-now")).id;

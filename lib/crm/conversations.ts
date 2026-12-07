@@ -1144,6 +1144,7 @@ export async function summariseImport(
         fetchImpl: options.fetchImpl,
         deadline: options.deadline,
         reuse: claimed.sibling,
+        autoAccept: !claimed.sibling,
         report,
       },
     );

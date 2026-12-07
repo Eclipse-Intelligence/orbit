@@ -11,6 +11,7 @@ import { ownMailAddresses, readFollowUpBody, replyAfterSql } from "@/lib/mail/fo
 import { fetchConversationMessages } from "@/lib/mail/microsoft";
 import { mailNotifyLevel } from "@/lib/mail/notify";
 import { storeNudge, writeNudge } from "@/lib/mail/prepare";
+import { spokenSince } from "@/lib/mail/spoken";
 import { mailSourceToken } from "@/lib/mail/sync";
 import { threadKey } from "@/lib/mail/threads";
 import type { MailAddress } from "@/lib/mail/types";
@@ -190,6 +191,10 @@ async function deliverFollowUp(
   const suppressed = options.from === "due" ? await suppressedProblem(actor, row.workspace_id, followUpRecipients(row, state.latest!)) : null;
   if (suppressed) return failed(suppressed, true, null, state.latest?.own ? state.latest.id : null);
   let body = readFollowUpBody(row.follow_up_body);
+  if (options.from === "due") {
+    const spoken = await spokenSince(actor, { sourceId: row.source_id, key: row.thread_key }, { deadline: options.deadline, fetchImpl: options.fetchImpl });
+    if (spoken === "settled" || spoken === "unknown") return failed("You've spoken since.", true, body, state.latest!.id);
+  }
   if (!body) {
     const written = await writeNudge(actor, row.source_id, row.thread_key, {
       deadline: Math.min(options.deadline, Date.now() + WRITE_MS),

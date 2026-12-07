@@ -38,12 +38,16 @@ async function companyHasOpenTaskInAppDb(appDb: Db, workspaceId: string, company
   return result.rows[0]?.open === true;
 }
 
+export async function lockCompanyFollowUps(db: Db, workspaceId: string, companyId: string) {
+  await db.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`follow-up|${workspaceId}|${companyId}`]);
+}
+
 export async function createFollowUpUnlessOpen<T>(actor: Actor, companyId: string, create: (db: Db) => Promise<T | null>): Promise<T | null> {
   let open = false;
   return withActorAfterAppStep(
     actor,
     async (db) => {
-      await db.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`follow-up|${actor.workspaceId}|${companyId}`]);
+      await lockCompanyFollowUps(db, actor.workspaceId, companyId);
       open = await companyHasOpenTaskInAppDb(db, actor.workspaceId, companyId);
     },
     async (db) => (open ? null : create(db)),

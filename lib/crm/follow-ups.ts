@@ -130,6 +130,12 @@ function nextStep(freeParam: string) {
       and (t.company_id = co.id or t.contact_id in (${COMPANY_PEOPLE}))
   )
   or coalesce(ci.action_items, '[]'::jsonb) @> '[{"status": "accepted"}]'::jsonb
+  or exists (
+    select 1 from crm.conversation_imports twin
+    join crm.call_insights ti on ti.activity_id = twin.activity_id
+    where twin.user_id = $1 and twin.source = imp.source and twin.external_id = imp.external_id and twin.id <> imp.id
+      and ti.action_items @> '[{"status": "accepted"}]'::jsonb
+  )
 )`;
 }
 

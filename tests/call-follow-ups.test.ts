@@ -11,6 +11,7 @@ import { saveMailbox } from "@/lib/crm/inbox";
 import { createOpportunity, updateOpportunity } from "@/lib/crm/opportunities";
 import { scopesForRole } from "@/lib/crm/scopes";
 import { createTask } from "@/lib/crm/tasks";
+import { createWorkspace } from "@/lib/crm/workspaces";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { syncMail } from "@/lib/mail/sync";
@@ -230,6 +231,15 @@ describe("calls that ended with no next step", () => {
       assert.ok(!ids.includes(accepted.activity));
       assert.ok(!ids.includes(tasked.activity));
       assert.ok(!ids.includes(done.activity), "a task done since the call is a next step");
+    });
+
+    it("counts an action item accepted on the same call in another workspace", async () => {
+      const here = await seedCall(owner);
+      assert.ok((await callsWithoutNextStep(owner, NOW)).some((row) => row.activity_id === here.activity));
+      const side = await createWorkspace(owner, { name: "Side" });
+      const there = await seedCall({ ...owner, workspaceId: side.id, role: "owner", scopes: scopesForRole("owner") }, { actionItems: [{ id: "a1", title: "Send the terms", owner: "me", dueDate: null, status: "accepted", taskId: null }] });
+      await getAdminPool().query("update crm.conversation_imports set external_id = (select external_id from crm.conversation_imports where activity_id = $1) where activity_id = $2", [here.activity, there.activity]);
+      assert.ok(!(await callsWithoutNextStep(owner, NOW)).some((row) => row.activity_id === here.activity));
     });
 
     it("waits two working days and looks back no further than 14 days", async () => {

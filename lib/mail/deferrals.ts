@@ -3,7 +3,9 @@ import { z } from "zod";
 import { withActor } from "@/lib/crm/context";
 import { FREE_MAIL_DOMAINS } from "@/lib/mail/patterns";
 import { CrmError } from "@/lib/crm/errors";
+import { lockCompanyFollowUps } from "@/lib/crm/communications";
 import { iso, isUuid } from "@/lib/crm/mutate";
+import { MAIL_SUGGESTION_NOTE } from "@/lib/crm/suggested-task";
 import { dayKeyAt } from "@/lib/crm/task-due";
 import { archiveTaskInDb, createTaskInDb, readTaskInDb, updateTaskInDb } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
@@ -28,13 +30,15 @@ const NOTE_MAX = 120;
 const FALLBACK_NOTE = "Asked to pick this up later.";
 
 const BATCH_SCHEMA = z.object({
-  deferrals: z.array(z.object({ n: z.number(), note: z.string().nullable().optional(), precision: z.string(), date: z.string() }).nullable().catch(null)).catch([]),
+  deferrals: z.array(z.object({ n: z.number(), note: z.string().nullable().optional(), precision: z.string(), date: z.string(), theirs: z.boolean().nullable().optional().catch(null) }).nullable().catch(null)).catch([]),
 });
 
 export const DEFERRAL_RULES =
   "A deferral is when the sender puts the conversation off until a later time they name, such as \"Can we pick this up in January?\", \"We will pick this up Wednesday next week\", \"let's speak in two weeks\", \"chase me after the 20th\", \"I'm away until the 3rd\", \"circle back after Q1\", \"try me next year\" or \"let's talk again in a few weeks\". " +
   "It is not a deferral when a date is only mentioned for something else (a meeting already booked, a deadline, an event), when they ask to talk soon without naming a time, or when they say no for good. " +
-  "For a deferral give note, precision and date. note is one short sentence of at most 80 characters starting with \"Asked to\" that says what they asked, for example \"Asked to pick this up in January.\" " +
+  "It is also a deferral when the sender puts it off by saying they will come back to it themselves at a time they name, such as \"We will get back to you next week\". " +
+  "For a deferral give note, precision, date and theirs. theirs is true when the sender said they will come back themselves, and false when they asked to be contacted, are away, or left it to both sides to talk again. " +
+  "note is one short sentence of at most 80 characters. When theirs is false it starts with \"Asked to\" and says what they asked, for example \"Asked to pick this up in January.\" When theirs is true it starts with \"Said they'd\", for example \"Said they'd get back to you next week.\" " +
   "precision is \"day\", \"week\", \"month\", \"quarter\" or \"year\": how exact the time they named is. " +
   "date is YYYY-MM-DD, the first day of the time they named, worked out from the email's date: for \"January\" the 1st of the coming January, for \"after Q1\" or \"in Q2\" the 1st of April, for \"next year\" the 1st of January, for \"next week\" that Monday, and for an exact day that day. " +
   "Use day precision for a named day (\"Wednesday next week\", \"tomorrow\", \"the 30th\"), for \"after\" or \"until\" a date (the day after it), for \"mid\" a month (the 15th) and for \"end of\" or \"late\" a month (the 22nd).";
@@ -236,6 +240,19 @@ async function dismissCheckIns(db: Db, actor: UserActor, sourceId: string, key: 
   );
 }
 
+async function suggestedTask(db: Db, actor: UserActor, input: DeferralInput, companyId: string | null) {
+  if (companyId) await lockCompanyFollowUps(db, actor.workspaceId, companyId);
+  const found = await db.query<{ id: string }>(
+    `select t.id from crm.tasks t
+     where t.workspace_id = $1 and t.owner_id = $2 and t.mail_thread_key = $3 and t.archived_at is null and t.completed_at is null
+       and starts_with(t.description, $4)
+       and t.created_at >= (select coalesce(m.received_at, m.sent_at, m.created_at) from crm.mail_messages m where m.id = $5)
+     order by t.created_at limit 1`,
+    [actor.workspaceId, actor.userId, threadKey(input.sourceId, input.threadKey), MAIL_SUGGESTION_NOTE, input.messageId],
+  );
+  return singleTask(db, actor, found.rows[0]?.id ?? null);
+}
+
 async function checkInTask(db: Db, actor: UserActor, input: DeferralInput, note: string, href: string) {
   if (!actor.scopes.includes("tasks:write")) return null;
   const email = input.fromEmail.trim().toLowerCase();
@@ -258,12 +275,18 @@ async function checkInTask(db: Db, actor: UserActor, input: DeferralInput, note:
         ).rows[0]
       : undefined;
   if (!contact && !company) return undefined;
+  const suggested = await suggestedTask(db, actor, input, contact?.company_id ?? company?.id ?? null);
   const name = (contact?.name || input.fromName?.trim() || email).slice(0, 150);
+  const title = `Check in with ${name}`;
+  if (suggested) {
+    await updateTaskInDb(db, actor, suggested.id, { title, ...onDayKeepingKind(suggested, dayKeyAt(input.at)), description: note }, { operation: "defer_follow_up", source: "mail", sourceUrl: href });
+    return suggested;
+  }
   return createTaskInDb(
     db,
     actor,
     {
-      title: `Check in with ${name}`,
+      title,
       description: note,
       mailThreadKey: threadKey(input.sourceId, input.threadKey),
       dueDate: dayKeyAt(input.at),
@@ -361,7 +384,7 @@ async function recordDeferral(caller: UserActor, input: DeferralInput) {
   });
 }
 
-type FoundDeferral = { note?: string | null; precision?: unknown; date?: unknown };
+type FoundDeferral = { note?: string | null; precision?: unknown; date?: unknown; theirs?: unknown };
 
 export async function applyDeferral(
   actor: UserActor,
@@ -460,7 +483,7 @@ async function askBatch(actor: UserActor, batch: Candidate[], options: { deadlin
   try {
     result = await completeJson({
       system:
-        `You read new emails sent to ${name} and find the ones that put the conversation off until later. Reply with JSON only: {"deferrals": [{"n": number, "note": string, "precision": string, "date": string}]}, listing only the emails that defer. ` +
+        `You read new emails sent to ${name} and find the ones that put the conversation off until later. Reply with JSON only: {"deferrals": [{"n": number, "note": string, "precision": string, "date": string, "theirs": boolean}]}, listing only the emails that defer. ` +
         `${DEFERRAL_RULES} ${UNTRUSTED}`,
       user: listed,
       schema: BATCH_SCHEMA,
