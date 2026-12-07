@@ -8,7 +8,7 @@ import { appTimeZone, dayKeyIn } from "@/lib/time";
 import { findPassages, loadLibrary, openSource, type LibraryOptions, type Passage, type SourceKind } from "@/lib/worth-sending/library";
 import { hashOf, readAudience, worthReading, type Audience, type Conversation, type Person } from "@/lib/worth-sending/people";
 
-export const READING_MODEL = "claude-opus-5-5";
+export const READING_MODEL = "anthropic/claude-opus-5-5";
 export const MATCHES_A_DAY = 3;
 const READ_TIMEOUT_MS = 60_000;
 const MATCH_TIMEOUT_MS = 40_000;
