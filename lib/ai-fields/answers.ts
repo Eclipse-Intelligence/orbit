@@ -22,6 +22,7 @@ export function aiFieldKey(fieldId: string) {
 
 export function shownValue(field: Pick<StoredField, "kind">, value: StoredValue) {
   if (!value || value.state !== "answered") return null;
+  if (field.kind === "date") return value.date ?? null;
   const shown = displayAiValue(
     field,
     rowValue(field, { state: "answered", value_bool: value.bool, value_number: value.number, value_text: value.text, value_options: value.options, value_date: value.date ?? null }),

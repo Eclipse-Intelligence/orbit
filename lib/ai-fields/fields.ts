@@ -357,14 +357,15 @@ export function fitsShape(shape: Shape, before: Pick<StoredField, "kind">, row: 
   return matched as string[];
 }
 
-async function reshapeAnswers(db: Db, workspaceId: string, fieldId: string, shape: Shape, previous: Pick<StoredField, "kind" | "object">) {
+async function reshapeAnswers(db: Db, workspaceId: string, fieldId: string, shape: Shape, previous: Pick<StoredField, "kind" | "object" | "source">) {
+  const conversations = previous.source === "conversations";
   const { table, record } = answerTable(previous.object);
-  const manual = await db.query<ManualRow>(
-    `select ${record} as record_id, state, value_options from ${table} where field_id = $1 and workspace_id = $2 and manual for update`,
-    [fieldId, workspaceId],
+  const kept = await db.query<ManualRow>(
+    `select ${record} as record_id, state, value_options from ${table} where field_id = $1 and workspace_id = $2 and (manual or $3) for update`,
+    [fieldId, workspaceId, conversations],
   );
   const dropped: string[] = [];
-  for (const row of manual.rows) {
+  for (const row of kept.rows) {
     const fit = fitsShape(shape, previous, row);
     if (fit === false) dropped.push(row.record_id);
     else {
@@ -374,7 +375,7 @@ async function reshapeAnswers(db: Db, workspaceId: string, fieldId: string, shap
       );
     }
   }
-  await db.query(`delete from ${table} where field_id = $1 and workspace_id = $2 and (not manual or ${record} = any($3::uuid[]))`, [fieldId, workspaceId, dropped]);
+  await db.query(`delete from ${table} where field_id = $1 and workspace_id = $2 and ((not manual and $4) or ${record} = any($3::uuid[]))`, [fieldId, workspaceId, dropped, !conversations]);
 }
 
 export async function aiFieldEditImpact(actor: Actor, id: string) {

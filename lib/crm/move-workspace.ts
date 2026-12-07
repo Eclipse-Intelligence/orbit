@@ -268,8 +268,10 @@ async function aiFieldsLeftBehind(source: UserActor, target: UserActor, companyI
   return withActor(source, async (db) => {
     const result = await db.query<{ label: string }>(
       `select distinct f.label from crm.ai_fields f
-       join crm.ai_field_answers a on a.field_id = f.id
-       where f.workspace_id = $1 and a.company_id = any($2::uuid[])
+       where f.workspace_id = $1 and (
+           exists (select 1 from crm.ai_field_answers a where a.field_id = f.id and a.company_id = any($2::uuid[]))
+           or exists (select 1 from crm.ai_field_opportunity_answers a join crm.opportunities o on o.id = a.opportunity_id where a.field_id = f.id and o.company_id = any($2::uuid[]))
+         )
          and not exists (select 1 from crm.ai_fields t where t.workspace_id = $3 and lower(btrim(t.label)) = lower(btrim(f.label)))
        order by f.label`,
       [source.workspaceId, companyIds, target.workspaceId],

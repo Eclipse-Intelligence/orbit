@@ -22,7 +22,7 @@ import {
   loopAtOnce,
   type Step,
 } from "@/lib/workflows/definition";
-import type { Condition, VariableOption } from "@/lib/workflows/variables";
+import type { AiFieldOption, Condition, VariableOption } from "@/lib/workflows/variables";
 import { cn } from "@/lib/utils";
 
 export type BuilderOptions = {
@@ -32,7 +32,7 @@ export type BuilderOptions = {
   lifecycles: { value: string; label: string }[];
   proposalTemplates: { id: string; name: string }[];
   products: { id: string; name: string; priceGbp: number | null; priceUsd: number | null }[];
-  aiFields?: { id: string; label: string }[];
+  aiFields?: AiFieldOption[];
   chatRooms?: { id: string; name: string }[];
   senders?: { email: string; primary: boolean }[];
   campaigns?: { id: string; name: string; channel: "email" | "linkedin" }[];

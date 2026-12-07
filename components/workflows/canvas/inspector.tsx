@@ -85,7 +85,7 @@ export default function Inspector({
           onChange={(event) => update({ ...node, label: event.target.value || undefined })}
         />
       </div>
-      <StepConfig step={node} update={(config) => update({ ...node, config })} variables={variableOptions(definition, node.id)} options={options} feedsParallel={feedsParallelLoop(definition, node.id)} />
+      <StepConfig step={node} update={(config) => update({ ...node, config })} variables={variableOptions(definition, node.id, options.aiFields)} options={options} feedsParallel={feedsParallelLoop(definition, node.id)} />
       {OUTPUT_HINTS[node.type] && <p className="caption-style text-subtle leading-[1.45]">{OUTPUT_HINTS[node.type]}</p>}
     </div>
   );

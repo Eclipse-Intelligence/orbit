@@ -384,6 +384,23 @@ async function testEvent(actor: UserActor, definition: WorkflowDefinition, recor
       if (!found.rows[0]) throw new CrmError("invalid_input", "There's no matching deal or card for this company to test with.", 400);
       return { type: "opportunity.stage_changed", entityType: "opportunity", entityId: found.rows[0].id, at };
     }
+    if (trigger.type === "field_changed" && trigger.object === "opportunity") {
+      const found = await db.query<{ id: string }>(
+        `select o.id from crm.opportunities o
+         left join crm.pipelines p on p.id = o.pipeline_id
+         where o.workspace_id = $1 and o.${record.type === "company" ? "company_id" : "primary_contact_id"} = $2 and o.archived_at is null and coalesce(p.kind, 'sales') = 'sales'
+         order by o.updated_at desc limit 1`,
+        [actor.workspaceId, record.id],
+      );
+      if (!found.rows[0]) throw new CrmError("invalid_input", `There's no opportunity for this ${record.type} to test with.`, 400);
+      return {
+        type: "opportunity.ai_field_changed",
+        entityType: "opportunity",
+        entityId: found.rows[0].id,
+        data: { fields: [trigger.field], before: {}, after: { [trigger.field]: trigger.to ?? null } },
+        at,
+      };
+    }
     if (trigger.type === "field_changed") {
       return {
         type: `${record.type}.updated`,

@@ -1,8 +1,10 @@
-import { cleanLifecycle, companiesCsvRows } from "@/lib/companies";
+import { aiCsvValue, cleanLifecycle, companiesCsvRows } from "@/lib/companies";
 import { listCompanies, bulkUpsertCompanies } from "@/lib/crm/companies";
 import { upsertContact } from "@/lib/crm/contacts";
 import { listActivities } from "@/lib/crm/activities";
 import { listContacts } from "@/lib/crm/contacts";
+import { opportunityCells } from "@/lib/ai-fields/cells";
+import { listAiFields } from "@/lib/ai-fields/fields";
 import { listOpportunities } from "@/lib/crm/opportunities";
 import { taskColumnLabel } from "@/lib/crm/task-status";
 import { clockLabel } from "@/lib/crm/task-time";
@@ -318,8 +320,10 @@ export function contactsCsvRows(rows: Contact[]) {
 export async function exportOpportunitiesCsv(actor: Actor) {
   const collected = await collectForExport<Opportunity>((offset, limit) => listOpportunities(actor, { limit, offset }));
   const rows = collected.rows;
+  const fields = await listAiFields(actor, "opportunity");
+  const cells = await opportunityCells(actor, rows.map((opportunity) => opportunity.id));
   return csvExport(collected, [
-    ["Name", "Company", "Stage", "Status", "Value", "Currency", "Expected close", "Source", "Description"],
+    ["Name", "Company", "Stage", "Status", "Value", "Currency", "Expected close", "Source", "Description", ...fields.map((field) => field.label)],
     ...rows.map((opportunity) => [
       opportunity.name,
       opportunity.companyName ?? "",
@@ -330,6 +334,7 @@ export async function exportOpportunitiesCsv(actor: Actor) {
       opportunity.expectedCloseDate ?? "",
       opportunity.source ?? "",
       opportunity.description ?? "",
+      ...fields.map((field) => aiCsvValue(field, cells[opportunity.id]?.[field.id])),
     ]),
   ]);
 }

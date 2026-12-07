@@ -244,9 +244,9 @@ export function companiesCsvRows(
   ];
 }
 
-function aiCsvValue(field: Pick<AiField, "kind">, cell: AiCell | undefined) {
+export function aiCsvValue(field: Pick<AiField, "kind">, cell: AiCell | undefined) {
   if (!cell) return "";
-  if (cell.state === "answered") return displayAiValue(field, cell.value);
+  if (cell.state === "answered") return field.kind === "date" ? String(cell.value ?? "") : displayAiValue(field, cell.value);
   return cell.state === "unknown" ? "Unknown" : "";
 }
 

@@ -162,7 +162,9 @@ const BASE: VariableOption[] = [
   { path: "today", label: "Today's date", group: "Run" },
 ];
 
-export function variableOptions(definition: WorkflowDefinition | null, nodeId?: string): VariableOption[] {
+export type AiFieldOption = { id: string; label: string; object: "company" | "opportunity"; kind: string; options: string[]; multiple: boolean };
+
+export function variableOptions(definition: WorkflowDefinition | null, nodeId?: string, aiFields: AiFieldOption[] = []): VariableOption[] {
   const options = [...BASE];
   const type = definition?.trigger.type;
   const findsRecords = Boolean(definition?.nodes.some((node) => node.type === "find_records" || node.type === "upsert_record"));
@@ -227,14 +229,22 @@ export function variableOptions(definition: WorkflowDefinition | null, nodeId?: 
       { path: "call.transcript", label: "Transcript", group: "Call" },
     );
   }
-  if (type === "stage_changed" || type === "added_to_board") {
+  const trigger = definition?.trigger;
+  const answered = trigger?.type === "field_changed" && trigger.object === "opportunity";
+  if (type === "stage_changed" || type === "added_to_board" || answered) {
+    const group = answered ? "Opportunity" : "Opportunity or card";
     options.push(
-      { path: "deal.name", label: "Name", group: "Opportunity or card" },
-      { path: "deal.stage", label: "Stage", group: "Opportunity or card" },
-      { path: "deal.previousStage", label: "Previous stage", group: "Opportunity or card" },
-      { path: "deal.board", label: "Board", group: "Opportunity or card" },
-      { path: "deal.value", label: "Value", group: "Opportunity or card" },
+      { path: "deal.name", label: "Name", group },
+      { path: "deal.stage", label: "Stage", group },
+      ...(answered ? [] : [{ path: "deal.previousStage", label: "Previous stage", group }, { path: "deal.board", label: "Board", group }]),
+      { path: "deal.value", label: "Value", group },
+      { path: "deal.url", label: "Link in Orbit", group },
     );
+  }
+  if (answered || (trigger?.type === "stage_changed" && !trigger.pipelineId)) {
+    for (const field of aiFields) {
+      if (field.object === "opportunity") options.push({ path: `deal.ai.${field.id.replaceAll("-", "")}`, label: field.label, group: "Opportunity AI fields" });
+    }
   }
   if (type === "field_changed") {
     options.push(

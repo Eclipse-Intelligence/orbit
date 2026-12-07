@@ -323,8 +323,8 @@ When a tool is removed with nothing to replace it, add it to `RETIRED_TOOLS` in 
 
 | Tool | What it does | Approval | Outside | Notable limits |
 | --- | --- | --- | --- | --- |
-| `list_companies` | Lists companies with search, lifecycle, health, tag, owner and AI field filters (`ai`: yes or no, number ranges, text contains, any of the options, optionally with Unknown) and sorting (including `aiSort` by an AI field), with relationship, ICP fit (0 to 4), the workspace's AI fields and each company's answers by column name. Takes `workspace`. | No | Yes | `limit` up to 100 (default 50), `offset` up to 10,000. |
-| `get_company` | Everything about one company: details, people, deals, open and done tasks, the activity timeline, call summaries (with a pointer to `get_call_transcript` for the full transcript), meetings, relationship, its Knowledge items and its AI field answers (likelihood, reason, sources, checked date, whether set by hand). Takes `workspace`. | No | Yes | Up to 500 Knowledge items listed. |
+| `list_companies` | Lists companies with search, lifecycle, health, tag, owner and AI field filters (`ai`: yes or no, number and date ranges, text contains, any of the options, optionally with Unknown) and sorting (including `aiSort` by an AI field), with relationship, ICP fit (0 to 4), the workspace's AI fields and each company's answers by column name. Takes `workspace`. | No | Yes | `limit` up to 100 (default 50), `offset` up to 10,000. |
+| `get_company` | Everything about one company: details, people, deals, open and done tasks, the activity timeline, call summaries (with a pointer to `get_call_transcript` for the full transcript), meetings, relationship, its Knowledge items and its AI field answers (likelihood, reason, sources or where it was said, checked date, whether set by hand), and its opportunities' AI field answers. Takes `workspace`. | No | Yes | Up to 500 Knowledge items listed. |
 | `list_quiet_relationships` | Every company with no interaction in the last N days. | No | No | Default 21 days; up to 100 companies. |
 | `create_company` | Adds a company. | Yes | No | |
 | `update_company` | Changes one company's details by `companyId`; only the fields passed change. Health is set by hand only when the user asks, with a reason. With `companyIds` it makes the same change (owner, lifecycle, industry, size, source) to many companies. | Yes | No | `companyIds` up to 100 a call. |
@@ -388,7 +388,7 @@ When a tool is removed with nothing to replace it, add it to `RETIRED_TOOLS` in 
 | Tool | What it does | Approval | Outside | Notable limits |
 | --- | --- | --- | --- | --- |
 | `get_pipeline` | The sales pipeline: every stage with its deals, values, weighted values and totals, optionally only deals closing within N days. | No | No | Up to 2,000 deals; `closingWithinDays` up to 730. |
-| `list_opportunities` | Lists deals and board cards with search, company and status filters. Takes `workspace`. | No | No | `limit` up to 100 (default 50). |
+| `list_opportunities` | Lists deals and board cards with search, company, status and AI field filters (`ai`, as in `list_companies`, with `from` and `to` for dates) and `aiSort`, with the workspace's AI fields on opportunities and each one's answers, quote and where it was said. Takes `workspace`. | No | No | `limit` up to 100 (default 50). |
 | `create_opportunity` | Adds a deal to the pipeline for a company, with an optional description. | Yes | No | |
 | `update_opportunity` | Moves a sales deal to another stage, marks it won or lost, or changes its value, close date, probability, owner or description. | Yes | No | Board cards use `move_card`. |
 | `get_deal_history` | Every stage a deal or card has been in, oldest first, with days in each and who moved it. | No | No | |
