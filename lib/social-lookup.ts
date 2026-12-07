@@ -19,9 +19,9 @@ function linkedInUrl(value: string, kind: "in" | "company" | "any") {
   return match[0];
 }
 
-export async function socialLookup(actor: Actor, kind: string, target: string, limit = 5, options: { fetchImpl?: typeof fetch; source?: string } = {}) {
+export async function socialLookup(actor: Actor, kind: string, target: string, limit = 5, options: { fetchImpl?: typeof fetch; source?: string; deadline?: number; wholePosts?: boolean } = {}) {
   const count = Math.min(Math.max(Math.round(limit) || 5, 1), 10);
-  const run = { fetchImpl: options.fetchImpl, source: options.source ?? "assistant" };
+  const run = { fetchImpl: options.fetchImpl, source: options.source ?? "assistant", deadline: options.deadline };
   if (kind === "linkedin_profile") {
     const rows = await runMindcase(actor, "linkedin/profiles", { queries: [linkedInUrl(target, "in")] }, { ...run, expectedRows: 1 });
     return rows[0] ? { profile: slimLinkedInProfile(rows[0]) } : { error: "LinkedIn returned nothing for that profile." };
@@ -37,7 +37,7 @@ export async function socialLookup(actor: Actor, kind: string, target: string, l
       { urls: linkedInUrl(target, "any"), maxResults: count, postedLimit: "3months", sortBy: "date", includeReposts: false },
       { ...run, expectedRows: count },
     );
-    return { posts: rows.slice(0, count).map(slimLinkedInPost) };
+    return { posts: rows.slice(0, count).map((row) => slimLinkedInPost(row, options.wholePosts ? Number.POSITIVE_INFINITY : undefined)) };
   }
   if (kind === "x_profile") {
     const rows = await runMindcase(actor, "twitter/profiles", { inputs: [xHandle(target)], maxResults: 1 }, { ...run, expectedRows: 1 });

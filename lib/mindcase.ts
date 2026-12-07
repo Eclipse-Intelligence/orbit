@@ -158,12 +158,12 @@ export function slimLinkedInCompany(row: Row) {
   };
 }
 
-export function slimLinkedInPost(row: Row) {
+export function slimLinkedInPost(row: Row, textMax = 900) {
   return {
     url: text(row.postUrl, 300),
     posted: text(row.postedDate, 60),
     author: text(row.authorName, 160),
-    text: text(row.postText, 900),
+    text: text(row.postText, textMax),
     reactions: row.reactions ?? null,
     comments: row.comments ?? null,
   };

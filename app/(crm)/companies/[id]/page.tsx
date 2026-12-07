@@ -6,6 +6,7 @@ import { getMoveTargets, getUserActor } from "@/lib/auth/user";
 import { enrichmentAvailability } from "@/lib/enrichment/settings";
 import { getCompanyFit } from "@/lib/enrichment/web-checks";
 import { getMeetings } from "@/lib/crm/calendar";
+import { withNextBrief } from "@/lib/crm/meeting-brief-store";
 import { getClickUpPicker } from "@/lib/crm/clickup";
 import { listMembers } from "@/lib/crm/companies";
 import { CrmError } from "@/lib/crm/errors";
@@ -57,7 +58,7 @@ export default async function CompanyPage({
     listMembers(user),
     getMailbox(user),
     getClickUpPicker(user),
-    getMeetings(user, { companyId: context.company.id }),
+    getMeetings(user, { companyId: context.company.id }).then((found) => withNextBrief(user, found)),
     listTags(user),
     manualWorkflows(user, "company"),
     listDocuments(user, { companyId: context.company.id, limit: 20 }),

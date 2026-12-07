@@ -27,6 +27,7 @@ import type { UserActor } from "@/lib/crm/types";
 import { decryptSecret } from "@/lib/crypto/secret";
 import { keepCalendarSubscriptions, releaseGoneCalendars, type CalendarSourceRef } from "@/lib/crm/calendar-subscriptions";
 import { isMeetingNoise } from "@/lib/mail/senders";
+import type { BriefRef } from "@/lib/meeting-brief";
 import { readFeed } from "@/lib/ical/events";
 import { FeedError, feedErrorSummary, fetchFeed, type Lookup } from "@/lib/ical/fetch";
 import { IcsParseError } from "@/lib/ical/parse";
@@ -105,6 +106,7 @@ export type MeetingsSummary = {
   scopeMissing: boolean;
   upcoming: Meeting[];
   recent: Meeting[];
+  nextBrief?: BriefRef | null;
 };
 
 type MeetingRef = { subject: string | null; startsAt: string };

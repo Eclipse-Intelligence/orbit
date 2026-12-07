@@ -11,6 +11,7 @@ import { listActivitiesByContact } from "@/lib/crm/activities";
 import { contactSuppression } from "@/lib/campaigns/suppression";
 import { contactCampaignLines, contactCampaignTimeline } from "@/lib/campaigns/threads";
 import { getMeetings } from "@/lib/crm/calendar";
+import { withNextBrief } from "@/lib/crm/meeting-brief-store";
 import { getInsightsForActivities } from "@/lib/crm/call-insights";
 import { listCompanies, listMembers } from "@/lib/crm/companies";
 import { getContact, listContactsAtCompanies } from "@/lib/crm/contacts";
@@ -80,7 +81,7 @@ export default async function ContactPage({
     listMembers(user),
     getMailbox(user),
     listActivitiesByContact(user, [contact.id]),
-    getMeetings(user, { contactId: contact.id }),
+    getMeetings(user, { contactId: contact.id }).then((found) => withNextBrief(user, found)),
     listTags(user),
     getInviteSetup(user),
     listTasks(user, { contactId: contact.id, view: "all", limit: 50 }),

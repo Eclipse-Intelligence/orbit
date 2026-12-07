@@ -15,6 +15,7 @@ import { DatePicker } from "@/components/_ui/date-picker";
 import Field from "@/components/_ui/field";
 import LinkedText from "@/components/_ui/linked-text";
 import EventNotes from "@/components/crm/event-notes";
+import { BriefButton } from "@/components/crm/meeting-brief-panel";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/_ui/select";
 import { appTimeZone, dateTimeInputValue, zoneLabel } from "@/lib/time";
 import { contactHref } from "@/lib/crm/hrefs";
@@ -532,6 +533,19 @@ export default function CalendarEventDetails({
       variant: "primary" | "secondary";
     } => link !== null,
   );
+  const linkButton = (link: (typeof links)[number]) => (
+    <a
+      key={link.label}
+      href={link.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-shortcut={link.label === "Join" ? "join" : undefined}
+      title={link.label === "Join" ? "Join (J)" : undefined}
+      className={buttonVariants({ variant: link.variant, size: "sm" })}
+    >
+      {link.label}
+    </a>
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -565,21 +579,11 @@ export default function CalendarEventDetails({
           </p>
         )}
       </div>
-      {(links.length > 0 || item.granolaHref) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {links.map((link) => (
-            <a
-              key={link.label}
-              href={link.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-shortcut={link.label === "Join" ? "join" : undefined}
-              title={link.label === "Join" ? "Join (J)" : undefined}
-              className={buttonVariants({ variant: link.variant, size: "sm" })}
-            >
-              {link.label}
-            </a>
-          ))}
+      {(links.length > 0 || item.granolaHref || item.brief) && (
+        <div className={cn("flex flex-wrap items-center gap-2", item.brief && "[@media(pointer:coarse)]:gap-4")}>
+          {links.filter((link) => link.label === "Join").map(linkButton)}
+          {item.brief && <BriefButton meeting={{ id: item.brief.id, subject: item.subject, startsAt: item.startsAt, joinUrl: item.joinUrl }} />}
+          {links.filter((link) => link.label !== "Join").map(linkButton)}
           {item.granolaHref && (
             <Button variant="ghost" size="sm" href={item.granolaHref}>
               Notes
