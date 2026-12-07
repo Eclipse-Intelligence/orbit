@@ -7,7 +7,8 @@ import { createWorkspace } from "@/lib/crm/workspaces";
 import { saveMailbox } from "@/lib/crm/inbox";
 import { dayKey, dayKeyAt } from "@/lib/crm/task-due";
 import { clockLabel, dayStartIso } from "@/lib/crm/task-time";
-import { archiveTask, getTask, updateTask } from "@/lib/crm/tasks";
+import { MAIL_SUGGESTION_NOTE } from "@/lib/crm/suggested-task";
+import { archiveTask, createTask, getTask, updateTask } from "@/lib/crm/tasks";
 import { setTaskRepeat } from "@/lib/crm/task-series";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
@@ -149,6 +150,21 @@ describe("resolving when someone asked to pick things up", () => {
     assert.equal(normalizeDeferral({ precision: "day", date: "next week" }), null);
   });
 
+  it("gives them all of the time they named when they said they'd come back", () => {
+    const friday = Date.parse("2026-11-27T09:28:00Z");
+    const at = (precision: "day" | "week" | "month" | "year", date: string, theirs = true) => resolveDeferral({ precision, date, theirs }, friday, "Europe/London")?.toISOString() ?? null;
+    assert.equal(at("week", "2026-11-30"), "2026-12-07T09:00:00.000Z", "next week runs to its Friday");
+    assert.equal(at("week", "2026-11-30", false), "2026-11-30T09:00:00.000Z", "chase me next week still means Monday");
+    assert.equal(at("week", "2026-11-23"), "2026-11-30T09:00:00.000Z", "later this week");
+    assert.equal(at("day", "2026-12-02"), "2026-12-03T09:00:00.000Z");
+    assert.equal(at("day", "2026-12-04"), "2026-12-07T09:00:00.000Z", "by Friday skips the weekend");
+    assert.equal(at("day", "2026-11-27"), null, "later today isn't a deferral");
+    assert.equal(at("month", "2027-01-01"), "2027-02-01T09:00:00.000Z");
+    assert.equal(at("year", "2027-01-01"), "2027-01-11T09:00:00.000Z", "a year is too long to wait out");
+    assert.deepEqual(normalizeDeferral({ precision: "week", date: "2026-11-30", theirs: true }), { precision: "week", date: "2026-11-30", theirs: true });
+    assert.deepEqual(normalizeDeferral({ precision: "week", date: "2026-11-30", theirs: "yes" }), { precision: "week", date: "2026-11-30" });
+  });
+
   it("offers later dates to change to", () => {
     const options = deferralOptions(now, "Europe/London");
     assert.deepEqual(options.map((option) => option.label), ["Next week", "In two weeks", "Next month", "In three months"]);
@@ -184,7 +200,7 @@ describe("not now replies", () => {
   });
 
   it("creates one reminder and one linked task, even with prepared replies off", async () => {
-    const { fetchImpl, prompts } = model([{ deferrals: [{ n: 1, note: "Asked to pick this up in January.", precision: "month", date: when }] }]);
+    const { fetchImpl, prompts } = model([{ deferrals: [{ n: 1, note: "Asked to pick this up in January.", precision: "month", date: when, onlyDefers: true }] }]);
     const report = await prepareMail(owner, { deadline: soon(), fetchImpl });
     assert.equal(report.deferrals, 1);
     assert.equal(prompts.length, 1, "one batched call, and none for a sender who isn't in Orbit");
@@ -215,7 +231,8 @@ describe("not now replies", () => {
     assert.equal(task.mailThreadKey, thread);
     assert.equal(task.mailThread?.readable, true);
     const audit = await getAdminPool().query<{ operation: string; source: string }>("select operation, source from crm.audit_events where entity_id = $1 and event_type = 'task.created'", [task.id]);
-    assert.deepEqual(audit.rows, [{ operation: "defer_follow_up", source: "mail" }]);
+    assert.deepEqual(audit.rows, [{ operation: "suggest_follow_up", source: "microsoft" }], "the task suggested when the email arrived becomes the check-in");
+    assert.equal((await getAdminPool().query("select 1 from crm.tasks where mail_thread_key = $1", [thread])).rowCount, 1, "one email, one task");
 
     const detail = await getThread(owner, thread);
     assert.equal(detail.deferral?.id, reminder.id);
@@ -265,7 +282,7 @@ describe("not now replies", () => {
     await setMailHelp(owner, { prepareReplies: false });
     assert.match(prompts[0].system, /asked Mark Ridgeon to pick it up later/);
     assert.doesNotMatch(prompts[0].system, /Asked to pick this up in January/, "the note is material, not part of the instructions");
-    assert.match(prompts[0].user, /Orbit's note of what they asked[^\n]*\n"""\nAsked to pick this up in January\.\n"""/);
+    assert.match(prompts[0].user, /Orbit's note of what they said[^\n]*\n"""\nAsked to pick this up in January\.\n"""/);
   });
 
   it("Cancel removes the reminder and archives the task", async () => {
@@ -650,6 +667,37 @@ describe("deferrals after review", () => {
     const task = (await admin().query<{ workspace_id: string; title: string }>("select workspace_id, title from crm.tasks where id = $1", [result!.taskId])).rows[0];
     assert.equal(task.workspace_id, created.id);
     assert.equal(task.title, "Check in with Priya Shah");
+  });
+
+  it("takes over the task Orbit suggested from the same email, and leaves any other task alone", async () => {
+    const ross = { from: { emailAddress: { name: "Ross Burke", address: "ross@hvac.test" } } };
+    inbox.push(message("r-suggested", "We will get back to you next week.", { ...ross, conversationId: "conv-suggested" }), message("r-mine", "We will get back to you next week.", { ...ross, conversationId: "conv-mine" }));
+    await sync();
+    const suggested = (
+      await createTask(owner, { title: "Chase Ross for next steps", description: `${MAIL_SUGGESTION_NOTE} Due in two days.`, mailThreadKey: `${sourceId}|conv-suggested`, dueDate: dayKeyAt(new Date()) })
+    ).body.task;
+    const own = (await createTask(owner, { title: "Price the extra units", mailThreadKey: `${sourceId}|conv-mine`, dueDate: dayKeyAt(new Date()) })).body.task;
+    const found = { note: "Said they'd get back to you next week.", precision: "month", date: when, onlyDefers: true };
+    const taken = await applyDeferral(owner, candidate(await messageId("r-suggested"), "conv-suggested"), found);
+    assert.equal(taken?.taskId, suggested.id);
+    const task = await getTask(owner, suggested.id);
+    assert.equal(task.title, "Check in with Ross Burke");
+    assert.equal(task.description, "Said they'd get back to you next week.");
+    assert.equal(task.dueDate, dayKeyAt(new Date(taken!.dueAt)));
+    assert.equal((await admin().query("select 1 from crm.tasks where mail_thread_key = $1", [`${sourceId}|conv-suggested`])).rowCount, 1);
+    const added = await applyDeferral(owner, candidate(await messageId("r-mine"), "conv-mine"), found);
+    assert.notEqual(added?.taskId, own.id);
+    assert.equal((await getTask(owner, own.id)).dueDate, own.dueDate);
+
+    inbox.push(message("r-asks", "Could you send the case studies? We will get back to you next week.", { ...ross, conversationId: "conv-asks" }));
+    await sync();
+    const todo = (
+      await createTask(owner, { title: "Send Ross the case studies", description: MAIL_SUGGESTION_NOTE, mailThreadKey: `${sourceId}|conv-asks`, dueDate: dayKeyAt(new Date()) })
+    ).body.task;
+    const beside = await applyDeferral(owner, candidate(await messageId("r-asks"), "conv-asks"), { ...found, onlyDefers: false });
+    assert.notEqual(beside?.taskId, todo.id);
+    const kept = await getTask(owner, todo.id);
+    assert.deepEqual([kept.title, kept.dueDate], ["Send Ross the case studies", todo.dueDate], "something they asked for stays its own task");
   });
 
   it("asks each email on its own when a batch call fails, so one bad email never sinks the rest", async () => {

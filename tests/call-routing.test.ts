@@ -144,7 +144,8 @@ describe("calls across workspaces", () => {
     const tasks = await getAdminPool().query<{ workspace_id: string }>(
       "select workspace_id from crm.tasks where title = 'Send the pilot terms'",
     );
-    assert.deepEqual(tasks.rows.map((row) => row.workspace_id).sort(), [eclipse.workspaceId, ridgeon.workspaceId].sort());
+    assert.deepEqual(tasks.rows.map((row) => row.workspace_id), [eclipse.workspaceId], "one call adds its tasks once");
+    assert.deepEqual(second?.actionItems.map((item) => item.status), ["suggested"]);
   });
 
   it("never matches a company on a free-mail domain", async () => {
@@ -440,6 +441,11 @@ describe("calls across workspaces", () => {
     const late = await summariseImport(first ? ridgeon : eclipse, first ? there.id : here.id, { fetchImpl: slow });
     assert.equal(late?.status, "ready");
     assert.equal(llmCalls, 1);
+    const done = first ?? second;
+    assert.deepEqual(done?.actionItems.map((item) => item.status), ["accepted"]);
+    assert.deepEqual(late?.actionItems.map((item) => item.status), ["suggested"], "the same call adds its tasks once");
+    const tasks = await getAdminPool().query("select 1 from crm.tasks where id = any($1::uuid[])", [[...(done?.actionItems ?? []), ...(late?.actionItems ?? [])].flatMap((item) => (item.taskId ? [item.taskId] : []))]);
+    assert.equal(tasks.rowCount, 1);
   });
 
   it("treats a colleague's Teams transcript as known only in its own workspace", async () => {

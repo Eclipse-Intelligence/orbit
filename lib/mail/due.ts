@@ -12,6 +12,7 @@ import { mailNotifyLevel } from "@/lib/mail/notify";
 import type { PushSender } from "@/lib/push";
 import { finishDeferralTask, settleDeferrals } from "@/lib/mail/deferrals";
 import { prepareNudge, storeNudge, writeNudge } from "@/lib/mail/prepare";
+import { spokenSince } from "@/lib/mail/spoken";
 import { firstReply, FOLLOW_UP_ROW_COLUMNS, hasStuckFollowUps, recoverStuckFollowUps, sendDueFollowUp, type SendFollowUpRow } from "@/lib/mail/follow-up";
 
 type DueReport = { sent: number; failed: number; returned: number; followUps: number; followUpsSent: number; stuck: number; reminderErrors: number };
@@ -100,7 +101,7 @@ async function checkInNudge(actor: UserActor, reminder: ReminderRow, deadline: n
   return written.body;
 }
 
-async function checkFollowUp(actor: UserActor, reminder: ReminderRow, options: { send?: PushSender; deadline: number }) {
+async function checkFollowUp(actor: UserActor, reminder: ReminderRow, options: { send?: PushSender; deadline: number; fetchImpl?: typeof fetch }) {
   const replied = await withActor(actor, async (db) => Boolean(await firstReply(db, actor, reminder.id)));
   if (replied) {
     await withActor(actor, (db) => db.query("update crm.mail_reminders set state = 'done' where id = $1", [reminder.id]));
@@ -108,6 +109,12 @@ async function checkFollowUp(actor: UserActor, reminder: ReminderRow, options: {
     return false;
   }
   const deferred = reminder.deferral;
+  const spoken = reminder.automatic ? await spokenSince(actor, { sourceId: reminder.source_id, key: reminder.thread_key }, { deadline: options.deadline, fetchImpl: options.fetchImpl }) : "no";
+  if (spoken === "settled") {
+    await withActor(actor, (db) => db.query("update crm.mail_reminders set state = 'done' where id = $1 and state = 'due'", [reminder.id]));
+    if (deferred) await finishDeferralTask(actor, reminder.id, "deferral_answered");
+    return false;
+  }
   const deadline = Math.min(options.deadline, Date.now() + 15_000);
   const nudge = await (deferred ? checkInNudge(actor, reminder, deadline) : prepareNudge(actor, reminder.source_id, reminder.thread_key, { deadline })).catch((error) => {
     console.error("Preparing a follow-up failed", error instanceof Error ? error.message : error);
@@ -192,7 +199,7 @@ export async function processDueMail(
         const outcome = await sendDueFollowUp(actor, reminder, { origin, fetchImpl, send: options.send, deadline });
         if (outcome === "sent") report.followUpsSent += 1;
         if (outcome === "reminded") report.followUps += 1;
-      } else if (await checkFollowUp(actor, reminder, { send: options.send, deadline })) {
+      } else if (await checkFollowUp(actor, reminder, { send: options.send, deadline, fetchImpl })) {
         report.followUps += 1;
       }
     } catch (error) {
