@@ -9,7 +9,7 @@ import { discardAttachments, prepareAttachment, type PreparedAttachment } from "
 import { syncCalls } from "@/lib/crm/calls";
 import { captureActor } from "@/lib/crm/capture-actions";
 import { listDismissedImports, type DismissedPage } from "@/lib/crm/conversations";
-import { closeFollowUp } from "@/lib/crm/follow-ups";
+import { closeFollowUp, reopenFollowUp } from "@/lib/crm/follow-ups";
 import { enableGranolaWebhook, syncGranolaFor } from "@/lib/crm/granola";
 import {
   disconnectMailbox,
@@ -117,11 +117,12 @@ export async function listDismissedAction(workspaceId: string, offset: number, l
   }
 }
 
-export async function closeFollowUpAction(id: string, state: "used" | "dismissed"): Promise<ConversationActionState> {
+export async function closeFollowUpAction(id: string, state: "used" | "dismissed" | "ready"): Promise<ConversationActionState> {
   const user = await getUserActor();
   if (!user) return { error: "Sign in again." };
   try {
-    await closeFollowUp(user, id, state === "used" ? "used" : "dismissed");
+    if (state === "ready") await reopenFollowUp(user, id);
+    else await closeFollowUp(user, id, state === "used" ? "used" : "dismissed");
   } catch (error) {
     return actionError(error);
   }

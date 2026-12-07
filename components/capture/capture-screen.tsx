@@ -41,6 +41,7 @@ import { refusalMessage, type MailRefusalItem, type WorkspaceChoiceRef } from "@
 import type { WaitingNudge, WaitingReminder, WaitingReply } from "@/lib/mail/waiting";
 import { SETTINGS_PATHS } from "@/lib/settings-nav";
 import { CAPTURE_SECTIONS, NO_CAPTURE_COUNTS, useCompaniesStore, type CaptureCounts, type CaptureSectionId } from "@/stores/companies-store";
+import { useMeetingBriefs } from "@/stores/meeting-brief-store";
 import CheckIcon from "@/public/assets/images/assistant/check.svg";
 
 const UNDO_MS = 6_000;
@@ -131,6 +132,7 @@ export default function CaptureScreen({
   const router = useRouter();
   const { showToast, dismissToast } = useComposer();
   const setCaptureCleared = useCompaniesStore((state) => state.setCaptureCleared);
+  const clearFollowUp = useMeetingBriefs((state) => state.clearFollowUp);
   const setCaptureLive = useCompaniesStore((state) => state.setCaptureLive);
   const [filter, setFilter] = useState<Filter>("all");
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
@@ -172,6 +174,7 @@ export default function CaptureScreen({
           clearId={`call:${item.id}`}
           onSent={() => {
             hide(`call:${item.id}`);
+            clearFollowUp(item.id);
             void closeFollowUpAction(item.id, "used")
               .then((result) => {
                 if (result.error) showToast({ message: result.error, tone: "alert" });
@@ -330,6 +333,7 @@ export default function CaptureScreen({
       .then((outcome) => {
         if (filing !== null) dismissToast(filing);
         filed(outcome, item.action);
+        if (item.action.kind === "call-dismiss") clearFollowUp(item.action.id);
         acted(item.id, false);
         router.refresh();
       })

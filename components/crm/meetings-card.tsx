@@ -53,6 +53,11 @@ function MeetingItem({ meeting, upcoming }: { meeting: Meeting; upcoming: boolea
         {formatMeetingWhen(meeting.startsAt, meeting.isAllDay)}
         {people ? ` · ${people}` : ""}
       </span>
+      {meeting.brief && (
+        <div className="flex py-1">
+          <BriefButton meeting={{ id: meeting.brief.id, subject: meeting.subject, startsAt: meeting.startsAt, joinUrl: null }} />
+        </div>
+      )}
       <MeetingLinks meeting={meeting} upcoming={upcoming} />
     </li>
   );
@@ -139,7 +144,7 @@ export default function MeetingsCard({
       )}
       <MeetingGroup label="Upcoming" meetings={later} upcoming />
       <MeetingGroup label="Recent" meetings={meetings.recent} upcoming={false} />
-      {brief && <MeetingBriefPanel />}
+      {(brief || meetings.recent.some((meeting) => meeting.brief)) && <MeetingBriefPanel />}
     </DetailSection>
   );
 }
