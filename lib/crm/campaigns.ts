@@ -146,9 +146,10 @@ function linkedinSteps(sequence: SequenceStep[], counts: { kind: string; step: n
   const total = (kind: string, step: number | null = null) =>
     counts.filter((row) => row.kind === kind && (step === null || row.step === step)).reduce((sum, row) => sum + row.count, 0);
   const messages = [...new Set(sequence.filter((step) => step.subject === "Message").map((step) => step.step))];
+  const versions = (step: SequenceStep) => sequence.filter((item) => item.step === step.step).length;
   return sequence.flatMap((step) => {
     if (step.subject === "Invite") return [{ step: step.step, variant: step.variant, sent: total("invite_sent"), opened: 0, replied: 0, accepted: total("invite_accepted") }];
-    if (step.subject === "Message") return [{ step: step.step, variant: step.variant, sent: total("message_sent", messages.indexOf(step.step) + 1), opened: 0, replied: 0 }];
+    if (step.subject === "Message" && versions(step) === 1) return [{ step: step.step, variant: step.variant, sent: total("message_sent", messages.indexOf(step.step) + 1), opened: 0, replied: 0 }];
     return [];
   });
 }
@@ -171,9 +172,10 @@ async function senderCapacity(db: Db, workspaceId: string, senderIds: string[]):
   return row && row.senders > 0 ? { senders: row.senders, invites: row.invites, messages: row.messages } : null;
 }
 
-async function heyReachFunnel(db: Db, workspaceId: string, campaignId: string): Promise<LeadFunnel> {
-  const result = await db.query<LeadFunnel & { tagged: boolean }>(
-    `select count(*) filter (where p.provider_state->>'connection' in ('sent', 'accepted') or p.provider_state->>'messaging' in ('sent', 'replied'))::int as contacted,
+async function heyReachFunnels(db: Db, workspaceId: string, campaignIds: string[]): Promise<Map<string, LeadFunnel>> {
+  const result = await db.query<LeadFunnel & { campaign_id: string; tagged: boolean }>(
+    `select p.campaign_id,
+            count(*) filter (where p.provider_state->>'connection' in ('sent', 'accepted') or p.provider_state->>'messaging' in ('sent', 'replied'))::int as contacted,
             count(*) filter (where p.provider_state->>'connection' = 'accepted')::int as accepted,
             count(*) filter (where p.provider_state->>'messaging' = 'replied')::int as replied,
             count(*) filter (where p.provider_state ? 'positiveAt')::int as interested,
@@ -182,13 +184,30 @@ async function heyReachFunnel(db: Db, workspaceId: string, campaignId: string): 
               where c.workspace_id = $2 and c.provider = 'heyreach' and c.details #> '{webhooks,events}' ? $3
             ) as tagged
      from crm.campaign_prospects p
-     where p.campaign_id = $1 and p.workspace_id = $2`,
-    [campaignId, workspaceId, HEYREACH_POSITIVE_TAG_EVENT],
+     where p.campaign_id = any($1::uuid[]) and p.workspace_id = $2
+     group by p.campaign_id`,
+    [campaignIds, workspaceId, HEYREACH_POSITIVE_TAG_EVENT],
   );
-  const row = result.rows[0];
-  if (!row) return { contacted: 0, accepted: 0, replied: 0 };
-  const { tagged, interested, ...counts } = row;
-  return tagged ? { ...counts, interested } : counts;
+  return new Map(
+    result.rows.map(({ campaign_id, tagged, interested, ...counts }) => [campaign_id, tagged ? { ...counts, interested } : counts]),
+  );
+}
+
+async function heyReachFunnel(db: Db, workspaceId: string, campaignId: string): Promise<LeadFunnel> {
+  return (await heyReachFunnels(db, workspaceId, [campaignId])).get(campaignId) ?? { contacted: 0, accepted: 0, replied: 0 };
+}
+
+export async function listLiveResults(actor: Actor, channel: CampaignChannel): Promise<(CampaignSummary & { leadFunnel: LeadFunnel | null })[]> {
+  const live = (await listCampaigns(actor, { channel })).filter((item) => item.status === "active");
+  return withActor(actor, async (db) => {
+    const read = await db.query<{ id: string }>(
+      "select k.id from crm.campaigns k where k.workspace_id = $1 and k.id = any($2::uuid[]) and k.provider = 'heyreach' and k.sync_state ? 'leadStateAt'",
+      [actor.workspaceId, live.map((item) => item.id)],
+    );
+    const ids = read.rows.map((row) => row.id);
+    const funnels = await heyReachFunnels(db, actor.workspaceId, ids);
+    return live.map((item) => ({ ...item, leadFunnel: ids.includes(item.id) ? (funnels.get(item.id) ?? { contacted: 0, accepted: 0, replied: 0 }) : null }));
+  });
 }
 
 export async function getCampaign(actor: Actor, id: string): Promise<CampaignDetail> {

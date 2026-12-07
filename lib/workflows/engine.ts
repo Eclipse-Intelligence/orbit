@@ -1459,7 +1459,9 @@ async function loadOutreach(ctx: Ctx) {
 async function campaignNoteStep(ctx: Ctx, step: Step, body: string): Promise<StepResult> {
   const campaignId = (ctx.vars.campaign as { id?: string | null } | undefined)?.id;
   if (!campaignId) throw new CrmError("invalid_input", "This run has no campaign to add a note to.", 400);
-  const { addCampaignNote } = await import("@/lib/campaigns/notes");
+  const { addCampaignNote, campaignNoteProblem } = await import("@/lib/campaigns/notes");
+  const problem = campaignNoteProblem(body);
+  if (problem) throw new ItemSkipped(problem, { skipped: true, reason: "note_not_added" });
   const note = await addCampaignNote(
     ctx.actor,
     campaignId,
@@ -1539,8 +1541,8 @@ async function runStepAction(ctx: Ctx, step: Step): Promise<StepResult> {
     }
     case "add_note": {
       const body = render(config.body, ctx.vars).trim();
-      if (!body) throw new CrmError("invalid_input", "The note is empty.", 400);
       if (config.target === "campaign") return campaignNoteStep(ctx, step, body);
+      if (!body) throw new CrmError("invalid_input", "The note is empty.", 400);
       const companyId = (ctx.vars.company as { id?: string } | undefined)?.id ?? null;
       const contactId = (ctx.vars.contact as { id?: string } | undefined)?.id ?? null;
       if (!companyId && !contactId) throw new CrmError("invalid_input", "This run has no company or contact to add a note to.", 400);

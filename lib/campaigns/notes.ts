@@ -40,6 +40,12 @@ export async function setCampaignGoal(actor: Actor, campaignId: string, value: u
   return goal;
 }
 
+export function campaignNoteProblem(body: string) {
+  const length = body.replace(/\u0000/g, "").trim().length;
+  if (length === 0) return "The note is empty.";
+  return length > BODY_MAX ? `Keep the note to ${BODY_MAX.toLocaleString("en-GB")} characters.` : null;
+}
+
 export async function addCampaignNote(
   actor: UserActor,
   campaignId: string,
@@ -49,8 +55,8 @@ export async function addCampaignNote(
   assertScope(actor.scopes, "campaigns:write");
   const title = input.title.replace(/\u0000/g, "").replace(/\s+/g, " ").trim().slice(0, TITLE_MAX);
   const body = input.body.replace(/\u0000/g, "").trim();
-  if (!body) throw new CrmError("invalid_input", "The note is empty.", 400);
-  if (body.length > BODY_MAX) throw new CrmError("invalid_input", `Keep the note to ${BODY_MAX.toLocaleString("en-GB")} characters.`, 400);
+  const problem = campaignNoteProblem(body);
+  if (problem) throw new CrmError("invalid_input", problem, 400);
   const campaign = await getCampaign(actor, campaignId);
   const saved = await withActor(actor, async (db) => {
     const created = await db.query<{ id: string }>(

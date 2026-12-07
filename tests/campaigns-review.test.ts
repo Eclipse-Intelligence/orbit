@@ -211,6 +211,31 @@ describe("campaign goals, notes and reviews", () => {
     await assert.rejects(campaignBrief(outsider, hvac), refused("not_found"));
   });
 
+  it("compares LinkedIn campaigns on people, not HeyReach's message totals", async () => {
+    await sql("update crm.campaigns set sync_state = sync_state || '{\"leadStateAt\": \"2026-12-01\"}', stats = stats || '{\"replied\": 9}' where id = any($1::uuid[])", [[hvac, founders]]);
+    try {
+      for (const [index, state] of [{ connection: "accepted", messaging: "replied" }, { connection: "accepted" }, { connection: "sent" }, { connection: "sent" }].entries()) {
+        const id = await addPerson(owner, founders, `Funnel${index}`);
+        await sql("update crm.campaign_prospects set provider_state = $2::jsonb where id = $1", [id, JSON.stringify(state)]);
+      }
+      const line = "4 contacted, 20 invites sent, 2 accepted the invite, 1 replied";
+      assert.ok((await campaignBrief(owner, hvac)).details.includes(`Founders UK: 50 people in the campaign, ${line}; 50% of people contacted accepted, 25% of people contacted replied`));
+      assert.ok((await campaignBrief(owner, founders)).details.includes(`${line}\n50% of people contacted accepted, 25% of people contacted replied`));
+    } finally {
+      await sql("update crm.campaigns set sync_state = sync_state - 'leadStateAt' where id = any($1::uuid[])", [[hvac, founders]]);
+      await sql("delete from crm.campaign_prospects where campaign_id = $1", [founders]);
+    }
+  });
+
+  it("skips one campaign's empty review and carries on with the rest", async () => {
+    const ai = fakeAi((prompt) => (prompt.includes("# Founders UK") ? { change: true, headline: "Nothing", review: "  " } : { change: false, headline: "Fine", review: "Text" }));
+    const done = await run(owner, template(), ai.fetchImpl);
+    assert.equal(done.status, "succeeded");
+    assert.match(done.error ?? "", /Founders UK \(The note is empty\.\)/);
+    assert.equal((await listCampaignNotes(owner, hvac)).length, 1);
+    assert.equal((await sql("select 1 from crm.notifications where title = 'Founders UK'")).length, 0);
+  });
+
   it("counts messages against the message step, not the profile view before it", async () => {
     const id = await addCampaign(owner, "Warm up first", { status: "paused" });
     const steps = [{ ...STEPS[0], subject: "View profile", body: "", variant: null }, { ...STEPS[0], step: 2 }, { ...STEPS[1], step: 2 }, { ...STEPS[2], step: 3 }, { ...STEPS[2], step: 4, body: "Second" }];
@@ -223,10 +248,11 @@ describe("campaign goals, notes and reviews", () => {
 
   it("says which conversations didn't fit instead of dropping them silently", async () => {
     const busy = await addCampaign(owner, "Busy", { status: "paused" });
-    for (const name of ["Ann", "Bob", "Cat"]) await addPerson(owner, busy, name, { events: ["invite_sent", "replied"], messages: [["inbound", `${name} ${"word ".repeat(12_000)}`, "2026-11-30T11:00:00Z"]] });
+    for (const name of ["Ann", "Bob", "Cat", "Dee"]) await addPerson(owner, busy, name, { events: ["invite_sent", "replied"], messages: [["inbound", `${name} ${name === "Ann" ? "short answer" : "word ".repeat(12_000)}`, "2026-11-30T11:00:00Z"]] });
     const { details } = await campaignBrief(owner, busy);
     assert.ok(details.length < 150_000, String(details.length));
     assert.match(details, /\d more conversations didn't fit here\./);
+    assert.match(details, /Ann short answer/, "a short conversation still fits after long ones");
   });
 
   it("lists what changed in the steps since a note", () => {

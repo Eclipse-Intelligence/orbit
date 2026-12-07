@@ -1,8 +1,8 @@
 import { AUTO_ADD_LABELS, CHANNEL_TAGS, campaignResults, percent } from "@/lib/campaigns/format";
 import { PROVIDER_NAMES } from "@/lib/campaigns/types";
-import type { CampaignDetail, CampaignNote, CampaignResults, CampaignSummary, SequenceStep, StatKey } from "@/lib/campaigns/types";
+import type { CampaignDetail, CampaignNote, CampaignResults, SequenceStep, StatKey } from "@/lib/campaigns/types";
 import { brandOrEmpty } from "@/lib/crm/brand";
-import { campaignOptions, getCampaign, listCampaignNotes, listCampaigns } from "@/lib/crm/campaigns";
+import { campaignOptions, getCampaign, listCampaignNotes, listLiveResults } from "@/lib/crm/campaigns";
 import { withActor } from "@/lib/crm/context";
 import type { UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
@@ -44,11 +44,14 @@ export function resultsLine(results: CampaignResults) {
 }
 
 function rates(results: CampaignResults, linkedin: boolean) {
-  const reached = results.contacted ?? results.invites;
-  return [
-    linkedin ? [percent(results.accepted, results.invites ?? reached), "of invites accepted"] : [percent(results.opened, reached), "of people contacted opened"],
-    [percent(results.replied, reached), "of people contacted replied"],
-  ]
+  const pairs =
+    linkedin && results.contacted === undefined
+      ? [[percent(results.accepted, results.invites), "of invites accepted"]]
+      : [
+          [percent(linkedin ? results.accepted : results.opened, results.contacted), linkedin ? "of people contacted accepted" : "of people contacted opened"],
+          [percent(results.replied, results.contacted), "of people contacted replied"],
+        ];
+  return pairs
     .filter(([value]) => value)
     .map((pair) => pair.join(" "))
     .join(", ");
@@ -121,11 +124,11 @@ function weeksSection(campaign: CampaignDetail) {
   return weeks.join("\n");
 }
 
-function othersSection(campaign: CampaignDetail, all: CampaignSummary[]) {
-  return all
-    .filter((item) => item.id !== campaign.id && item.channel === campaign.channel && item.status === "active")
+function othersSection(campaign: CampaignDetail, live: Awaited<ReturnType<typeof listLiveResults>>) {
+  return live
+    .filter((item) => item.id !== campaign.id)
     .map((item) => {
-      const results = campaignResults({ provider: item.provider, stats: item.stats, leadFunnel: null });
+      const results = campaignResults(item);
       return `${item.name}: ${[resultsLine(results), rates(results, item.channel === "linkedin")].filter(Boolean).join("; ") || "no results yet"}`;
     })
     .join("\n");
@@ -144,10 +147,11 @@ function notesSection(notes: CampaignNote[], campaign: CampaignDetail, budget: n
     ]
       .filter(Boolean)
       .join("\n");
-    if (used + text.length > budget) break;
+    if (used + text.length > budget) continue;
     used += text.length;
     shown.push(text);
   }
+  if (shown.length < notes.length) shown.push(`${notes.length - shown.length} more notes didn't fit here.`);
   return shown.join("\n\n");
 }
 
@@ -225,8 +229,9 @@ async function readPeople(db: Db, workspaceId: string, campaignId: string) {
     [workspaceId, replied],
   );
   const titles = await db.query<{ title: string; count: number }>(
-    `select coalesce(nullif(btrim(p.lead->>'title'), ''), 'No job title') as title, count(*)::int as count
+    `select coalesce(nullif(btrim(c.job_title), ''), nullif(btrim(p.lead->>'title'), ''), 'No job title') as title, count(*)::int as count
      from crm.campaign_prospects p
+     left join crm.contacts c on c.id = p.contact_id
      where p.campaign_id = $1 and p.workspace_id = $2
        and exists (select 1 from crm.campaign_events e where e.prospect_id = p.id and e.kind in ('sent', 'invite_sent', 'message_sent', 'inmail_sent'))
      group by 1
@@ -258,7 +263,7 @@ function fitted(items: string[], budget: number, separator: string, noun: string
   const shown: string[] = [];
   let used = 0;
   for (const item of items) {
-    if (used + item.length + separator.length > budget) break;
+    if (used + item.length + separator.length > budget) continue;
     used += item.length + separator.length;
     shown.push(item);
   }
@@ -270,7 +275,7 @@ function fitted(items: string[], budget: number, separator: string, noun: string
 export async function campaignBrief(actor: UserActor, campaignId: string): Promise<{ campaign: CampaignDetail; details: string }> {
   const campaign = await getCampaign(actor, campaignId);
   const notes = await listCampaignNotes(actor, campaign.id);
-  const all = await listCampaigns(actor);
+  const live = await listLiveResults(actor, campaign.channel);
   const brand = await brandOrEmpty(actor);
   const found = await withActor(actor, (db) => readPeople(db, actor.workspaceId, campaign.id));
   const linkedin = campaign.channel === "linkedin";
@@ -294,7 +299,7 @@ export async function campaignBrief(actor: UserActor, campaignId: string): Promi
       "Opportunities opened after we contacted someone",
       found.outcomes.map((item) => `${item.name}: ${[item.status, item.stage, item.value ? `${item.value} ${item.currency}` : null].filter(Boolean).join(", ")} (from ${item.person})`).join("\n") || "None linked to these people in Orbit.",
     ),
-    section("Our other live campaigns on this channel", othersSection(campaign, all)),
+    section("Our other live campaigns on this channel", othersSection(campaign, live)),
     section("Job titles of the people contacted", found.titles.map((item) => `${item.title}: ${item.count}`).join("\n")),
   ].filter(Boolean);
   const room = Math.max(0, BRIEF_CHARS - fixed.join("\n\n").length);
