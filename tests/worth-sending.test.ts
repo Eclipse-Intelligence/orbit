@@ -291,6 +291,9 @@ describe("worth sending", () => {
     assert.equal(whole.complete, true);
     assert.equal(whole.passages.length, 1);
     assert.equal((await loadLibrary(mark, null, options)).complete, false);
+    world.books[0].highlights = Array.from({ length: 1_000 }, (_, id) => ({ id, text: `Highlight number ${id} with enough words in it to be worth keeping`, created_at: new Date(Date.now() - id * 60_000).toISOString() }));
+    const large = await loadLibrary(mark, null, { ...options, deadline: Date.now() + 60_000 });
+    assert.deepEqual(large.passages.map((item) => item.passage.ref), Array.from({ length: 1_000 }, (_, id) => String(id)));
   });
 
   it("lets the brief go out when reading was cut short twice", async () => {

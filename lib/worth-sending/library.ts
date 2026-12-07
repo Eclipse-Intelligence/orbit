@@ -30,7 +30,8 @@ export type Library = {
 };
 
 const HIGHLIGHTS_MAX = 6_000;
-const EMBED_AT_ONCE = 256;
+const EMBED_BATCH = 256;
+const EMBED_PARALLEL = 3;
 const NEWSLETTER_DAYS = 30;
 const NEWSLETTERS_MAX = 200;
 const ARTICLES_MAX = 60;
@@ -157,9 +158,9 @@ export async function loadLibrary(actor: UserActor, since: Date | null, options:
     .sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0));
   const embedded: Library["passages"] = [];
   while (embedded.length < passages.length && Date.now() < options.deadline) {
-    const batch = passages.slice(embedded.length, embedded.length + EMBED_AT_ONCE);
-    const vectors = await embedTexts(batch.map((item) => item.finding), { fetchImpl: options.fetchImpl });
-    embedded.push(...batch.map((item, index) => ({ passage: item, vector: vectors[index] })));
+    const batches = Array.from({ length: EMBED_PARALLEL }, (_, index) => passages.slice(embedded.length + index * EMBED_BATCH, embedded.length + (index + 1) * EMBED_BATCH)).filter((batch) => batch.length);
+    const vectors = await Promise.all(batches.map((batch) => embedTexts(batch.map((item) => item.finding), { fetchImpl: options.fetchImpl })));
+    embedded.push(...batches.flatMap((batch, index) => batch.map((item, position) => ({ passage: item, vector: vectors[index][position] }))));
   }
   if (embedded.length < passages.length) {
     complete = false;
