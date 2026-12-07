@@ -78,7 +78,7 @@ async function ownInDb(db: Db, actor: UserActor) {
   return new Set([...(await myAddresses(db, actor)), ...(await ownCallAddresses(db, actor))]);
 }
 
-export const ATTENDING = `(e.response_status is distinct from 'declined' and not (e.response_status is null and exists (
+const ATTENDING = `(e.response_status is distinct from 'declined' and not (e.response_status is null and exists (
   select 1 from crm.calendar_events d
   where d.user_id = e.user_id and d.starts_at = e.starts_at and d.ical_uid = e.ical_uid and (d.is_cancelled or d.response_status = 'declined'))))`;
 
@@ -162,6 +162,11 @@ export async function briefableBetween(actor: UserActor, from: Date, to: Date) {
     if (!known || rank(meeting) > rank(known)) chosen.set(meeting.key, meeting);
   }
   return [...chosen.values()];
+}
+
+export async function readyBriefsInDb(db: Db, actor: UserActor, ids: string[]) {
+  if (ids.length === 0) return new Set<string>();
+  return new Set((await meetingsInDb(db, actor, { ids }, false)).filter((meeting) => meeting.ready).map((meeting) => meeting.id));
 }
 
 async function briefRefs(actor: UserActor, ids: string[], now: number) {

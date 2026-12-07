@@ -776,6 +776,25 @@ describe("the reminder before a meeting", () => {
     assert.match(without.body, /Tap to join$/);
   });
 
+  it("links the copy on the person's own calendar, never one on a colleague's", async () => {
+    const shared = (await sql<{ id: string }>("insert into crm.calendars (workspace_id, user_id, connection_id, provider_calendar_id, name, color, owner_email) values ($1, $2, $3, 'shared', 'Priya', '#4124fb', 'priya@partner.test') returning id", [mark.workspaceId, mark.userId, mail.connection]))[0].id;
+    for (const ownFirst of [true, false, true, false]) {
+      await sql("delete from crm.calendar_events");
+      await sql("delete from crm.push_log");
+      const start = new Date(Date.now() + 5 * 60_000);
+      const copy = (own: boolean) => event({ ical_uid: "both", calendar_id: own ? calendarId : shared }, start);
+      const first = await copy(ownFirst);
+      const second = await copy(!ownFirst);
+      await prepared(ownFirst ? first : second);
+      const sent: { url: string }[] = [];
+      await calendarAlerts(mark, { send: async (_subscription, payload) => void sent.push(JSON.parse(payload)) });
+      assert.equal(sent.length, 1);
+      assert.ok(sent[0].url.endsWith(ownFirst ? first : second));
+    }
+    await sql("delete from crm.calendar_events");
+    await sql("delete from crm.calendars where id = $1", [shared]);
+  });
+
   it("opens the meeting's own workspace, and the call when they declined", async () => {
     const other = await createWorkspace(mark, { name: "Second" });
     const home = (await workspaceActors(mark))[0];
@@ -792,7 +811,7 @@ describe("the reminder before a meeting", () => {
     await calendarAlerts(home, { send: async (_subscription, payload) => void sent.push(JSON.parse(payload)) });
     const url = (title: string) => sent.find((item) => item.title.startsWith(title))!.url;
     assert.ok(url("Away").startsWith(`/open?workspace=${other.id}&to=${encodeURIComponent("/calendar?date=")}`) && url("Away").endsWith(id));
-    assert.equal(url("Plain"), `/open?workspace=${other.id}&to=%2Fcalendar`);
+    assert.equal(url("Plain"), `/open?workspace=${home.workspaceId}&to=%2Fcalendar`);
     assert.equal(url("Declined"), join);
     await sql("delete from crm.workspace_members where workspace_id = $1", [other.id]);
   });

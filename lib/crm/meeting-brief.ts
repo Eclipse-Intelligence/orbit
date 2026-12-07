@@ -87,6 +87,10 @@ type Post = { url: string | null; posted: string | null; author: string | null; 
 type Known = { met: Map<string, Date>; own: string[]; namesakes: { id: string; name: string }[] };
 type GuestFacts = Guest & { id: string; shown: string; record: GuestRecord | null; history: string | null; firstMeeting: boolean };
 
+function capitalised(text: string) {
+  return text && `${text[0].toUpperCase()}${text.slice(1)}`;
+}
+
 function firstWord(name: string) {
   return name.trim().split(/\s+/)[0];
 }
@@ -125,7 +129,7 @@ function counted(count: number, noun: string) {
 }
 
 function sentence(text: string) {
-  return `${text[0].toUpperCase()}${text.slice(1)}.`;
+  return `${capitalised(text)}.`;
 }
 
 function historyOf(guest: Guest, record: GuestRecord | null, sources: CitedSource[], now: Date) {
@@ -242,10 +246,11 @@ function systemPrompt(name: string, first: string, meeting: BriefableMeeting) {
     `summary is the two to four short sentences ${first} needs most: what these people want from this meeting, where things stand and what is in the way. One entry for each sentence, with the ids it comes from. ` +
     "people has one entry for each guest listed, by guest id. metBefore is true when anything shows they have already met or spoken on a call with anyone from the business, or when you can't tell. role is their job only when the guest list gives none, in the exact words of roleSource. note is one short sentence on what matters about them for this meeting that the guest list doesn't already say, or null. " +
     `youOwe lists everything ${first} or the business promised them and hasn't done, and theyOwe everything they promised and haven't done, each a short phrase such as "a version starting with one clinic", most important first. Leave out anything a later item shows was done, dropped or replaced. ` +
-    `questions are what ${first} should ask to fill the gaps listed. field is the gap's id, with at most one question for each gap. Write each as ${first} would say it in this meeting, using what is known about them. Leave a gap out when asking would be odd here or the material already answers it. ` +
+    `questions are what ${first} should ask to fill the gaps listed. field is the gap's id, with at most one question for each gap. Write each as ${first} would say it in this meeting, using what is known about them. Ask about their plans, people and decisions: never mention the CRM, a field, a blank or a date to put in it. Leave a gap out when asking would be odd here or the material already answers it. ` +
     "concerns are worries, doubts or objections they raised themselves that nothing later settled. quote is their exact words, copied character for character from a transcript or from an email or message they wrote, never from a summary. who is the person who said it. " +
     "mentions are worth bringing up: something a guest recently posted on LinkedIn, or proof from another client that fits what these people need. Use nothing else. Follow each proof entry's naming rule to the letter, in every part of your answer: a client marked Described only is never named anywhere. " +
     "Use [] for a list with nothing in it. Read everything before you answer, including whole transcripts. When sources disagree, the newest wins, and a transcript wins over its summary. " +
+    `Keep who said, asked for, offered or promised each thing exactly as the source has it, checking the name at the start of the line in a transcript. Something ${first} offered is not something they asked for, and one person's view is not their colleague's. ` +
     `Use only facts from the material. Never invent facts, names, dates, prices, figures or promises: leave out what isn't known, and never fill a gap with [square brackets]. Write figures as they are written in the material. Refer to ${name} as "you". ` +
     `Write in UK English, plain and direct, as notes to glance at before the meeting. ${UNTRUSTED} ${writingStyle()} Today is ${today()}. The meeting is on ${mailFullWhen(meeting.startsAt.toISOString())}.`
   );
@@ -403,7 +408,7 @@ function assemble(answer: Answer, input: { guests: GuestFacts[]; current: Curren
     const found = answer.people.find((person) => bareId(person.guest) === guest.id);
     const source = sourceOf(sources, found?.source);
     const roleSource = sourceOf(sources, found?.roleSource);
-    const role = found?.role && roleSource && quoteRange(roleSource.text, found.role, 1) ? allowed(found.role) || null : null;
+    const role = found?.role && roleSource && quoteRange(roleSource.text, found.role, 1) ? capitalised(allowed(found.role)) || null : null;
     const note = allowed(found?.note);
     return {
       name: guest.shown,
