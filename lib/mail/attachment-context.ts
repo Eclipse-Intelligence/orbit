@@ -133,7 +133,7 @@ async function readAttachments(
     );
     return result.rows;
   });
-  const waiting = messages.filter((item) => options.all || item.read === 0);
+  const waiting = messages.filter((item) => options.all || item.read === 0).sort((a, b) => Number(a.read > 0) - Number(b.read > 0));
   const unfinished = new Set(waiting.map((message) => message.id));
   const worker = async () => {
     for (let message = waiting.shift(); message; message = waiting.shift()) {
@@ -158,9 +158,10 @@ export async function attachmentNotes(
 ) {
   if (messageIds.length === 0) return [];
   if (options.read !== false) {
-    await readAttachments(actor, messageIds, { deadline: options.deadline ?? Date.now() + 20_000, fetchImpl: options.fetchImpl, all: options.all, unfinished: options.unfinished }).catch((error) =>
-      console.error("Reading attachments failed", error instanceof Error ? error.message : error),
-    );
+    await readAttachments(actor, messageIds, { deadline: options.deadline ?? Date.now() + 20_000, fetchImpl: options.fetchImpl, all: options.all, unfinished: options.unfinished }).catch((error) => {
+      console.error("Reading attachments failed", error instanceof Error ? error.message : error);
+      options.unfinished?.push(...messageIds);
+    });
   }
   const rows = await withActor(actor, async (db) => {
     const result = await db.query<TextRow & { from_email: string | null; from_name: string | null; at: Date | string | null }>(
