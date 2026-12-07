@@ -10,7 +10,7 @@ import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
 import { withActor } from "@/lib/crm/context";
 import { contextText, withSourceIds, wholeContext } from "@/lib/crm/full-context";
-import { prepareBriefRequest, prepareBriefsPass, prepareMeetingBrief, prepareTodaysBriefs, readBriefRequest, readMeetingBrief } from "@/lib/crm/meeting-brief";
+import { prepareBriefRequest, prepareBriefsPass, prepareMeetingBrief, prepareUpcomingBriefs, readBriefRequest, readMeetingBrief } from "@/lib/crm/meeting-brief";
 import { withBriefs, withNextBrief } from "@/lib/crm/meeting-brief-store";
 import { runPrepareWorker } from "@/lib/crm/prepare-worker";
 import { createOpportunity, listPipeline } from "@/lib/crm/opportunities";
@@ -645,75 +645,60 @@ describe("who sees a brief", () => {
   useServerlessPool();
 });
 
-describe("the morning run", () => {
+describe("the automatic run", () => {
   const at = (hour: number, minute = 0) => new Date(Date.UTC(2027, 0, 12, hour, minute));
   const run = (now: Date, options: Parameters<typeof outside>[1] = {}) => {
     const faked = outside(undefined, options);
-    return prepareTodaysBriefs([mark], { deadline: far(), now, fetchImpl: faked.fetchImpl }).then((report) => ({ ...report, calls: faked.prompts.length }));
+    return prepareUpcomingBriefs([mark], { deadline: far(), now, fetchImpl: faked.fetchImpl }).then((report) => ({ ...report, calls: faked.prompts.length }));
   };
   const touch = () => createActivity(mark, { type: "note", title: "New", body: "Something changed.", contactId: sarah, occurredAt: new Date(Date.now() - 1_000).toISOString() });
 
-  it("prepares the day's meetings from 04:00 and ones booked later on the next run", async () => {
-    await event({}, at(14));
-    await event({}, new Date(at(14).getTime() + 24 * HOUR));
-    assert.equal((await run(at(3, 59))).prepared, 0);
-    assert.deepEqual(await run(at(4)), { prepared: 1, fresh: 0, failed: 0, calls: 1 });
-    assert.equal((await run(at(4, 15))).calls, 0);
-    await event({}, at(16));
-    assert.equal((await run(at(9))).prepared, 1);
-  });
-
-  it("rebuilds one within two hours of the start, only when something changed", async () => {
-    await event({}, at(14));
-    await run(at(4));
-    assert.deepEqual(await run(at(12, 15)), { prepared: 0, fresh: 1, failed: 0, calls: 0 });
+  it("prepares one brief about 30 minutes before, at any hour, and never again", async () => {
+    const id = await event({}, at(5));
+    assert.equal((await run(at(4))).calls, 0);
+    assert.deepEqual(await run(at(4, 16)), { prepared: 1, fresh: 0, failed: 0, calls: 1 });
     await touch();
-    assert.equal((await run(at(11, 45))).calls, 0);
-    assert.equal((await run(at(12, 30))).prepared, 1);
     await email({ from: SARAH.email, subject: "Late", body: "One more thing.", at: new Date() });
-    assert.equal((await run(at(13))).prepared, 1);
-    assert.equal((await run(at(13, 15))).fresh, 1);
-    await touch();
-    assert.equal((await run(at(14, 15))).calls, 0);
+    for (const minute of [30, 45, 59]) assert.equal((await run(at(4, minute))).calls, 0);
+    assert.equal((await readMeetingBrief(mark, id)).brief?.stale, true);
+    await event({}, at(9, 10));
+    assert.equal((await run(at(9))).prepared, 1);
+    await event({}, at(10));
+    assert.equal((await run(at(10, 1))).calls, 0);
     await sql("delete from crm.mail_messages where subject = 'Late'");
   });
 
-  it("follows the Prepare each morning switch and stops without time", async () => {
+  it("leaves one the person prepared earlier alone", async () => {
+    await prepared(await event({}, at(14)));
+    await touch();
+    assert.equal((await run(at(13, 30))).calls, 0);
+  });
+
+  it("tries once, carries on with the next meeting, and leaves Prepare to the person", async () => {
+    const id = await event({}, at(14));
+    await event({}, at(14, 5));
+    const first = await run(at(13, 30), { status: 500 });
+    assert.deepEqual([first.failed, first.calls], [2, 2]);
+    assert.equal((await run(at(13, 45))).calls, 0);
+    const view = await readMeetingBrief(mark, id);
+    assert.equal(view.brief, null);
+    assert.ok(await prepared(id));
+  });
+
+  it("still runs when the person's own try failed", async () => {
+    const id = await event({}, at(14));
+    await assert.rejects(prepareMeetingBrief(mark, id, { fetchImpl: outside(undefined, { status: 400 }).fetchImpl }));
+    assert.equal((await run(at(13, 30))).prepared, 1);
+  });
+
+  it("follows the switch and stops without time", async () => {
     await event({}, at(14));
     await setTaskPrepareSettings(mark, { prepareEachMorning: false });
-    assert.equal((await run(at(9))).calls, 0);
+    assert.equal((await run(at(13, 30))).calls, 0);
     await setTaskPrepareSettings(mark, { prepareEachMorning: true });
-    assert.equal((await prepareTodaysBriefs([mark], { deadline: Date.now() + 60_000, now: at(9), fetchImpl: async () => assert.fail("no time") })).prepared, 0);
+    assert.equal((await prepareUpcomingBriefs([mark], { deadline: Date.now() + 60_000, now: at(13, 30), fetchImpl: async () => assert.fail("no time") })).prepared, 0);
     const { fetchImpl } = outside();
-    assert.deepEqual(await prepareBriefsPass({ deadline: far(), now: at(9), fetchImpl, targets: [{ actor: mark, actors: [mark] }, { actor: sam, actors: [sam] }] }), { prepared: 1, fresh: 0, failed: 0, more: false });
-  });
-
-  it("tries a failed one again after 30 minutes, three times a day, and keeps the brief it had", async () => {
-    const id = await event({}, at(20));
-    for (const [hour, minute, calls] of [[9, 0, 1], [9, 15, 0], [9, 31, 1], [10, 5, 1], [11, 0, 0]]) assert.equal((await run(at(hour, minute), { status: 400 })).calls, calls, `${hour}:${minute}`);
-    assert.equal((await readMeetingBrief(mark, id)).brief, null);
-    await prepared(id);
-    await touch();
-    assert.equal((await run(at(18, 30), { status: 400 })).failed, 1);
-    assert.equal((await readMeetingBrief(mark, id)).brief?.stale, true);
-  });
-
-  it("rebuilds once in the two hours when new email can't be checked, and never says out of date on a guess", async () => {
-    const id = await event({}, at(14));
-    await run(at(4));
-    const blocked = async <T>(work: () => Promise<T>) => {
-      const client = await getAdminPool().connect();
-      await client.query("begin; lock table crm.mail_messages in access exclusive mode");
-      const released = new Promise<void>((resolve) => setTimeout(() => void client.query("rollback").then(() => (client.release(), resolve())), 3_000));
-      try {
-        return await work();
-      } finally {
-        await released;
-      }
-    };
-    assert.equal((await blocked(() => readMeetingBrief(mark, id))).brief?.stale, false);
-    assert.equal((await blocked(() => run(at(12, 15)))).prepared, 1);
-    assert.deepEqual(await blocked(() => run(at(12, 30))), { prepared: 0, fresh: 1, failed: 0, calls: 0 });
+    assert.deepEqual(await prepareBriefsPass({ deadline: far(), now: at(13, 30), fetchImpl, targets: [{ actor: mark, actors: [mark] }, { actor: sam, actors: [sam] }] }), { prepared: 1, fresh: 0, failed: 0, more: false });
   });
 
   it("gives each pass its own chance and never chains without progress", async () => {
@@ -746,7 +731,7 @@ describe("the morning run", () => {
     await prepareMeetingBrief(mark, id, {
       fetchImpl: async (input, init) => {
         second = await prepareBriefRequest(mark, { eventId: id }, { fetchImpl });
-        inner.push(await run(at(9)));
+        inner.push(await run(at(13, 30)));
         return fetchImpl(input, init);
       },
     });

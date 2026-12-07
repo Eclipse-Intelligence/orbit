@@ -19,7 +19,7 @@ const EMAIL_CHECK_MS = 2_000;
 
 export type Guest = { name: string | null; email: string; declined: boolean };
 
-export type StoredBrief = { content: BriefContent | null; basis: StoredBasis | null; failures: number; preparedAt: Date | null; checkedAt: number };
+export type StoredBrief = { content: BriefContent | null; basis: StoredBasis | null; preparedAt: Date | null; tried: boolean };
 
 export type BriefableMeeting = {
   id: string;
@@ -55,9 +55,8 @@ type MeetingRow = {
   brief_id: string | null;
   content: BriefContent | null;
   basis: StoredBasis | null;
-  failures: number | null;
   prepared_at: Date | null;
-  checked_ms: string | null;
+  tried: boolean;
 };
 
 const ready = (alias: string) => `(${alias}.content is not null
@@ -67,7 +66,7 @@ const ready = (alias: string) => `(${alias}.content is not null
     where not exists (select 1 from crm.companies x where x.id = r.id::uuid and x.workspace_id = ${alias}.workspace_id)))`;
 
 export const READY_BRIEF_JOIN = `left join lateral (
-  select b.event_id, b.content, b.basis, b.failures, b.prepared_at, b.checked_at, ${ready("b")} as ready
+  select b.event_id, b.content, b.basis, b.prepared_at, b.checked_at, ${ready("b")} as ready
   from crm.calendar_events t join crm.meeting_briefs b on b.event_id = t.id
   where t.user_id = e.user_id and t.starts_at = e.starts_at and t.workspace_id = e.workspace_id and (t.id = e.id or t.ical_uid = e.ical_uid)
   order by ready desc, b.created_at, b.event_id
@@ -90,8 +89,8 @@ async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } |
        coalesce(e.online_meeting_url, l.join_url) as join_url, n.notes,
        cardinality(e.contact_ids) + cardinality(e.company_ids) > 0 as linked,
        c.created_at as watched_since, brief.event_id as brief_id, coalesce(brief.ready, false) as ready,
-       ${contents ? "case when brief.ready then brief.content end as content, brief.basis," : "null as content, null as basis,"} brief.failures, brief.prepared_at,
-       case when isfinite(brief.checked_at) then floor(extract(epoch from brief.checked_at) * 1000)::text end as checked_ms
+       ${contents ? "case when brief.ready then brief.content end as content, brief.basis," : "null as content, null as basis,"} brief.prepared_at,
+       coalesce(isfinite(brief.checked_at), false) as tried
      from crm.calendar_events e
      join crm.calendars c on c.id = e.calendar_id
      left join crm.calendar_event_links l on l.event_id = e.id and l.user_id = e.user_id
@@ -126,7 +125,7 @@ async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } |
         linked: row.linked,
         guests,
         stored: row.brief_id
-          ? { content: row.content, basis: row.basis, failures: row.failures ?? 0, preparedAt: row.prepared_at, checkedAt: row.checked_ms === null ? 0 : Number(row.checked_ms) }
+          ? { content: row.content, basis: row.basis, preparedAt: row.prepared_at, tried: row.tried }
           : null,
       },
     ];
@@ -212,7 +211,7 @@ type Facts = Record<string, unknown>;
 
 export type StoredBasis = { contacts: string[]; companies: string[]; emailAt: string | null; facts: Facts };
 
-export type CurrentBasis = { basis: StoredBasis; scope: ContextScope; gaps: Gap[]; records: GuestRecord[]; knownNames: string[]; companyNames: string[]; isInternal: (email: string) => boolean; mailChecked: boolean };
+export type CurrentBasis = { basis: StoredBasis; scope: ContextScope; gaps: Gap[]; records: GuestRecord[]; knownNames: string[]; companyNames: string[]; isInternal: (email: string) => boolean };
 
 type OpportunityRow = {
   id: string;
@@ -291,7 +290,7 @@ async function gapsFor(actor: UserActor, opportunities: OpportunityRow[], compan
 }
 
 async function emailSince(actor: UserActor, addresses: string[], since: Date) {
-  if (addresses.length === 0) return { at: null, checked: true };
+  if (addresses.length === 0) return null;
   return withActor(actor, async (db) => {
     await db.query("select set_config('statement_timeout', $1, true)", [String(EMAIL_CHECK_MS)]);
     const result = await db.query<{ at: Date | null }>(
@@ -302,9 +301,9 @@ async function emailSince(actor: UserActor, addresses: string[], since: Date) {
            where jsonb_typeof(r) = 'object' and lower(r ->> 'address') = any($2::text[])))`,
       [actor.userId, addresses, since.toISOString()],
     );
-    return { at: result.rows[0]?.at ?? null, checked: true };
+    return result.rows[0]?.at ?? null;
   }).catch((error) => {
-    if (isPgError(error) && error.code === "57014") return { at: null, checked: false };
+    if (isPgError(error) && error.code === "57014") return null;
     throw error;
   });
 }
@@ -331,13 +330,12 @@ export async function currentBasis(actor: UserActor, meeting: BriefableMeeting):
   };
   return {
     isInternal: read.internal.isInternal,
-    mailChecked: latest.checked,
     companyNames: read.companies.map((company) => company.name),
     scope: read.scope,
     gaps,
     records: people.map((person) => ({ id: person.id, email: person.email?.trim().toLowerCase() ?? "", name: person.name, jobTitle: person.job_title?.trim() || null, linkedinUrl: person.linkedin_url, main: main.has(person.id) })),
     knownNames: read.resolved.people.filter((person) => !person.email || !read.internal.isInternal(person.email)).map((person) => person.name),
-    basis: { contacts: read.scope.contactIds, companies: read.resolved.companyIds, emailAt: latest.at?.toISOString() ?? null, facts: JSON.parse(JSON.stringify(facts)) as Facts },
+    basis: { contacts: read.scope.contactIds, companies: read.resolved.companyIds, emailAt: latest?.toISOString() ?? null, facts: JSON.parse(JSON.stringify(facts)) as Facts },
   };
 }
 

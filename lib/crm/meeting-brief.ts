@@ -10,14 +10,11 @@ import { aboutWriterNote, getPersonalContext } from "@/lib/crm/personal-context"
 import { assertScope, hasScope } from "@/lib/crm/scopes";
 import {
   aiReady,
-  BRIEF_HOUR,
   CLAIM_SECONDS,
   inTurn,
-  MAX_FAILURES,
   morningTargets,
   ON_DEMAND_MS,
   prepareAllowed,
-  RETRY_MINUTES,
   STEP_MS,
   taskPrepareSettings,
   UNTRUSTED,
@@ -35,11 +32,11 @@ import type { BriefContent, BriefPerson, BriefSource, MeetingBriefView } from "@
 import { mindcaseConfigured } from "@/lib/mindcase";
 import { openLink, safeOpenTarget } from "@/lib/open-link";
 import { socialLookup } from "@/lib/social-lookup";
-import { appTimeZone, dayWindow, zonedParts } from "@/lib/time";
+import { appTimeZone, zonedParts } from "@/lib/time";
 import { writingStyle } from "@/lib/writing-style";
 
 const WATCHED_MS = 90 * 24 * 60 * 60_000;
-const REFRESH_MS = 2 * 60 * 60_000;
+const AHEAD_MS = 45 * 60_000;
 const POSTS_KEPT_MS = 24 * 60 * 60_000;
 const POSTS_MS = 60_000;
 const POSTS_AT_ONCE = 4;
@@ -462,6 +459,7 @@ async function writeBrief(actor: UserActor, meeting: BriefableMeeting, current: 
         model: FULL_CONTEXT_MODEL,
         effort: "high",
         maxTokens: FULL_CONTEXT_TOKENS,
+        attempts: 1,
         timeoutMs: ON_DEMAND_MS,
         deadline: options.deadline,
         fetchImpl: options.fetchImpl,
@@ -471,24 +469,25 @@ async function writeBrief(actor: UserActor, meeting: BriefableMeeting, current: 
   return assemble(answer.data, { guests, current, known, sources: material.sources });
 }
 
-async function claim(actor: UserActor, meeting: BriefableMeeting) {
+async function claim(actor: UserActor, meeting: BriefableMeeting, automatic = false) {
   const claimed = await withActor(actor, (db) =>
     db.query(
-      `insert into crm.meeting_briefs (event_id, user_id, workspace_id, started_at) values ($1, $2, $3, now())
-       on conflict (event_id) do update set started_at = now()
-       where crm.meeting_briefs.started_at is null or crm.meeting_briefs.started_at < now() - make_interval(secs => ${CLAIM_SECONDS})`,
-      [meeting.briefId, actor.userId, actor.workspaceId],
+      `insert into crm.meeting_briefs (event_id, user_id, workspace_id, started_at, checked_at) values ($1, $2, $3, now(), case when $4 then now() else '-infinity' end)
+       on conflict (event_id) do update set started_at = now(), checked_at = case when $4 then now() else crm.meeting_briefs.checked_at end
+       where (crm.meeting_briefs.started_at is null or crm.meeting_briefs.started_at < now() - make_interval(secs => ${CLAIM_SECONDS}))
+         and not ($4 and isfinite(crm.meeting_briefs.checked_at))`,
+      [meeting.briefId, actor.userId, actor.workspaceId, automatic],
     ),
   );
   return (claimed.rowCount ?? 0) > 0;
 }
 
-async function store(actor: UserActor, meeting: BriefableMeeting, current: CurrentBasis, content: BriefContent, checkedAt: Date) {
+async function store(actor: UserActor, meeting: BriefableMeeting, current: CurrentBasis, content: BriefContent) {
   const stored = await withActor(actor, (db) =>
     db.query<{ prepared_at: Date }>(
-      `update crm.meeting_briefs set content = $2::jsonb, basis = $3::jsonb, failures = 0, started_at = null, prepared_at = $4, checked_at = $4
+      `update crm.meeting_briefs set content = $2::jsonb, basis = $3::jsonb, started_at = null, prepared_at = now(), checked_at = now()
        where event_id = $1 returning prepared_at`,
-      [meeting.briefId, JSON.stringify(content), JSON.stringify(current.basis), checkedAt.toISOString()],
+      [meeting.briefId, JSON.stringify(content), JSON.stringify(current.basis)],
     ),
   );
   if (!stored.rows[0]) throw notFound("meeting");
@@ -547,7 +546,7 @@ export async function prepareMeetingBrief(viewer: UserActor, eventId: string, op
   try {
     const current = await currentBasis(actor, meeting);
     const content = await writeBrief(actor, meeting, current, { deadline, fetchImpl: options.fetchImpl });
-    return viewOf(viewer, meeting, { content, preparedAt: await store(actor, meeting, current, content, new Date()), stale: false });
+    return viewOf(viewer, meeting, { content, preparedAt: await store(actor, meeting, current, content), stale: false });
   } catch (error) {
     await release(actor, meeting);
     throw error;
@@ -586,56 +585,24 @@ export function prepareBriefRequest(user: UserActor | null, input: unknown, opti
   );
 }
 
-async function noteFailure(actor: UserActor, meeting: BriefableMeeting, dayStart: Date, checkedAt: Date) {
-  await withActor(actor, (db) =>
-    db.query("update crm.meeting_briefs set failures = case when checked_at < $2 then 1 else failures + 1 end, started_at = null, checked_at = $3 where event_id = $1", [
-      meeting.briefId,
-      dayStart.toISOString(),
-      checkedAt.toISOString(),
-    ]),
-  );
-}
-
-function mailUnknownBeforeStart(meeting: BriefableMeeting, current: CurrentBasis, now: Date) {
-  const refreshFrom = meeting.startsAt.getTime() - REFRESH_MS;
-  return !current.mailChecked && now.getTime() >= refreshFrom && (meeting.stored?.preparedAt?.getTime() ?? 0) < refreshFrom;
-}
-
-function worthChecking(meeting: BriefableMeeting, now: Date, dayStart: Date) {
-  const stored = meeting.stored;
-  if (!stored || stored.checkedAt < dayStart.getTime()) return true;
-  if (stored.failures > 0) return stored.failures < MAX_FAILURES && stored.checkedAt < now.getTime() - RETRY_MINUTES * 60_000;
-  return !stored.content || meeting.startsAt.getTime() - now.getTime() <= REFRESH_MS;
-}
-
-export async function prepareTodaysBriefs(actors: UserActor[], options: RunOptions & { now?: Date }): Promise<MorningReport> {
+export async function prepareUpcomingBriefs(actors: UserActor[], options: RunOptions & { now?: Date }): Promise<MorningReport> {
   const report: MorningReport = { prepared: 0, fresh: 0, failed: 0 };
   const person = actors[0];
   const now = options.now ?? new Date();
-  if (!person || !aiReady() || !hasScope(person.scopes, "crm:read") || zonedParts(now).hour < BRIEF_HOUR) return report;
+  if (!person || !aiReady() || !hasScope(person.scopes, "crm:read")) return report;
   if (options.deadline - Date.now() < STEP_MS || !(await taskPrepareSettings(person)).prepareEachMorning) return report;
-  const day = dayWindow(now);
-  for (const meeting of await briefableBetween(person, now, day.end)) {
+  for (const meeting of await briefableBetween(person, now, new Date(now.getTime() + AHEAD_MS))) {
     if (options.deadline - Date.now() < STEP_MS) break;
     const actor = actors.find((item) => item.workspaceId === meeting.workspaceId);
-    if (!actor || !worthChecking(meeting, now, day.start)) continue;
-    let claimed = false;
+    if (!actor || meeting.stored?.content || meeting.stored?.tried || !(await claim(actor, meeting, true))) continue;
     try {
       const current = await currentBasis(actor, meeting);
-      if (meeting.stored?.content && !isStale(meeting.stored, current) && !mailUnknownBeforeStart(meeting, current, now)) {
-        await withActor(actor, (db) => db.query("update crm.meeting_briefs set checked_at = $2, failures = 0 where event_id = $1", [meeting.briefId, now.toISOString()]));
-        report.fresh += 1;
-        continue;
-      }
-      claimed = await claim(actor, meeting);
-      if (!claimed) continue;
-      await store(actor, meeting, current, await writeBrief(actor, meeting, current, options), now);
+      await store(actor, meeting, current, await writeBrief(actor, meeting, current, options));
       report.prepared += 1;
     } catch (error) {
       report.failed += 1;
       console.error("Preparing a meeting brief failed", error instanceof Error ? error.message : error);
-      if (claimed) await noteFailure(actor, meeting, day.start, now).catch(() => undefined);
-      if (error instanceof LlmError) break;
+      await release(actor, meeting);
     }
   }
   return report;
@@ -646,7 +613,7 @@ export async function prepareBriefsPass(options: RunOptions & { now?: Date; targ
   for (const target of inTurn(options.targets ?? (await morningTargets()), options.now)) {
     if (options.deadline - Date.now() < STEP_MS) break;
     try {
-      const report = await prepareTodaysBriefs(target.actors, options);
+      const report = await prepareUpcomingBriefs(target.actors, options);
       total.prepared += report.prepared;
       total.fresh += report.fresh;
       total.failed += report.failed;

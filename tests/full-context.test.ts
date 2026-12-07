@@ -232,7 +232,7 @@ describe("Prepare with full context", () => {
     });
     assert.equal(started, true);
     assert.deepEqual(asked, ["https://orbit.test/api/tasks/prepare/worker Bearer cron"]);
-    assert.equal(await startMorningPass({ now: new Date("2026-12-07T03:59:00Z"), fetchImpl: async () => assert.fail("too early") }), false);
+    assert.equal(await startMorningPass({ tasksOnly: true, now: new Date("2026-12-07T03:59:00Z"), fetchImpl: async () => assert.fail("too early") }), false);
   });
 
   useServerlessPool();

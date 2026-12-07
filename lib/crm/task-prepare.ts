@@ -41,12 +41,11 @@ export const WRITE_MS = 90_000;
 export const STEP_MS = 150_000;
 const START_TIMEOUT_MS = 10_000;
 const MORNING_HOUR = 6;
-export const BRIEF_HOUR = 4;
 const CANDIDATES_READ = 500;
 const CANDIDATES_KEPT = 50;
 export const CLAIM_SECONDS = 310;
-export const MAX_FAILURES = 3;
-export const RETRY_MINUTES = 30;
+const MAX_FAILURES = 3;
+const RETRY_MINUTES = 30;
 const RATE_LIMIT = 30;
 const RATE_WINDOW_SECONDS = 600;
 
@@ -488,7 +487,7 @@ export async function prepareMorningPass(options: { deadline: number; fetchImpl?
 export async function startMorningPass(options: { fetchImpl?: typeof fetch; now?: Date; tasksOnly?: boolean } = {}) {
   const origin = siteOrigin();
   const secret = process.env.CRON_SECRET?.trim();
-  if (!origin || !secret || !aiReady() || zonedParts(options.now ?? new Date()).hour < (options.tasksOnly ? MORNING_HOUR : BRIEF_HOUR)) return false;
+  if (!origin || !secret || !aiReady() || (options.tasksOnly && zonedParts(options.now ?? new Date()).hour < MORNING_HOUR)) return false;
   const response = await (options.fetchImpl ?? fetch)(`${origin}/api/tasks/prepare/worker${options.tasksOnly ? "?only=tasks" : ""}`, {
     method: "POST",
     headers: { authorization: `Bearer ${secret}` },
