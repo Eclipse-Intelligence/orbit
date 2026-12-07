@@ -10,6 +10,7 @@ import { CrmError } from "@/lib/crm/errors";
 import { scopesForRole } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
+import { HEYREACH_POSITIVE_TAG_EVENT } from "@/lib/heyreach";
 import { extractJson } from "@/lib/llm";
 import { definitionFromInput, type WorkflowDefinition } from "@/lib/workflows/definition";
 import { LONG_TICK_MS, runWorkflowTick } from "@/lib/workflows/engine";
@@ -225,6 +226,14 @@ describe("campaign goals, notes and reviews", () => {
       await sql("update crm.campaigns set sync_state = sync_state - 'leadStateAt' where id = any($1::uuid[])", [[hvac, founders]]);
       await sql("delete from crm.campaign_prospects where campaign_id = $1", [founders]);
     }
+  });
+
+  it("keeps the Interested count on a campaign with nobody in it yet", async () => {
+    const id = await addCampaign(owner, "Empty", { status: "paused" });
+    await sql("update crm.campaigns set sync_state = '{\"leadStateAt\": \"2026-12-01\"}' where id = $1", [id]);
+    await sql("update crm.campaign_connections set details = jsonb_build_object('webhooks', jsonb_build_object('events', jsonb_build_object($2::text, true))) where workspace_id = $1 and provider = 'heyreach'", [owner.workspaceId, HEYREACH_POSITIVE_TAG_EVENT]);
+    assert.deepEqual((await getCampaign(owner, id)).leadFunnel, { contacted: 0, accepted: 0, replied: 0, interested: 0 });
+    await sql("update crm.campaign_connections set details = '{}' where workspace_id = $1", [owner.workspaceId]);
   });
 
   it("skips one campaign's empty review and carries on with the rest", async () => {

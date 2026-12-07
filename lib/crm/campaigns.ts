@@ -174,7 +174,7 @@ async function senderCapacity(db: Db, workspaceId: string, senderIds: string[]):
 
 async function heyReachFunnels(db: Db, workspaceId: string, campaignIds: string[]): Promise<Map<string, LeadFunnel>> {
   const result = await db.query<LeadFunnel & { campaign_id: string; tagged: boolean }>(
-    `select p.campaign_id,
+    `select k.id as campaign_id,
             count(*) filter (where p.provider_state->>'connection' in ('sent', 'accepted') or p.provider_state->>'messaging' in ('sent', 'replied'))::int as contacted,
             count(*) filter (where p.provider_state->>'connection' = 'accepted')::int as accepted,
             count(*) filter (where p.provider_state->>'messaging' = 'replied')::int as replied,
@@ -183,9 +183,9 @@ async function heyReachFunnels(db: Db, workspaceId: string, campaignIds: string[
               select 1 from crm.campaign_connections c
               where c.workspace_id = $2 and c.provider = 'heyreach' and c.details #> '{webhooks,events}' ? $3
             ) as tagged
-     from crm.campaign_prospects p
-     where p.campaign_id = any($1::uuid[]) and p.workspace_id = $2
-     group by p.campaign_id`,
+     from unnest($1::uuid[]) as k(id)
+     left join crm.campaign_prospects p on p.campaign_id = k.id and p.workspace_id = $2
+     group by k.id`,
     [campaignIds, workspaceId, HEYREACH_POSITIVE_TAG_EVENT],
   );
   return new Map(
