@@ -23,6 +23,7 @@ import { maskFeedUrl } from "@/lib/ical/fetch";
 import { assertScope } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
 import { query } from "@/lib/db/pool";
+import type { BriefRef } from "@/lib/meeting-brief";
 import type { CalendarPerson } from "@/lib/microsoft/calendar";
 import { grantsCalendarWrite, microsoftConfigured } from "@/lib/microsoft/oauth";
 
@@ -93,6 +94,7 @@ export type CalendarItem = {
   canRespond: boolean;
   icalUid: string | null;
   alsoIn: string[];
+  brief?: BriefRef | null;
 };
 
 type CalendarRow = {

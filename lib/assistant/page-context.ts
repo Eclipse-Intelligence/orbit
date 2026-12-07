@@ -4,7 +4,9 @@ import { CrmError } from "@/lib/crm/errors";
 import { taskDueDay } from "@/lib/crm/task-time";
 import { parseDocsRoute } from "@/lib/docs/routes";
 import { withActor } from "@/lib/crm/context";
+import { readyBriefInDb } from "@/lib/crm/meeting-brief-store";
 import { isUuid } from "@/lib/crm/mutate";
+import { sourceLabel, type BriefContent, type BriefSource } from "@/lib/meeting-brief";
 import { taskDetailOrNull, threadSummaryInDb, type TaskDetail, type TaskThread } from "@/lib/crm/task-detail";
 import { taskKind } from "@/lib/crm/task-kind";
 import type { TaskPreparation } from "@/lib/crm/task-preparation";
@@ -25,6 +27,7 @@ export type PageInput = {
   focus: { kind: PageFocusKind; id: string } | null;
 };
 
+const EVENT_PAGES = new Set(["calendar", "contacts", "companies"]);
 export const PAGE_CONTEXT_TAG = "page_context";
 export const SELECTION_MAX = 1_000;
 const PATH_MAX = 500;
@@ -225,8 +228,28 @@ async function calendarEvent(db: Db, actor: UserActor, id: string) {
   );
   const row = result.rows[0];
   if (!row) return null;
+  const brief = await readyBriefInDb(db, actor, id);
   const when = row.is_all_day ? londonWhen(row.starts_at)?.replace(/ \d\d:\d\d$/, "") : londonWhen(row.starts_at);
-  return `event ${quoted(row.subject, "Untitled event")} [calendar event id ${id}]${when ? `, ${when}${row.is_all_day ? ", all day" : ""}` : ""}${row.is_cancelled ? ", cancelled" : ""}`;
+  return `event ${quoted(row.subject, "Untitled event")} [calendar event id ${id}]${when ? `, ${when}${row.is_all_day ? ", all day" : ""}` : ""}${row.is_cancelled ? ", cancelled" : ""}${brief ? `. ${briefLine(brief.content, brief.prepared_at)}` : ""}`;
+}
+
+function briefLine(brief: BriefContent, preparedAt: Date) {
+  const part = (label: string, values: string[]) => (values.length ? `${label}: ${listed(values)}` : "");
+  const from = (source: BriefSource, who: string | null = null) => ` (${sourceLabel(source, who)})`;
+  const parts = [
+    detail("summary", brief.summary),
+    part(
+      "who's coming",
+      brief.people.map((person) =>
+        [[person.name, person.role].filter(Boolean).join(", "), person.firstMeeting ? "First meeting." : null, person.history, person.note && `${person.note.text}${from(person.note.source)}`].filter(Boolean).join(" · "),
+      ),
+    ),
+    part("still open", brief.open.map((item) => `${item.owes === "you" ? "You owe them" : "They owe you"}: ${item.text}${from(item.source)}`)),
+    part("to find out", brief.questions.map((item) => `${item.question} (${item.gap})`)),
+    part("concerns they've raised", brief.concerns.map((item) => `${item.quote}${from(item.source, item.who)}`)),
+    part("worth mentioning", brief.mentions.map((item) => `${item.text}${from(item.source)}`)),
+  ].filter(Boolean);
+  return `The user's own meeting brief for it (prepared ${londonWhen(preparedAt)}, only the user sees it; "you" in it is the user): ${parts.join(", ")}`;
 }
 
 async function proposal(db: Db, actor: UserActor, id: string) {
@@ -525,7 +548,7 @@ async function pageLines(db: Db, actor: UserActor, input: PageInput): Promise<Li
   } else if (SECTIONS[first]) {
     lines.push(`Page: ${SECTIONS[first]}.`);
   }
-  if (input.focus?.kind === "calendar_event" && first === "calendar") {
+  if (input.focus?.kind === "calendar_event" && EVENT_PAGES.has(first)) {
     const found = await calendarEvent(db, actor, input.focus.id);
     if (found) lines.push(`Event they last opened: ${found}`);
   }

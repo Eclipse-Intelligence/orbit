@@ -1,3 +1,4 @@
+import type { BriefRef } from "@/lib/meeting-brief";
 import { appTimeZone, zonedParts, zonedTimeToDate } from "@/lib/time";
 
 export type CalendarMode = "day" | "week";
@@ -166,6 +167,7 @@ type MergeableEvent = {
   canCancel: boolean;
   canRespond?: boolean;
   granolaHref: string | null;
+  brief?: BriefRef | null;
 };
 
 function writeRank(item: MergeableEvent) {
@@ -189,6 +191,7 @@ export function mergeDuplicateEvents<T extends MergeableEvent>(items: T[]): T[] 
       (id) => id !== keep.calendarId,
     );
     keep.granolaHref = keep.granolaHref ?? other.granolaHref;
+    if (other.brief && (!keep.brief || (other.brief.ready && !keep.brief.ready))) keep.brief = other.brief;
     merged.set(key, keep);
   }
   return [...merged.values()];
