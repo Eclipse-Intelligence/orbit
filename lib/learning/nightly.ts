@@ -29,6 +29,7 @@ export type UnitResult = {
   tidyError?: string;
   sorted?: number;
   sortError?: string;
+  more?: boolean;
 };
 type Options = { deadline: number; fetchImpl?: typeof fetch; now?: Date };
 
@@ -36,10 +37,12 @@ function businessName(actor: UserActor) {
   return actor.workspaceName.trim() || "the business";
 }
 
-const UNIT_MIN_MS = 25_000;
 const FIRST_LOOKBACK_MS = 7 * 86_400_000;
 const STALE_RUN_MS = 10 * 60_000;
-const AI_TOKENS = 6_000;
+const UNIT_MIN_MS = 90_000;
+const AI_TOKENS = 32_000;
+const AI_TIMEOUT_MS = 120_000;
+const MARKET_BATCH = 40;
 const MARKET_FINAL_HOUR = 3;
 const BRIEF_STALLED_DAYS = 7;
 const BRIEF_STALLED_LIMIT = 8;
@@ -148,7 +151,7 @@ async function askForOps(actor: UserActor, system: string, material: string, opt
     user: material,
     schema: OPS,
     maxTokens: AI_TOKENS,
-    timeoutMs: 60_000,
+    timeoutMs: AI_TIMEOUT_MS,
     deadline: options.deadline,
     fetchImpl: options.fetchImpl,
   });
@@ -424,10 +427,12 @@ async function learnBusiness(actor: UserActor, since: Date, options: Options): P
   return applyOps(actor, "business", ops, existing, companyIds, businessBasis(lines));
 }
 
-async function learnMarket(actor: UserActor, options: Options): Promise<UnitResult> {
+async function learnMarketBatch(actor: UserActor, options: Options): Promise<UnitResult> {
   const gathered = await withActor(actor, async (db) => {
-    const notes = await db.query<Parameters<typeof mapNote>[0]>(`${NOTE_SELECT} where n.workspace_id = $1 and n.processed_at is null order by n.created_at limit 80`, [actor.workspaceId]);
+    const notes = await db.query<Parameters<typeof mapNote>[0]>(`${NOTE_SELECT} where n.workspace_id = $1 and n.processed_at is null order by n.created_at, n.id limit ${MARKET_BATCH + 1}`, [actor.workspaceId]);
     const watch = await db.query<{ kind: string; label: string; notes: string | null }>("select kind, label, notes from crm.watchlist where workspace_id = $1 order by kind, label limit 100", [actor.workspaceId]);
+    const more = notes.rows.length > MARKET_BATCH;
+    notes.rows.splice(MARKET_BATCH);
     const abouts = [...new Set(notes.rows.map((row) => row.about?.toLowerCase().trim()).filter((value): value is string => Boolean(value)))];
     const linked = [...new Set(notes.rows.map((row) => row.company_id).filter((value): value is string => Boolean(value)))];
     const companies = abouts.length || linked.length
@@ -441,7 +446,7 @@ async function learnMarket(actor: UserActor, options: Options): Promise<UnitResu
       [actor.workspaceId],
     );
     await db.query("delete from crm.market_notes where workspace_id = $1 and processed_at < now() - interval '90 days'", [actor.workspaceId]);
-    return { notes: notes.rows.map(mapNote), watch: watch.rows, companies: companies.rows };
+    return { notes: notes.rows.map(mapNote), more, watch: watch.rows, companies: companies.rows };
   });
   if (!gathered.notes.length) return { skipped: "No new market notes." };
   const companyIds = new Set(gathered.companies.map((row) => row.id));
@@ -470,7 +475,21 @@ async function learnMarket(actor: UserActor, options: Options): Promise<UnitResu
   );
   const result = await applyOps(actor, "market", ops, existing, companyIds);
   await withActor(actor, (db) => db.query("update crm.market_notes set processed_at = now() where id = any($1::uuid[])", [gathered.notes.map((note) => note.id)]));
-  return result;
+  return { ...result, ...(gathered.more ? { more: true } : {}) };
+}
+
+async function learnMarket(actor: UserActor, options: UnitOptions): Promise<UnitResult> {
+  let total = await learnMarketBatch(actor, options);
+  while (total.more && options.trigger === "nightly" && options.deadline - Date.now() > UNIT_MIN_MS) {
+    const next = await learnMarketBatch(actor, options).catch((error) => {
+      console.error("Learning from more market notes failed", error instanceof Error ? error.message : error);
+      return null;
+    });
+    if (!next) break;
+    const sum = (key: "added" | "updated" | "archived") => (total[key] ?? 0) + (next[key] ?? 0);
+    total = { added: sum("added"), updated: sum("updated"), archived: sum("archived"), ...(next.more ? { more: true } : {}) };
+  }
+  return total;
 }
 
 const BRIEF = z.object({
@@ -641,7 +660,7 @@ async function writtenBrief(
     user: material,
     schema: BRIEF,
     maxTokens: AI_TOKENS,
-    timeoutMs: 60_000,
+    timeoutMs: AI_TIMEOUT_MS,
     deadline: options.deadline,
     fetchImpl: options.fetchImpl,
   });
@@ -701,7 +720,7 @@ async function tidyScope(actor: UserActor, scope: MemoryScope, options: Options)
       user: `NOTES (newest first):\n${listed.map((row) => `- id ${row.id} [${row.kind}, ${row.confidence}, ${shortDate(row.updated_at)}${row.pinned ? ", pinned" : ""}${row.origin !== "learning" ? ", written by the user" : ""}${personal ? whereTag(actor, row) : ""}] ${row.title}: ${clip(row.body, windowShare(listed.length))}`).join("\n")}`,
       schema: TIDY,
       maxTokens: AI_TOKENS,
-      timeoutMs: 60_000,
+      timeoutMs: AI_TIMEOUT_MS,
       deadline: options.deadline,
       fetchImpl: options.fetchImpl,
     });
@@ -790,7 +809,7 @@ async function unitState(actor: UserActor, kind: LearningKind, day: string, now:
        order by started_at desc limit 20`,
       [actor.workspaceId, kind, kind === "personal" || kind === "brief" ? actor.userId : null, day],
     );
-    const waitingForNotes = (row: { summary: UnitResult | null; hour: number }) => kind === "market" && Boolean(row.summary?.skipped) && row.hour < MARKET_FINAL_HOUR;
+    const waitingForNotes = (row: { summary: UnitResult | null; hour: number }) => kind === "market" && Boolean(row.summary?.skipped || row.summary?.more) && row.hour < MARKET_FINAL_HOUR;
     if (result.rows.some((row) => row.status === "done" && !waitingForNotes(row))) return "done";
     if (result.rows.some((row) => row.status === "running" && now.getTime() - row.started_at.getTime() < STALE_RUN_MS)) return "running";
     if (result.rows.filter((row) => row.status === "failed").length >= 2) return "failing";
@@ -802,7 +821,6 @@ type UnitOptions = Options & { trigger: "nightly" | "manual"; rebuildBrief?: boo
 
 const SORT = z.object({ notes: z.array(z.object({ id: z.string(), allWorkspaces: z.boolean() })) });
 const SORT_BATCH = 60;
-const SORT_TOKENS = SORT_BATCH * 60 + 1_000;
 
 export async function sortPersonalMemories(actor: UserActor, options: Options): Promise<{ sorted: number }> {
   const gathered = await withActor(actor, async (db) => {
@@ -841,8 +859,8 @@ export async function sortPersonalMemories(actor: UserActor, options: Options): 
       `NOTES:\n${gathered.notes.map((row) => `- id ${row.id} [${row.kind}, learned in ${names.get(row.workspace_id) ?? "the business"}] ${row.title}: ${clip(row.body, windowShare(gathered.notes.length))}`).join("\n")}`,
     ].join("\n\n"),
     schema: SORT,
-    maxTokens: SORT_TOKENS,
-    timeoutMs: 45_000,
+    maxTokens: AI_TOKENS,
+    timeoutMs: AI_TIMEOUT_MS,
     deadline: options.deadline,
     fetchImpl: options.fetchImpl,
   });
