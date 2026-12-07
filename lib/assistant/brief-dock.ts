@@ -23,3 +23,9 @@ export function offersCloseThose(state: { messages: { role: string; suggestsTask
   const shown = state.messages.filter((message) => !message.waiting);
   return shown.length > 0 && shown.every((message) => message.role !== "user") && shown.some((message) => message.suggestsClosing === true);
 }
+
+export function offersDraftThose(state: { messages: { role: string; suggestsDrafts?: boolean; waiting?: boolean }[]; busy: boolean; working: boolean }) {
+  if (state.busy || state.working) return false;
+  const shown = state.messages.filter((message) => !message.waiting);
+  return shown.length > 0 && shown.every((message) => message.role !== "user") && shown.some((message) => message.suggestsDrafts === true);
+}

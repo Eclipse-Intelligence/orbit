@@ -10,14 +10,17 @@ import { completeJson, MODEL_WINDOW_CHARS, windowShare } from "@/lib/llm";
 import { businessNamesInDb, insertMemory, lessTrusted, mayApplyEverywhere, reviseMemory, searchTerms, visibleMemorySql, type Memory, type MemoryScope, type NoteOrigin } from "@/lib/learning/memories";
 import { mapNote, NOTE_SELECT } from "@/lib/learning/market";
 import { stalledDealsInDb, type StalledDeal } from "@/lib/crm/pipeline-history";
-import { DUE_HEADING, LOOKS_DONE_HEADING, markdownText, QUIET_HEADING, SUGGESTED_TASK } from "@/lib/learning/brief-format";
+import { DUE_HEADING, LOOKS_DONE_HEADING, markdownText, QUIET_HEADING, SUGGESTED_TASK, WORTH_SENDING_HEADING } from "@/lib/learning/brief-format";
 import { looksDoneBriefWhat } from "@/lib/crm/task-done-text";
 import { dayWindow } from "@/lib/time";
 import { noSensitivePeopleSql, notSensitiveThreadSql, sensitiveAddress } from "@/lib/mail/relevance";
 import { researchMail } from "@/lib/mail/subscriptions";
+import { contactHref } from "@/lib/crm/hrefs";
+import { runReading, worthSendingInDb, type WorthSending } from "@/lib/worth-sending/engine";
 import { writingStyle } from "@/lib/writing-style";
 
 export type LearningKind = "personal" | "business" | "market" | "brief";
+type UnitKind = LearningKind | "reading";
 export type UnitResult = {
   added?: number;
   updated?: number;
@@ -29,6 +32,9 @@ export type UnitResult = {
   tidyError?: string;
   sorted?: number;
   sortError?: string;
+  read?: number;
+  found?: number;
+  more?: boolean;
 };
 type Options = { deadline: number; fetchImpl?: typeof fetch; now?: Date };
 
@@ -40,7 +46,7 @@ const UNIT_MIN_MS = 25_000;
 const FIRST_LOOKBACK_MS = 7 * 86_400_000;
 const STALE_RUN_MS = 10 * 60_000;
 const AI_TOKENS = 6_000;
-const MARKET_FINAL_HOUR = 3;
+const FINAL_HOUR = 3;
 const BRIEF_STALLED_DAYS = 7;
 const BRIEF_STALLED_LIMIT = 8;
 const BRIEF_TASK_LIMIT = 10;
@@ -559,6 +565,30 @@ function quietSection(stalled: StalledDeal[], suggested: Map<string, string>) {
   return [`### ${QUIET_HEADING}`, ...lines].join("\n");
 }
 
+const SOURCE_LABELS: Record<WorthSending["sourceKind"], (when: string) => string> = {
+  readwise: (when) => `your Readwise highlight${when ? ` from ${when}` : ""}`,
+  recall: () => "saved in Recall",
+  knowledge: () => "in Knowledge",
+  newsletter: (when) => `a newsletter you got${when ? ` on ${when}` : ""}`,
+  website: () => "on your website",
+};
+
+export function worthSendingSection(matches: WorthSending[], quiet: Map<string, number>) {
+  if (!matches.length) return "";
+  const lines = matches.flatMap((match) => {
+    const days = quiet.get(match.opportunityId);
+    const details = [match.companyName ? markdownText(match.companyName) : "", match.stageName ? markdownText(match.stageName) : "", days ? `quiet ${days} days` : ""].filter(Boolean).join(", ");
+    const title = markdownText(match.sourceTitle);
+    const source = match.sourceUrl ? `[${title}](${match.sourceUrl.replace(/\(/g, "%28").replace(/\)/g, "%29")})` : title;
+    return [
+      `- [${markdownText(match.name)}](${contactHref(match.contactId)})${details ? ` (${details})` : ""}`,
+      `  - ${match.saidIn === "call" ? "On the call on" : "By email on"} ${shortDate(match.saidAt)}: “${markdownText(match.quote)}”`,
+      `  - ${source}, ${SOURCE_LABELS[match.sourceKind](match.sourceAt ? shortDate(match.sourceAt) : "")}. ${markdownText(match.why)}`,
+    ];
+  });
+  return [`### ${WORTH_SENDING_HEADING}`, ...lines].join("\n");
+}
+
 async function writeBrief(actor: UserActor, since: Date, options: Options & { day: string }): Promise<UnitResult> {
   const now = options.now ?? new Date();
   const gathered = await withActor(actor, async (db) => {
@@ -569,10 +599,14 @@ async function writeBrief(actor: UserActor, since: Date, options: Options & { da
        order by (kind = 'signal') desc, updated_at desc limit 30`,
       [actor.workspaceId, since, actor.userId],
     );
-    const stalled = await stalledDealsInDb(db, actor, { days: BRIEF_STALLED_DAYS, forMember: actor.userId, limit: BRIEF_STALLED_LIMIT, now });
+    const worth = await worthSendingInDb(db, actor, options.day);
+    const matched = new Set(worth.map((match) => match.opportunityId));
+    const quiet = await stalledDealsInDb(db, actor, { days: BRIEF_STALLED_DAYS, forMember: actor.userId, limit: matched.size ? null : BRIEF_STALLED_LIMIT, now });
+    const quietDays = new Map(quiet.map((deal) => [deal.opportunityId, deal.daysQuiet]));
+    const stalled = quiet.filter((deal) => !matched.has(deal.opportunityId)).slice(0, BRIEF_STALLED_LIMIT);
     const due = await dueTasksInDb(db, actor, now);
     const looksDone = await looksDoneTasksInDb(db, actor);
-    return { notes: notes.rows.map(mapNote), learned: learned.rows, stalled, due, looksDone };
+    return { notes: notes.rows.map(mapNote), learned: learned.rows, stalled, due, looksDone, worth, quietDays };
   });
   const hours = Math.min(72, Math.max(1, Math.ceil((now.getTime() - since.getTime()) / 3_600_000)));
   const workspaceIds = await workspaceActors(actor)
@@ -583,15 +617,16 @@ async function writeBrief(actor: UserActor, since: Date, options: Options & { da
     return [];
   });
   const needsWriting = gathered.notes.length > 0 || gathered.learned.length > 0 || gathered.stalled.length > 0 || research.length > 0;
-  if (!needsWriting && !gathered.due.tasks.length && !gathered.looksDone.tasks.length) return { skipped: "Nothing new for a brief." };
+  const listed = gathered.due.tasks.length > 0 || gathered.looksDone.tasks.length > 0 || gathered.worth.length > 0;
+  if (!needsWriting && !listed) return { skipped: "Nothing new for a brief." };
   const written = needsWriting
     ? await writtenBrief(actor, { ...gathered, research }, options).catch((error) => {
-        if (!gathered.due.tasks.length && !gathered.stalled.length && !gathered.looksDone.tasks.length) throw error;
+        if (!listed && !gathered.stalled.length) throw error;
         console.error("Writing the brief failed", error instanceof Error ? error.message : error);
         return { brief: "", suggestions: new Map<string, string>() };
       })
     : { brief: "", suggestions: new Map<string, string>() };
-  const body = wholeLines([dueSection(gathered.due), looksDoneSection(gathered.looksDone, now), quietSection(gathered.stalled, written.suggestions), written.brief].filter(Boolean).join("\n\n"), BRIEF_MAX_CHARS);
+  const body = wholeLines([dueSection(gathered.due), looksDoneSection(gathered.looksDone, now), worthSendingSection(gathered.worth, gathered.quietDays), quietSection(gathered.stalled, written.suggestions), written.brief].filter(Boolean).join("\n\n"), BRIEF_MAX_CHARS);
   if (!body) return { skipped: "The brief came back empty." };
   await withActor(actor, (db) =>
     db.query(
@@ -754,7 +789,7 @@ async function tidyScope(actor: UserActor, scope: MemoryScope, options: Options)
   return { merged, retired: retired + capped };
 }
 
-async function withTidy(actor: UserActor, kind: LearningKind, result: UnitResult, options: Options & { trigger: "nightly" | "manual" }): Promise<UnitResult> {
+async function withTidy(actor: UserActor, kind: UnitKind, result: UnitResult, options: Options & { trigger: "nightly" | "manual" }): Promise<UnitResult> {
   const scopes: MemoryScope[] = kind === "personal" ? ["personal"] : kind === "business" ? ["business", "market"] : [];
   if (options.trigger !== "nightly" || !scopes.length || !isTidyDay(options.now ?? new Date())) return result;
   try {
@@ -770,28 +805,33 @@ async function withTidy(actor: UserActor, kind: LearningKind, result: UnitResult
   }
 }
 
-async function lastDone(actor: UserActor, kind: LearningKind, beforeDay: string | null = null) {
+function ownUnit(kind: UnitKind) {
+  return kind === "personal" || kind === "brief" || kind === "reading";
+}
+
+async function lastDone(actor: UserActor, kind: UnitKind, beforeDay: string | null = null) {
   return withActor(actor, async (db) => {
     const result = await db.query<{ finished_at: Date }>(
       `select finished_at from crm.learning_runs where workspace_id = $1 and kind = $2 and status = 'done' and ($3::uuid is null or user_id = $3)
          and ($4::date is null or (finished_at at time zone 'Europe/London')::date < $4::date)
        order by finished_at desc limit 1`,
-      [actor.workspaceId, kind, kind === "personal" || kind === "brief" ? actor.userId : null, beforeDay],
+      [actor.workspaceId, kind, ownUnit(kind) ? actor.userId : null, beforeDay],
     );
     return result.rows[0]?.finished_at ?? null;
   });
 }
 
-async function unitState(actor: UserActor, kind: LearningKind, day: string, now: Date) {
+async function unitState(actor: UserActor, kind: UnitKind, day: string, now: Date) {
   return withActor(actor, async (db) => {
     const result = await db.query<{ status: string; started_at: Date; summary: UnitResult | null; hour: number }>(
       `select status, started_at, summary, extract(hour from started_at at time zone 'Europe/London')::int as hour from crm.learning_runs
        where workspace_id = $1 and kind = $2 and ($3::uuid is null or user_id = $3) and (started_at at time zone 'Europe/London')::date = $4::date
        order by started_at desc limit 20`,
-      [actor.workspaceId, kind, kind === "personal" || kind === "brief" ? actor.userId : null, day],
+      [actor.workspaceId, kind, ownUnit(kind) ? actor.userId : null, day],
     );
-    const waitingForNotes = (row: { summary: UnitResult | null; hour: number }) => kind === "market" && Boolean(row.summary?.skipped) && row.hour < MARKET_FINAL_HOUR;
-    if (result.rows.some((row) => row.status === "done" && !waitingForNotes(row))) return "done";
+    const unfinished = (row: { summary: UnitResult | null; hour: number }) =>
+      ((kind === "market" && Boolean(row.summary?.skipped)) || (kind === "reading" && row.summary?.more === true)) && row.hour < FINAL_HOUR;
+    if (result.rows.some((row) => row.status === "done" && !unfinished(row))) return "done";
     if (result.rows.some((row) => row.status === "running" && now.getTime() - row.started_at.getTime() < STALE_RUN_MS)) return "running";
     if (result.rows.filter((row) => row.status === "failed").length >= 2) return "failing";
     return "todo";
@@ -866,9 +906,9 @@ async function sortedFirst(actor: UserActor, options: Options): Promise<Pick<Uni
   }
 }
 
-export async function runUnit(actor: UserActor, kind: LearningKind, options: UnitOptions): Promise<UnitResult & { error?: string }> {
+export async function runUnit(actor: UserActor, kind: UnitKind, options: UnitOptions): Promise<UnitResult & { error?: string }> {
   const now = options.now ?? new Date();
-  const owner = kind === "personal" || kind === "brief" ? actor.userId : null;
+  const owner = ownUnit(kind) ? actor.userId : null;
   const run = await withActor(actor, async (db) =>
     (
       await db.query<{ id: string }>("insert into crm.learning_runs (workspace_id, user_id, kind, trigger, started_at) values ($1, $2, $3, $4, $5) returning id", [
@@ -891,6 +931,8 @@ export async function runUnit(actor: UserActor, kind: LearningKind, options: Uni
           ? await learnBusiness(actor, since, options)
           : kind === "market"
             ? await learnMarket(actor, options)
+            : kind === "reading"
+              ? await runReading(actor, { deadline: options.deadline, fetchImpl: options.fetchImpl, now, day: londonDay(now) })
             : await writeBrief(actor, since, { ...options, day: londonDay(now) });
     const result = { ...learned, ...sorting };
     const finished = await withTidy(actor, kind, result, { ...options, now });
@@ -915,17 +957,18 @@ export async function runNightlyLearning(options: Options) {
     list.push(memberActor(row));
     workspaces.set(row.workspace_id, list);
   }
-  const report: { workspaceId: string; userId?: string; kind: LearningKind; result: UnitResult & { error?: string } }[] = [];
+  const report: { workspaceId: string; userId?: string; kind: UnitKind; result: UnitResult & { error?: string } }[] = [];
   for (const [workspaceId, members] of workspaces) {
     const owner = members[0];
     const shared: [LearningKind, UserActor][] = [
       ["business", owner],
       ["market", owner],
     ];
-    const units: [LearningKind, UserActor][] = [
+    const units: [UnitKind, UserActor][] = [
       ...shared,
       ...members.map((member): [LearningKind, UserActor] => ["personal", member]),
-      ...members.map((member): [LearningKind, UserActor] => ["brief", member]),
+      ...members.map((member): [UnitKind, UserActor] => ["reading", member]),
+      ...members.map((member): [UnitKind, UserActor] => ["brief", member]),
     ];
     for (const [kind, actor] of units) {
       if (options.deadline - Date.now() < UNIT_MIN_MS) return { day, report, stopped: "Out of time for this run." };
@@ -933,9 +976,10 @@ export async function runNightlyLearning(options: Options) {
       if (state !== "todo") continue;
       if (kind === "brief") {
         const sharedStates = await Promise.all(shared.map(([sharedKind, sharedActor]) => unitState(sharedActor, sharedKind, day, now)));
-        if (sharedStates.some((value) => value === "todo" || value === "running")) continue;
+        const reading = await unitState(actor, "reading", day, now);
+        if ([...sharedStates, reading].some((value) => value === "todo" || value === "running")) continue;
       }
-      report.push({ workspaceId, userId: kind === "personal" || kind === "brief" ? actor.userId : undefined, kind, result: await runUnit(actor, kind, { ...options, now, trigger: "nightly" }) });
+      report.push({ workspaceId, userId: ownUnit(kind) ? actor.userId : undefined, kind, result: await runUnit(actor, kind, { ...options, now, trigger: "nightly" }) });
     }
   }
   return { day, report };

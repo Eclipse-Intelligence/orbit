@@ -53,8 +53,8 @@ import { SETTINGS_PATHS } from "@/lib/settings-nav";
 import { pageHref, TEAM_HREF } from "@/lib/docs/routes";
 import type { DocDiffLine } from "@/lib/docs/types";
 import type { UnreadBrief } from "@/lib/learning/nightly";
-import { briefKey, offersCloseThose, offersCreateThose, opensBriefOnExpand, pendingBrief as unhandledBrief } from "@/lib/assistant/brief-dock";
-import { CLOSE_THOSE, CREATE_THOSE } from "@/lib/learning/brief-format";
+import { briefKey, offersCloseThose, offersCreateThose, offersDraftThose, opensBriefOnExpand, pendingBrief as unhandledBrief } from "@/lib/assistant/brief-dock";
+import { CLOSE_THOSE, CREATE_THOSE, DRAFT_THOSE } from "@/lib/learning/brief-format";
 import { companyHref, contactHref } from "@/lib/crm/hrefs";
 import { encodeMentions, liveMentions, splitMentions, type Mention } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
@@ -1707,11 +1707,16 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                   <ToolTrail key={item.key} tools={item.tools} />
                 ),
               )}
-              {(offersCloseThose({ messages, busy, working: Boolean(working) }) || offersCreateThose({ messages, busy, working: Boolean(working) })) && (
+              {(offersCloseThose({ messages, busy, working: Boolean(working) }) || offersDraftThose({ messages, busy, working: Boolean(working) }) || offersCreateThose({ messages, busy, working: Boolean(working) })) && (
                 <div className="flex flex-wrap gap-2">
                   {offersCloseThose({ messages, busy, working: Boolean(working) }) && (
                     <Button variant="secondary" size="sm" className="hit" onClick={() => sendPrompt(CLOSE_THOSE)}>
                       {CLOSE_THOSE}
+                    </Button>
+                  )}
+                  {offersDraftThose({ messages, busy, working: Boolean(working) }) && (
+                    <Button variant="secondary" size="sm" className="hit" onClick={() => sendPrompt(DRAFT_THOSE)}>
+                      {DRAFT_THOSE}
                     </Button>
                   )}
                   {offersCreateThose({ messages, busy, working: Boolean(working) }) && (
