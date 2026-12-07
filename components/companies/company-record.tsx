@@ -45,7 +45,8 @@ import type { Company, CompanyContext, CompanyWrite, EmailRead, Member, TagCount
 import type { EnrichmentAvailability } from "@/lib/enrichment/settings";
 import type { WorkspaceRef } from "@/lib/crm/workspaces";
 import type { CompanyFit } from "@/lib/enrichment/web-checks";
-import CompanyAiFields from "@/components/ai-fields/company-ai-fields";
+import RecordAiFields from "@/components/ai-fields/record-ai-fields";
+import { AnswerFocusProvider } from "@/components/ai-fields/conversation-link";
 import type { AiAnswer, AiField } from "@/lib/ai-fields/types";
 import { cn } from "@/lib/utils";
 
@@ -224,214 +225,217 @@ export default function CompanyRecord({
           </div>
         }
       />
-      <RecordLayout
-        activityCount={context.timeline.length}
-        summary={
-          <>
-            <div
-              style={brandColor ? ({ "--brand": brandColor } as CSSProperties) : undefined}
-              className={cn(
-                "relative flex flex-col shadow-[inset_0_-1px_0_var(--border)]",
-                brandColor && "bg-[linear-gradient(160deg,color-mix(in_srgb,var(--brand)_26%,transparent)_0%,transparent_55%)]",
-              )}
-            >
-              {company.brand?.backdropUrl && (
-                <Asset
-                  type="image"
-                  src={company.brand.backdropUrl}
-                  alt=""
-                  width={4}
-                  height={1}
-                  sizes="(min-width: 1024px) 480px, 100vw"
-                  unoptimized
-                  className="h-20 w-full opacity-70 [mask-image:linear-gradient(to_bottom,black,transparent)]"
-                />
-              )}
-              <div className="flex items-start gap-3 p-5">
-              <span className="bg-muted flex size-[50px] shrink-0 items-center justify-center overflow-hidden rounded-[12.5px] shadow-[0px_6.25px_6.25px_0px_rgba(15,15,15,0.24),0px_0px_0px_1.563px_#232323]">
-                <CompanyLogo
-                  company={company}
-                  clientId={enrichment.logoClientId}
-                  sizes="50px"
-                  className="size-full rounded-none outline-0"
-                  fallback={
-                    <span aria-hidden className="h2-style text-soft">
-                      {company.name.slice(0, 1).toUpperCase()}
-                    </span>
-                  }
-                />
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col gap-2 pt-1">
-                <h2 className="truncate leading-6">{company.name}</h2>
-                {company.brand?.slogan && <p className="caption-style text-soft leading-[1.4]">{company.brand.slogan}</p>}
-                <span className="caption-style text-soft flex flex-wrap items-center gap-x-2 gap-y-1">
-                  {company.domain && (
-                    <a
-                      href={externalUrl(company.domain)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline decoration-white/35 underline-offset-[3px] hover:decoration-current"
-                    >
-                      {company.domain}
-                    </a>
-                  )}
-                  <span className="text-subtle">
-                    {company.archivedAt
-                      ? `Archived ${formatDate(company.archivedAt)}`
-                      : `Updated ${formatDate(company.updatedAt)}`}
-                  </span>
+      <AnswerFocusProvider answers={aiAnswers} timeline={context.timeline}>
+        <RecordLayout
+          activityCount={context.timeline.length}
+          summary={
+            <>
+              <div
+                style={brandColor ? ({ "--brand": brandColor } as CSSProperties) : undefined}
+                className={cn(
+                  "relative flex flex-col shadow-[inset_0_-1px_0_var(--border)]",
+                  brandColor && "bg-[linear-gradient(160deg,color-mix(in_srgb,var(--brand)_26%,transparent)_0%,transparent_55%)]",
+                )}
+              >
+                {company.brand?.backdropUrl && (
+                  <Asset
+                    type="image"
+                    src={company.brand.backdropUrl}
+                    alt=""
+                    width={4}
+                    height={1}
+                    sizes="(min-width: 1024px) 480px, 100vw"
+                    unoptimized
+                    className="h-20 w-full opacity-70 [mask-image:linear-gradient(to_bottom,black,transparent)]"
+                  />
+                )}
+                <div className="flex items-start gap-3 p-5">
+                <span className="bg-muted flex size-[50px] shrink-0 items-center justify-center overflow-hidden rounded-[12.5px] shadow-[0px_6.25px_6.25px_0px_rgba(15,15,15,0.24),0px_0px_0px_1.563px_#232323]">
+                  <CompanyLogo
+                    company={company}
+                    clientId={enrichment.logoClientId}
+                    sizes="50px"
+                    className="size-full rounded-none outline-0"
+                    fallback={
+                      <span aria-hidden className="h2-style text-soft">
+                        {company.name.slice(0, 1).toUpperCase()}
+                      </span>
+                    }
+                  />
                 </span>
-                <SocialLinks socials={company.brand?.socials ?? []} fallbackLinkedin={company.linkedinUrl} />
-                <RecordTags
-                  kind="company"
-                  id={company.id}
-                  tags={company.tags}
-                  suggestions={tags}
-                />
-              </div>
-              </div>
-            </div>
-
-            {archiveError && (
-              <p role="alert" className="caption-style text-danger px-5 pt-4">
-                {archiveError}
-              </p>
-            )}
-          </>
-        }
-        details={
-          <>
-            <CompanyHealth company={company} />
-
-            <CompanyAiFields
-              companyId={company.id}
-              fields={aiFields}
-              answers={aiAnswers}
-              fit={fit}
-              canAdmin={viewer.role === "owner" || viewer.role === "admin"}
-              archived={Boolean(company.archivedAt)}
-            />
-
-            {editing ? (
-              <CompanyEditor
-                key={company.id}
-                company={company}
-                members={members}
-                onSaved={saved}
-                onCancel={() => setEditing(false)}
-              />
-            ) : (
-              <DetailSection title="Details">
-                <DetailList>
-                  <InlineField label="Domain" value={company.domain ?? ""} onSave={(value) => patch({ domain: value || null })} />
-                  <InlineField
-                    label="Website"
-                    value={company.website ?? ""}
-                    display={company.website ? bareUrl(company.website) : undefined}
-                    accessory={company.website ? <OpenLink href={externalUrl(company.website)} label="Open website" /> : null}
-                    onSave={(value) => patch({ website: value || null })}
-                  />
-                  <Detail label="Lifecycle">
-                    <LifecyclePicker
-                      value={company.lifecycle}
-                      disabled={Boolean(company.archivedAt)}
-                      onChange={(value) => void changeLifecycle(value)}
-                      trigger={
-                        <button
-                          type="button"
-                          aria-label={`Lifecycle: ${lifecycleLabel(company.lifecycle)}. Change`}
-                          className="focus-visible:ring-ring/60 cursor-pointer rounded-lg outline-none focus-visible:ring-2 disabled:cursor-default"
-                        >
-                          <RecordTag label={lifecycleLabel(company.lifecycle)} base={lifecycleTagBase(company.lifecycle)} />
-                        </button>
-                      }
-                    />
-                    {lifecycleError && (
-                      <p role="alert" className="caption-style text-danger mt-1">
-                        {lifecycleError}
-                      </p>
-                    )}
-                  </Detail>
-                  <InlineField label="Industry" value={company.industry ?? ""} onSave={(value) => patch({ industry: value || null })} />
-                  {company.brand && company.brand.industries.length > 0 && (
-                    <Detail label="Sectors">{sectorLabel(company.brand.industries)}</Detail>
-                  )}
-                  <InlineField label="Size" value={company.sizeCategory ?? ""} onSave={(value) => patch({ sizeCategory: value || null })} />
-                  {company.brand?.employees && <Detail label="Employees">{employeesLabel(company.brand.employees)}</Detail>}
-                  <InlineField
-                    label="LinkedIn"
-                    value={company.linkedinUrl ?? ""}
-                    display={company.linkedinUrl ? bareUrl(company.linkedinUrl) : undefined}
-                    accessory={company.linkedinUrl ? <OpenLink href={externalUrl(company.linkedinUrl)} label="Open LinkedIn" /> : null}
-                    onSave={(value) => patch({ linkedinUrl: value || null })}
-                  />
-                  <InlineField label="Phone" value={company.phone ?? ""} onSave={(value) => patch({ phone: value || null })} />
-                  {company.brand?.email && (
-                    <Detail label="Email">
-                      <a href={`mailto:${company.brand.email}`} className="block truncate hover:underline">
-                        {company.brand.email}
+                <div className="flex min-w-0 flex-1 flex-col gap-2 pt-1">
+                  <h2 className="truncate leading-6">{company.name}</h2>
+                  {company.brand?.slogan && <p className="caption-style text-soft leading-[1.4]">{company.brand.slogan}</p>}
+                  <span className="caption-style text-soft flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {company.domain && (
+                      <a
+                        href={externalUrl(company.domain)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline decoration-white/35 underline-offset-[3px] hover:decoration-current"
+                      >
+                        {company.domain}
                       </a>
-                    </Detail>
-                  )}
-                  <InlineField label="Address" value={company.address ?? ""} onSave={(value) => patch({ address: value || null })} />
-                  {company.brand?.stock && (
-                    <Detail label="Stock">{[company.brand.stock.ticker, company.brand.stock.exchange].filter(Boolean).join(" · ")}</Detail>
-                  )}
-                  {company.brand && Object.keys(company.brand.links).length > 0 && (
-                    <Detail label="Links">
-                      <QuickLinks links={company.brand.links} />
-                    </Detail>
-                  )}
-                  <InlineField
-                    label="Owner"
-                    type="select"
-                    value={company.ownerId ?? ""}
-                    display={company.ownerName ?? undefined}
-                    options={[{ value: "", label: "Unassigned" }, ...members.map((member) => ({ value: member.id, label: member.name }))]}
-                    emptyLabel="Unassigned"
-                    onSave={(value) => patch({ ownerId: value || null })}
+                    )}
+                    <span className="text-subtle">
+                      {company.archivedAt
+                        ? `Archived ${formatDate(company.archivedAt)}`
+                        : `Updated ${formatDate(company.updatedAt)}`}
+                    </span>
+                  </span>
+                  <SocialLinks socials={company.brand?.socials ?? []} fallbackLinkedin={company.linkedinUrl} />
+                  <RecordTags
+                    kind="company"
+                    id={company.id}
+                    tags={company.tags}
+                    suggestions={tags}
                   />
-                  <InlineField label="Source" value={company.source ?? ""} onSave={(value) => patch({ source: value || null })} />
-                </DetailList>
-                {enrichment.company && (company.domain || company.website) && !company.archivedAt && (
-                  <CompanyEnrichButton companyId={company.id} enrichedAt={company.enrichedAt} />
-                )}
-                {company.description && (
-                  <div className="flex flex-col gap-2">
-                    <span className="caption-style text-subtle">Description</span>
-                    <p className="text-[14px] leading-5 whitespace-pre-wrap">
-                      {company.description}
-                    </p>
-                  </div>
-                )}
-              </DetailSection>
-            )}
+                </div>
+                </div>
+              </div>
 
-            <MeetingsCard meetings={meetings} />
+              {archiveError && (
+                <p role="alert" className="caption-style text-danger px-5 pt-4">
+                  {archiveError}
+                </p>
+              )}
+            </>
+          }
+          details={
+            <>
+              <CompanyHealth company={company} />
 
-            {!company.archivedAt && <ProposalsCard documents={proposals} company={{ id: company.id, name: company.name }} />}
+              <RecordAiFields
+                object="company"
+                recordId={company.id}
+                fields={aiFields}
+                answers={aiAnswers}
+                fit={fit}
+                canAdmin={viewer.role === "owner" || viewer.role === "admin"}
+                archived={Boolean(company.archivedAt)}
+              />
 
-            <RecordNotes record={{ kind: "company", id: company.id, name: company.name }} />
+              {editing ? (
+                <CompanyEditor
+                  key={company.id}
+                  company={company}
+                  members={members}
+                  onSaved={saved}
+                  onCancel={() => setEditing(false)}
+                />
+              ) : (
+                <DetailSection title="Details">
+                  <DetailList>
+                    <InlineField label="Domain" value={company.domain ?? ""} onSave={(value) => patch({ domain: value || null })} />
+                    <InlineField
+                      label="Website"
+                      value={company.website ?? ""}
+                      display={company.website ? bareUrl(company.website) : undefined}
+                      accessory={company.website ? <OpenLink href={externalUrl(company.website)} label="Open website" /> : null}
+                      onSave={(value) => patch({ website: value || null })}
+                    />
+                    <Detail label="Lifecycle">
+                      <LifecyclePicker
+                        value={company.lifecycle}
+                        disabled={Boolean(company.archivedAt)}
+                        onChange={(value) => void changeLifecycle(value)}
+                        trigger={
+                          <button
+                            type="button"
+                            aria-label={`Lifecycle: ${lifecycleLabel(company.lifecycle)}. Change`}
+                            className="focus-visible:ring-ring/60 cursor-pointer rounded-lg outline-none focus-visible:ring-2 disabled:cursor-default"
+                          >
+                            <RecordTag label={lifecycleLabel(company.lifecycle)} base={lifecycleTagBase(company.lifecycle)} />
+                          </button>
+                        }
+                      />
+                      {lifecycleError && (
+                        <p role="alert" className="caption-style text-danger mt-1">
+                          {lifecycleError}
+                        </p>
+                      )}
+                    </Detail>
+                    <InlineField label="Industry" value={company.industry ?? ""} onSave={(value) => patch({ industry: value || null })} />
+                    {company.brand && company.brand.industries.length > 0 && (
+                      <Detail label="Sectors">{sectorLabel(company.brand.industries)}</Detail>
+                    )}
+                    <InlineField label="Size" value={company.sizeCategory ?? ""} onSave={(value) => patch({ sizeCategory: value || null })} />
+                    {company.brand?.employees && <Detail label="Employees">{employeesLabel(company.brand.employees)}</Detail>}
+                    <InlineField
+                      label="LinkedIn"
+                      value={company.linkedinUrl ?? ""}
+                      display={company.linkedinUrl ? bareUrl(company.linkedinUrl) : undefined}
+                      accessory={company.linkedinUrl ? <OpenLink href={externalUrl(company.linkedinUrl)} label="Open LinkedIn" /> : null}
+                      onSave={(value) => patch({ linkedinUrl: value || null })}
+                    />
+                    <InlineField label="Phone" value={company.phone ?? ""} onSave={(value) => patch({ phone: value || null })} />
+                    {company.brand?.email && (
+                      <Detail label="Email">
+                        <a href={`mailto:${company.brand.email}`} className="block truncate hover:underline">
+                          {company.brand.email}
+                        </a>
+                      </Detail>
+                    )}
+                    <InlineField label="Address" value={company.address ?? ""} onSave={(value) => patch({ address: value || null })} />
+                    {company.brand?.stock && (
+                      <Detail label="Stock">{[company.brand.stock.ticker, company.brand.stock.exchange].filter(Boolean).join(" · ")}</Detail>
+                    )}
+                    {company.brand && Object.keys(company.brand.links).length > 0 && (
+                      <Detail label="Links">
+                        <QuickLinks links={company.brand.links} />
+                      </Detail>
+                    )}
+                    <InlineField
+                      label="Owner"
+                      type="select"
+                      value={company.ownerId ?? ""}
+                      display={company.ownerName ?? undefined}
+                      options={[{ value: "", label: "Unassigned" }, ...members.map((member) => ({ value: member.id, label: member.name }))]}
+                      emptyLabel="Unassigned"
+                      onSave={(value) => patch({ ownerId: value || null })}
+                    />
+                    <InlineField label="Source" value={company.source ?? ""} onSave={(value) => patch({ source: value || null })} />
+                  </DetailList>
+                  {enrichment.company && (company.domain || company.website) && !company.archivedAt && (
+                    <CompanyEnrichButton companyId={company.id} enrichedAt={company.enrichedAt} />
+                  )}
+                  {company.description && (
+                    <div className="flex flex-col gap-2">
+                      <span className="caption-style text-subtle">Description</span>
+                      <p className="text-[14px] leading-5 whitespace-pre-wrap">
+                        {company.description}
+                      </p>
+                    </div>
+                  )}
+                </DetailSection>
+              )}
 
-            {!company.archivedAt && <KnowledgePanel key={company.id} target={{ companyId: company.id }} initial={knowledge} />}
+              <MeetingsCard meetings={meetings} />
 
-            <RelationshipPanel context={context} clickup={clickup} findEmail={enrichment.email} viewerId={viewer.id} viewer={viewer} members={members} />
-          </>
-        }
-        activity={
-          <CompanyActivity
-            companyId={company.id}
-            companyName={company.name}
-            contacts={context.contacts}
-            timeline={context.timeline}
-            insights={context.insights}
-            reads={reads}
-            mailboxConnected={mailboxConnected}
-            viewerId={viewer.id}
-            viewerRole={viewer.role}
-          />
-        }
-      />
+              {!company.archivedAt && <ProposalsCard documents={proposals} company={{ id: company.id, name: company.name }} />}
+
+              <RecordNotes record={{ kind: "company", id: company.id, name: company.name }} />
+
+              {!company.archivedAt && <KnowledgePanel key={company.id} target={{ companyId: company.id }} initial={knowledge} />}
+
+              <RelationshipPanel context={context} clickup={clickup} findEmail={enrichment.email} viewerId={viewer.id} viewer={viewer} members={members} />
+            </>
+          }
+          activity={
+            <CompanyActivity
+              companyId={company.id}
+              companyName={company.name}
+              contacts={context.contacts}
+              timeline={context.timeline}
+              insights={context.insights}
+              reads={reads}
+              mailboxConnected={mailboxConnected}
+              viewerId={viewer.id}
+              viewerRole={viewer.role}
+            />
+          }
+        />
+      </AnswerFocusProvider>
     </section>
   );
 }

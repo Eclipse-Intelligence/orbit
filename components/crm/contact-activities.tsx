@@ -1,12 +1,13 @@
 "use client";
 
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Button, { buttonVariants } from "@/components/_ui/button";
 import HoldButton from "@/components/_ui/hold-button";
 import { archiveActivityAction } from "@/app/(crm)/records";
 import { EditActivityButton } from "@/components/crm/activity-editor";
 import CallInsightPanel from "@/components/crm/call-insight";
+import { QuotedText, useOnSourceFocus, useSourceFocus } from "@/components/crm/source-focus";
 import DetailSection from "@/components/companies/detail/detail-section";
 import { useShortcut } from "@/components/shortcuts/shortcuts-provider";
 import ActivityPad from "@/components/crm/activity-pad";
@@ -226,6 +227,10 @@ export function ActivityTimeline({
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [removed, setRemoved] = useState<string[]>([]);
+  useOnSourceFocus(({ activityId }) => {
+    setFilter("all");
+    setOpen((current) => ({ ...current, [activityId]: true }));
+  });
   const activities = removed.length ? given.filter((activity) => !removed.includes(activity.id)) : given;
   const counts = countKinds(activities);
   const active = counts[filter] > 0 ? filter : "all";
@@ -495,6 +500,12 @@ function ActivityRow({
   open: boolean;
   onToggle: () => void;
 }) {
+  const source = useSourceFocus().focus;
+  const focus = source?.activityId === activity.id ? source : null;
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (focus && !row.current?.querySelector("mark")) row.current?.scrollIntoView({ block: "start" });
+  }, [focus]);
   const kind = timelineKind(activity);
   const mark = kind ? MARKS[kind] : OTHER_MARK;
   const Icon = mark.icon;
@@ -514,7 +525,7 @@ function ActivityRow({
     !details.body && !details.attendees && !granola && !party && !read && !withPeople && !trail;
 
   return (
-    <li id={`activity-${activity.id}`} className="flex scroll-mt-10 flex-col">
+    <li ref={row} id={`activity-${activity.id}`} className="flex scroll-mt-10 flex-col">
       <Button
         variant="item"
         size="none"
@@ -599,7 +610,7 @@ function ActivityRow({
         )}
         {details.body && (
           <p className="text-[14px] leading-5 break-words whitespace-pre-wrap">
-            {details.body}
+            <QuotedText text={details.body} focus={insight ? null : focus} />
           </p>
         )}
         {granola && (

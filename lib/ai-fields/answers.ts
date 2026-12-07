@@ -2,10 +2,11 @@ import { getCompany, updateCompany } from "@/lib/crm/companies";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound, tooLong } from "@/lib/crm/errors";
 import { isUuid, recordAudit } from "@/lib/crm/mutate";
-import type { Actor, Provenance } from "@/lib/crm/types";
+import type { Actor, Provenance, UserActor } from "@/lib/crm/types";
+import { parseDateValue } from "@/lib/date-input";
 import type { Db } from "@/lib/db/pool";
-import { ANSWER_SQL, answerFor, rowValue, storedNumber, type AnswerRow } from "@/lib/ai-fields/cells";
-import { assertFieldAdmin, readField, readFields, scopeMembership, type StoredField } from "@/lib/ai-fields/fields";
+import { ANSWER_SQL, answerFor, answerSql, rowValue, storedNumber, type AnswerRow } from "@/lib/ai-fields/cells";
+import { answerTable, assertFieldAdmin, readField, readFields, scopeMembership, type StoredField } from "@/lib/ai-fields/fields";
 import { displayAiValue, sizeForStaff, type AiAnswer, type AiValue } from "@/lib/ai-fields/types";
 
 export const AI_FIELD_EVENT = "company.ai_field_changed";
@@ -69,21 +70,37 @@ export async function getCompanyAnswers(actor: Actor, companyId: string) {
   });
 }
 
-export async function getAnswer(actor: Actor, fieldId: string, companyId: string) {
-  if (!isUuid(fieldId) || !isUuid(companyId)) throw notFound("answer");
+export async function getOpportunityAnswers(actor: Actor, opportunityId: string) {
+  if (!isUuid(opportunityId)) return { fields: [], answers: [] as AiAnswer[] };
+  return withActor(actor, async (db) => {
+    const fields = await readFields(db, actor.workspaceId, "opportunity");
+    if (fields.length === 0) return { fields, answers: [] as AiAnswer[] };
+    const rows = await db.query<AnswerRow>(`${answerSql("opportunity")} where a.workspace_id = $1 and a.opportunity_id = $2`, [actor.workspaceId, opportunityId]);
+    const byField = new Map(rows.rows.map((row) => [row.field_id, row]));
+    return { fields, answers: fields.map((field) => answerFor(field, opportunityId, byField.get(field.id), true)) };
+  });
+}
+
+export async function getAnswer(actor: Actor, fieldId: string, recordId: string) {
+  if (!isUuid(fieldId) || !isUuid(recordId)) throw notFound("answer");
   return withActor(actor, async (db) => {
     const field = await readField(db, actor.workspaceId, fieldId);
     if (!field) throw notFound("AI field");
+    if (field.object === "opportunity") {
+      const found = await db.query<AnswerRow>(`${answerSql("opportunity")} where a.workspace_id = $1 and a.opportunity_id = $2 and a.field_id = $3`, [actor.workspaceId, recordId, fieldId]);
+      return { field, answer: answerFor(field, recordId, found.rows[0], true) };
+    }
+    const companyId = recordId;
     const scopes = await scopeMembership(db, actor.workspaceId, [field], [companyId]);
     const rows = await db.query<AnswerRow>(`${ANSWER_SQL} where a.workspace_id = $1 and a.company_id = $2 and a.field_id = $3`, [actor.workspaceId, companyId, fieldId]);
     return { field, answer: answerFor(field, companyId, rows.rows[0], scopes.get(fieldId)?.has(companyId) ?? false) };
   });
 }
 
-type ManualValue = { state: "answered" | "unknown"; bool: boolean | null; number: number | null; text: string | null; options: string[] | null };
+type ManualValue = { state: "answered" | "unknown"; bool: boolean | null; number: number | null; text: string | null; options: string[] | null; date: string | null };
 
 export function cleanManualValue(field: Pick<StoredField, "kind" | "options" | "multiple">, value: unknown): ManualValue {
-  const unknown: ManualValue = { state: "unknown", bool: null, number: null, text: null, options: null };
+  const unknown: ManualValue = { state: "unknown", bool: null, number: null, text: null, options: null, date: null };
   if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) return unknown;
   if (field.kind === "yes_no") {
     if (value === true || value === "yes") return { ...unknown, state: "answered", bool: true };
@@ -102,6 +119,11 @@ export function cleanManualValue(field: Pick<StoredField, "kind" | "options" | "
     if (text.length > 300) throw new CrmError("invalid_input", tooLong("the answer", 300), 400, { field: "value" });
     return { ...unknown, state: "answered", text };
   }
+  if (field.kind === "date") {
+    const date = String(value).trim();
+    if (!parseDateValue(date)) throw new CrmError("invalid_input", "Choose a date.", 400, { field: "value" });
+    return { ...unknown, state: "answered", date };
+  }
   const picked = (Array.isArray(value) ? value : [value]).map((item) => String(item).trim().toLowerCase()).filter(Boolean);
   const options = field.options.filter((option) => picked.includes(option.toLowerCase()));
   if (picked.length > 0 && options.length !== new Set(picked).size) throw new CrmError("invalid_input", "Choose from the AI field's options.", 400, { field: "value" });
@@ -115,12 +137,61 @@ function storedFromRow(row: AnswerRow | undefined): StoredValue {
   return { state: row.state, bool: row.value_bool, number: row.value_number, text: row.value_text, options: row.value_options, date: row.value_date };
 }
 
-export async function setManualAnswer(actor: Actor, fieldId: string, companyId: string, value: unknown) {
+async function lockConversationAnswer(db: Db, workspaceId: string, field: StoredField, recordId: string) {
+  const { record } = answerTable(field.object);
+  const owner = await db.query<{ company_id: string; status: string | null }>(
+    field.object === "opportunity"
+      ? "select company_id, status from crm.opportunities where id = $1 and workspace_id = $2 and archived_at is null"
+      : "select id as company_id, null as status from crm.companies where id = $1 and workspace_id = $2 and archived_at is null",
+    [recordId, workspaceId],
+  );
+  if (!owner.rows[0]) throw notFound(field.object);
+  const current = await db.query<AnswerRow>(`${answerSql(field.object)} where a.field_id = $1 and a.${record} = $2 and a.workspace_id = $3 for update of a`, [field.id, recordId, workspaceId]);
+  return { owner: owner.rows[0], current: current.rows[0] };
+}
+
+async function setConversationAnswer(db: Db, actor: UserActor, field: StoredField, recordId: string, value: unknown) {
+  const { table, record } = answerTable(field.object);
+  const { current } = await lockConversationAnswer(db, actor.workspaceId, field, recordId);
+  const next = cleanManualValue(field, value);
+  await db.query(
+    `insert into ${table} (field_id, ${record}, workspace_id, state, value_bool, value_number, value_text, value_options, value_date, manual, manual_at, manual_by)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, true, now(), $10)
+     on conflict (field_id, ${record}) do update set
+       state = excluded.state, value_bool = excluded.value_bool, value_number = excluded.value_number, value_text = excluded.value_text,
+       value_options = excluded.value_options, value_date = excluded.value_date, reason = null, source_activity_id = null, source_message_id = null,
+       source_at = null, basis = null, checked_at = null, manual = true, manual_at = now(), manual_by = excluded.manual_by`,
+    [field.id, recordId, actor.workspaceId, next.state, next.bool, next.number, next.text, next.options, next.date, actor.userId],
+  );
+  await recordAnswerChange(db, actor, field, recordId, storedFromRow(current), next, MANUAL_PROVENANCE);
+}
+
+async function clearConversationAnswer(db: Db, actor: UserActor, field: StoredField, recordId: string) {
+  const { table, record } = answerTable(field.object);
+  const { owner, current } = await lockConversationAnswer(db, actor.workspaceId, field, recordId);
+  if (!current?.manual) return;
+  if (owner.status === "lost") throw new CrmError("invalid_input", "Reopen the opportunity to check it again.", 400);
+  await db.query(
+    `update ${table} set state = 'pending', value_bool = null, value_number = null, value_text = null, value_options = null, value_date = null,
+       manual = false, manual_at = null, manual_by = null
+     where field_id = $1 and ${record} = $2`,
+    [field.id, recordId],
+  );
+  await db.query("insert into crm.conversation_field_queue (company_id) values ($1)", [owner.company_id]);
+  await recordAnswerChange(db, actor, field, recordId, storedFromRow(current), null, MANUAL_PROVENANCE);
+}
+
+export async function setManualAnswer(actor: Actor, fieldId: string, recordId: string, value: unknown) {
   assertFieldAdmin(actor);
-  if (!isUuid(fieldId) || !isUuid(companyId)) throw notFound("company or AI field");
+  if (!isUuid(fieldId) || !isUuid(recordId)) throw notFound("record or AI field");
+  const companyId = recordId;
   const { field, saved } = await withActor(actor, async (db) => {
     const field = await readField(db, actor.workspaceId, fieldId);
     if (!field) throw notFound("AI field");
+    if (field.source === "conversations") {
+      await setConversationAnswer(db, actor, field, recordId, value);
+      return { field, saved: null };
+    }
     const company = await db.query("select 1 from crm.companies where id = $1 and workspace_id = $2 and archived_at is null", [companyId, actor.workspaceId]);
     if (!company.rows[0]) throw notFound("company");
     const next = cleanManualValue(field, value);
@@ -155,30 +226,20 @@ export async function setManualAnswer(actor: Actor, fieldId: string, companyId: 
     await recordAnswerChange(db, actor, field, companyId, storedFromRow(current), next, MANUAL_PROVENANCE);
     return { field, saved: next };
   });
-  if (saved.state === "answered" && saved.number !== null) await fillSizeFromStaff(actor, field, companyId, saved.number, MANUAL_PROVENANCE);
+  if (saved?.state === "answered" && saved.number !== null) await fillSizeFromStaff(actor, field, companyId, saved.number, MANUAL_PROVENANCE);
   return getAnswer(actor, fieldId, companyId);
 }
 
-export async function revertToWebAnswer(actor: Actor, fieldId: string, companyId: string) {
+export async function revertToWebAnswer(actor: Actor, fieldId: string, recordId: string) {
   assertFieldAdmin(actor);
-  if (!isUuid(fieldId) || !isUuid(companyId)) throw notFound("company or AI field");
+  if (!isUuid(fieldId) || !isUuid(recordId)) throw notFound("record or AI field");
+  const companyId = recordId;
   await withActor(actor, async (db) => {
     const field = await readField(db, actor.workspaceId, fieldId);
     if (!field) throw notFound("AI field");
+    if (field.source === "conversations") return clearConversationAnswer(db, actor, field, recordId);
     const current = (await db.query<AnswerRow>(`${ANSWER_SQL} where a.field_id = $1 and a.company_id = $2 and a.workspace_id = $3 for update of a`, [fieldId, companyId, actor.workspaceId])).rows[0];
     if (!current?.manual) return;
-    if (field.source === "conversations") {
-      await db.query(
-        `update crm.ai_field_answers set state = 'pending', value_bool = null, value_number = null, value_text = null, value_options = null, value_date = null,
-           reason = null, source_activity_id = null, source_message_id = null, source_at = null, basis = null, checked_at = null,
-           manual = false, manual_at = null, manual_by = null, web_answer = null
-         where field_id = $1 and company_id = $2`,
-        [fieldId, companyId],
-      );
-      await db.query("insert into crm.conversation_field_queue (company_id) values ($1)", [companyId]);
-      await recordAnswerChange(db, actor, field, companyId, storedFromRow(current), null, MANUAL_PROVENANCE);
-      return;
-    }
     const web = current.web_answer as Record<string, unknown> | null;
     const interval = field.refresh === "weekly" ? 7 : field.refresh === "monthly" ? 30 : null;
     if (web) {

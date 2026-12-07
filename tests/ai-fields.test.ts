@@ -357,7 +357,7 @@ describe("AI fields", () => {
   it("saves a blank number answer as Unknown and keeps a real 0", async () => {
     const field = { kind: "number" as const, options: [], multiple: false };
     for (const blank of [null, undefined, "", "   ", "\t\n"]) {
-      assert.deepEqual(cleanManualValue(field, blank), { state: "unknown", bool: null, number: null, text: null, options: null }, JSON.stringify(blank));
+      assert.deepEqual(cleanManualValue(field, blank), { state: "unknown", bool: null, number: null, text: null, options: null, date: null }, JSON.stringify(blank));
     }
     assert.equal(cleanManualValue(field, 0).number, 0);
     assert.equal(cleanManualValue(field, "0").number, 0);

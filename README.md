@@ -658,6 +658,14 @@ Settings › AI fields (per workspace) turns your own questions into columns on 
 - **Workflows and webhooks.** A change of answer is an audit event `company.ai_field_changed` (not an activity on the timeline). The A field changes trigger lists AI fields, and webhooks can subscribe to the event.
 - **Spending.** AI fields only run with `PARALLEL_API_KEY` set. Each pass checks at most 40 companies and starts at most 25 Task runs per workspace, a Task run counts towards spend when it starts, a workspace stops for the month once its checks reach $100, and Parallel saying the key is wrong, it is out of credit or it is rate limiting stops the pass and shows on the field. The settings page shows this month's spend, the next refresh, each field's coverage (such as 182 of 214 answered) and its last run and error. Tag rules in Web checks keep tagging; Show as column on a rule there adds a yes or no field with the same question.
 
+**From conversations.** Choose Conversations under Answer from to answer a field from the workspace's own calls, notes and meetings, and campaign replies instead of the web. Email is never read.
+
+- **Where they show.** Opportunities (on the opportunity page) or Companies (on the company page and as a column). They can also be a Date, which Companies filters by range and sorts.
+- **When they check.** After each new or changed call, note, meeting or campaign reply, usually within a few minutes, and on Check again. Adding a field reads the conversations already there, after any new ones.
+- **Sources.** Every answer has a quote that is in the conversation it names, or it is Unknown. Press the source, such as Call · 3 Dec, to open the transcript or note at those words. A campaign reply opens its thread.
+- **Answers you set** are final until Clear and check again. A lost opportunity keeps its answers until it is reopened.
+- **Settings** shows how many answers each field has, how many companies are left to read, and any AI failure. These fields need `LLM_API_KEY`, not `PARALLEL_API_KEY`, and don't count towards the $100 limit.
+
 ### Logos
 
 A company's stored logo comes from context.dev, and Orbit only accepts https URLs on `context.dev` or `brand.dev` hosts. A company with no stored logo but with a domain can still show one through context.dev Logo Link: copy the Public Client ID from context.dev › Logo Link, restrict it to Orbit's domain, and add it in Vercel as `NEXT_PUBLIC_CONTEXT_LOGO_CLIENT_ID`. Settings shows "Logos in lists" only while it is not set up. Without a logo, Orbit shows the company's initial. Orbit never downloads or stores logo images: it keeps only the URL, and the browser loads the image straight from context.dev, unoptimised.

@@ -1,17 +1,22 @@
 "use client";
 
 import { useEffect, useId, useState, useSyncExternalStore, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { Checkbox } from "@/components/_ui/checkbox";
+import { DatePicker } from "@/components/_ui/date-picker";
 import { Input } from "@/components/_ui/input";
 import { NativeSelect } from "@/components/_ui/native-select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { ScrollArea } from "@/components/_ui/scroll-area";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { AiCellValue, AiMark, shortDate, SourceList } from "@/components/ai-fields/ai-cells";
-import { checkCompanyAgainAction, getAnswerAction, restoreWebAnswerAction, setManualAnswerAction } from "@/app/(crm)/ai-fields";
+import { conversationText } from "@/components/ai-fields/conversation-link";
+import { checkRecordAgainAction, getAnswerAction, restoreAnswerAction, setManualAnswerAction } from "@/app/(crm)/ai-fields";
 import { AI_NUMBER_MAX_LENGTH, displayAiValue, likelihoodText, setByText, type AiAnswer, type AiCell, type AiField, type AiValue } from "@/lib/ai-fields/types";
+import { campaignThreadPath } from "@/lib/campaigns/format";
+import { companyHref } from "@/lib/crm/hrefs";
 import { cn } from "@/lib/utils";
 import EditIcon from "@/public/assets/images/workflows/edit.svg";
 import RefreshIcon from "@/public/assets/images/mail/refresh.svg";
@@ -69,7 +74,7 @@ function AnswerEditor({ field, answer, onSaved, onCancel }: { field: AiField; an
     setError(null);
     const value = field.kind === "pick" ? draft : typeof draft === "string" ? draft.trim() || null : null;
     start(async () => {
-      const result = await setManualAnswerAction(field.id, answer.companyId, value);
+      const result = await setManualAnswerAction(field.id, answer.recordId, value);
       if ("error" in result) setError(result.error);
       else onSaved(result.answer);
     });
@@ -104,6 +109,7 @@ function AnswerEditor({ field, answer, onSaved, onCancel }: { field: AiField; an
           onChange={(event) => setDraft(event.target.value)}
         />
       )}
+      {field.kind === "date" && <DatePicker id={`${id}-value`} value={typeof draft === "string" ? draft : ""} onChange={setDraft} placeholder="Unknown" />}
       {field.kind === "pick" && !field.multiple && (
         <NativeSelect id={`${id}-value`} value={picked[0] ?? ""} onChange={(event) => setDraft(event.target.value ? [event.target.value] : [])}>
           {field.options.map((option) => (
@@ -129,7 +135,7 @@ function AnswerEditor({ field, answer, onSaved, onCancel }: { field: AiField; an
           ))}
         </fieldset>
       )}
-      {webText && <span className="caption-style text-subtle">Web answer: {webText}. Your answer stops further checks.</span>}
+      {webText && <span className="caption-style text-subtle">{field.source === "conversations" ? "AI" : "Web"} answer: {webText}. Your answer stops further checks.</span>}
       {!webText && <span className="caption-style text-subtle">Your answer stops further checks.</span>}
       {error && (
         <span role="alert" className="caption-style text-danger">
@@ -182,7 +188,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
     setError(null);
     setMessage(null);
     start(async () => {
-      const result = await checkCompanyAgainAction(companyId, [field.id]);
+      const result = await checkRecordAgainAction("company", companyId, [field.id]);
       if ("error" in result) {
         setError(result.error);
         return;
@@ -197,7 +203,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
   function restoreWeb() {
     setError(null);
     start(async () => {
-      const result = await restoreWebAnswerAction(field.id, companyId);
+      const result = await restoreAnswerAction(field.id, companyId);
       if ("error" in result) setError(result.error);
       else changed(result.answer);
     });
@@ -216,7 +222,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
         <div className="flex flex-col gap-1.5">
           {showTitle && (
             <span className="caption-style text-subtle flex items-center gap-1.5">
-              <AiMark />
+              <AiMark field={field} />
               {field.label}
             </span>
           )}
@@ -233,8 +239,16 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
               <span className="text-foreground text-[14px] leading-5 font-medium break-words">{answerText(field, answer)}</span>
               {likelihood && <span className="caption-style text-subtle">{likelihood}</span>}
             </div>
-            {answer.state === "outside" && <p className="ui-style text-soft">Outside this field&apos;s companies.</p>}
+            {answer.state === "outside" && field.source === "web" && <p className="ui-style text-soft">Outside this field&apos;s companies.</p>}
             {answer.reason && <p className="ui-style text-soft break-words">“{answer.reason}”</p>}
+            {answer.conversation && (
+              <Link
+                href={answer.conversation.prospectId ? campaignThreadPath(answer.conversation.prospectId) : `${companyHref(companyId)}?answer=${field.id}`}
+                className="caption-style text-subtle hover:text-foreground w-fit underline decoration-white/30 underline-offset-2"
+              >
+                {conversationText(answer.conversation)}
+              </Link>
+            )}
           </>
         )}
         {answer && editing && <AnswerEditor field={field} answer={answer} onSaved={changed} onCancel={() => setEditing(false)} />}
@@ -261,13 +275,13 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
             {timing ? `${timing}.` : null}
             {answer.manual && canManage && (
               <Button variant="link" size="none" className="caption-style text-subtle" onClick={restoreWeb} disabled={pending}>
-                {answer.web ? "Use web answer" : "Clear and check the web"}
+                {field.source === "conversations" ? (pending ? "Checking…" : "Clear and check again") : answer.web ? "Use web answer" : "Clear and check the web"}
               </Button>
             )}
           </span>
           {canManage && (
             <span className="flex items-center gap-1">
-              {!answer.manual && answer.state !== "outside" && (
+              {!answer.manual && (answer.state !== "outside" || field.source === "conversations") && (
                 <Button variant="ghost" size="sm" onClick={checkAgain} disabled={pending}>
                   <RefreshIcon aria-hidden className="size-3" />
                   {pending ? "Checking…" : "Check again"}

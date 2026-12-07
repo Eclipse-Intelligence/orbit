@@ -4,13 +4,15 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { Checkbox } from "@/components/_ui/checkbox";
+import { DatePicker } from "@/components/_ui/date-picker";
 import { Input } from "@/components/_ui/input";
 import { NativeSelect } from "@/components/_ui/native-select";
 import { RecordTag } from "@/components/beautifui/record-marks";
 import DetailSection from "@/components/companies/detail/detail-section";
 import { pickColour, shortDate, SourceList } from "@/components/ai-fields/ai-cells";
-import { checkCompanyAgainAction, restoreWebAnswerAction, setManualAnswerAction } from "@/app/(crm)/ai-fields";
-import { AI_NUMBER_MAX_LENGTH, displayAiValue, likelihoodText, setByText, type AiAnswer, type AiField, type AiSource, type AiValue } from "@/lib/ai-fields/types";
+import ConversationLink, { useConversationOpen } from "@/components/ai-fields/conversation-link";
+import { checkRecordAgainAction, restoreAnswerAction, setManualAnswerAction } from "@/app/(crm)/ai-fields";
+import { AI_NUMBER_MAX_LENGTH, displayAiValue, likelihoodText, setByText, type AiAnswer, type AiField, type AiFieldObject, type AiSource, type AiValue } from "@/lib/ai-fields/types";
 import type { CompanyFit } from "@/lib/enrichment/web-checks";
 import RefreshIcon from "@/public/assets/images/mail/refresh.svg";
 
@@ -62,12 +64,13 @@ function editValue(field: AiField, value: AiValue) {
 function webSummary(field: AiField, answer: AiAnswer) {
   const web = answer.manual ? answer.web : answer.state === "answered" || answer.state === "unknown" ? answer : null;
   if (!web) return null;
+  if (field.source === "conversations") return web.state === "answered" ? `AI answer: ${displayAiValue(field, web.value)}.` : null;
   if (web.state !== "answered") return "Web answer: Unknown.";
   const likely = likelihoodText({ likelihood: web.likelihood, confidence: web.confidence, state: web.state });
   return `Web answer: ${displayAiValue(field, web.value)}${likely ? `, ${likely.toLowerCase()}` : ""}.`;
 }
 
-function Editor({ field, answer, companyId, onDone }: { field: AiField; answer: AiAnswer; companyId: string; onDone: (answer: AiAnswer | null) => void }) {
+function Editor({ field, answer, recordId, onDone }: { field: AiField; answer: AiAnswer; recordId: string; onDone: (answer: AiAnswer | null) => void }) {
   const id = useId();
   const [value, setValue] = useState<string | string[]>(() => editValue(field, answer.state === "answered" ? answer.value : null));
   const [saving, setSaving] = useState(false);
@@ -76,11 +79,11 @@ function Editor({ field, answer, companyId, onDone }: { field: AiField; answer: 
   const form = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
-    form.current?.querySelector<HTMLElement>("select, input, button[role=checkbox]")?.focus();
+    form.current?.querySelector<HTMLElement>("select, input, button")?.focus();
   }, []);
 
   function keyDown(event: KeyboardEvent<HTMLFormElement>) {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || !event.currentTarget.contains(event.target as Node)) return;
     event.preventDefault();
     event.stopPropagation();
     onDone(null);
@@ -90,7 +93,7 @@ function Editor({ field, answer, companyId, onDone }: { field: AiField; answer: 
     setSaving(true);
     setError(null);
     const sent = field.kind === "yes_no" ? (value === "yes" ? true : value === "no" ? false : null) : value;
-    const result = await setManualAnswerAction(field.id, companyId, sent);
+    const result = await setManualAnswerAction(field.id, recordId, sent);
     setSaving(false);
     if ("error" in result) setError(result.error);
     else onDone(result.answer);
@@ -129,6 +132,8 @@ function Editor({ field, answer, companyId, onDone }: { field: AiField; answer: 
           );
         })}
       </fieldset>
+    ) : field.kind === "date" ? (
+      <DatePicker id={id} value={value as string} onChange={setValue} placeholder="Unknown" />
     ) : (
       <Input
         id={id}
@@ -176,7 +181,7 @@ function Editor({ field, answer, companyId, onDone }: { field: AiField; answer: 
   );
 }
 
-function Answer({ field, answer, companyId, canEdit }: { field: AiField; answer: AiAnswer; companyId: string; canEdit: boolean }) {
+function Answer({ field, answer, recordId, canEdit, canCheck, quotes }: { field: AiField; answer: AiAnswer; recordId: string; canEdit: boolean; canCheck: boolean; quotes: boolean }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [current, setCurrent] = useState(answer);
@@ -185,6 +190,7 @@ function Answer({ field, answer, companyId, canEdit }: { field: AiField; answer:
   const [error, setError] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  const opened = useConversationOpen(field.id);
   useEffect(() => {
     if (editing || !refocus.current) return;
     refocus.current = false;
@@ -201,7 +207,7 @@ function Answer({ field, answer, companyId, canEdit }: { field: AiField; answer:
       <Editor
         field={field}
         answer={shown}
-        companyId={companyId}
+        recordId={recordId}
         onDone={(saved) => {
           refocus.current = true;
           setEditing(false);
@@ -217,7 +223,7 @@ function Answer({ field, answer, companyId, canEdit }: { field: AiField; answer:
   async function restore() {
     setBusy(true);
     setError(null);
-    const result = await restoreWebAnswerAction(field.id, companyId);
+    const result = await restoreAnswerAction(field.id, recordId);
     setBusy(false);
     if ("error" in result) setError(result.error);
     else {
@@ -235,7 +241,7 @@ function Answer({ field, answer, companyId, canEdit }: { field: AiField; answer:
         Checking…
       </span>
     ) : shown.state === "outside" ? (
-      <span className="text-subtle">Not checked for this company</span>
+      <span className="text-subtle">{field.source === "conversations" ? "Not checked yet" : "Not checked for this company"}</span>
     ) : (
       <span className="text-subtle">Unknown</span>
     );
@@ -262,16 +268,17 @@ function Answer({ field, answer, companyId, canEdit }: { field: AiField; answer:
       {shown.manual ? (
         <span className="caption-style text-subtle flex flex-wrap items-center gap-x-2">
           {`${setByText(shown.manualByName)}${shown.manualAt ? ` on ${shortDate(shown.manualAt)}` : ""}, not checked again`}
-          {canEdit && (
+          {canEdit && canCheck && (
             <Button variant="link" size="none" className="caption-style text-subtle" disabled={busy} onClick={() => void restore()}>
-              {shown.web ? "Use web answer" : "Clear and check the web"}
+              {field.source === "conversations" ? (busy ? "Checking…" : "Clear and check again") : shown.web ? "Use web answer" : "Clear and check the web"}
             </Button>
           )}
         </span>
       ) : (
         <>
-          {shown.reason && <span className="caption-style text-soft leading-[1.4]">“{shown.reason}”</span>}
-          {(shown.state === "answered" || shown.state === "unknown") && <Sources sources={shown.sources} checkedAt={shown.checkedAt} />}
+          {shown.reason && (quotes || opened || !shown.conversation) && <span className="caption-style text-soft leading-[1.4]">“{shown.reason}”</span>}
+          {shown.conversation && <ConversationLink field={field} answer={shown} />}
+          {field.source === "web" && (shown.state === "answered" || shown.state === "unknown") && <Sources sources={shown.sources} checkedAt={shown.checkedAt} />}
         </>
       )}
       {error && (
@@ -283,20 +290,24 @@ function Answer({ field, answer, companyId, canEdit }: { field: AiField; answer:
   );
 }
 
-export default function CompanyAiFields({
-  companyId,
+export default function RecordAiFields({
+  object,
+  recordId,
   fields,
   answers,
-  fit,
+  fit = null,
   canAdmin,
-  archived,
+  archived = false,
+  canCheck = true,
 }: {
-  companyId: string;
+  object: AiFieldObject;
+  recordId: string;
   fields: AiField[];
   answers: AiAnswer[];
-  fit: CompanyFit;
+  fit?: CompanyFit;
   canAdmin: boolean;
-  archived: boolean;
+  archived?: boolean;
+  canCheck?: boolean;
 }) {
   const router = useRouter();
   const [checking, setChecking] = useState(false);
@@ -307,7 +318,7 @@ export default function CompanyAiFields({
   async function checkAgain() {
     setChecking(true);
     setMessage(null);
-    const result = await checkCompanyAgainAction(companyId);
+    const result = await checkRecordAgainAction(object, recordId);
     setChecking(false);
     if ("error" in result) setMessage({ text: result.error, error: true });
     else {
@@ -320,7 +331,7 @@ export default function CompanyAiFields({
     <DetailSection
       title="AI fields"
       action={
-        canEdit && fields.length > 0 ? (
+        canEdit && canCheck && fields.length > 0 ? (
           <Button variant="ghost" size="sm" disabled={checking} onClick={() => void checkAgain()}>
             <RefreshIcon aria-hidden className="size-3" />
             {checking ? "Checking…" : "Check again"}
@@ -350,7 +361,7 @@ export default function CompanyAiFields({
           if (!answer) return null;
           return (
             <Row key={field.id} label={field.label}>
-              <Answer field={field} answer={answer} companyId={companyId} canEdit={canEdit} />
+              <Answer field={field} answer={answer} recordId={recordId} canEdit={canEdit} canCheck={canCheck} quotes={object === "company"} />
             </Row>
           );
         })}

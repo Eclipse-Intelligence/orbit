@@ -116,8 +116,8 @@ export async function readFields(db: Db, workspaceId: string, object: AiFieldObj
   return result.rows.map(toField);
 }
 
-export async function listAiFields(actor: Actor) {
-  return withActor(actor, (db) => readFields(db, actor.workspaceId));
+export async function listAiFields(actor: Actor, object: AiFieldObject = "company") {
+  return withActor(actor, (db) => readFields(db, actor.workspaceId, object));
 }
 
 export async function readField(db: Db, workspaceId: string, id: string) {
@@ -380,9 +380,10 @@ async function reshapeAnswers(db: Db, workspaceId: string, fieldId: string, shap
 export async function aiFieldEditImpact(actor: Actor, id: string) {
   if (!isUuid(id)) return { web: 0, manual: 0 };
   return withActor(actor, async (db) => {
+    const field = await readField(db, actor.workspaceId, id);
     const result = await db.query<{ web: number; manual: number }>(
       `select count(*) filter (where not manual and checked_at is not null)::int as web, count(*) filter (where manual)::int as manual
-       from crm.ai_field_answers where field_id = $1 and workspace_id = $2`,
+       from ${answerTable(field?.object ?? "company").table} where field_id = $1 and workspace_id = $2`,
       [id, actor.workspaceId],
     );
     return { web: result.rows[0]?.web ?? 0, manual: result.rows[0]?.manual ?? 0 };
@@ -454,11 +455,28 @@ export async function showRuleAsColumn(actor: Actor, webCheckId: string) {
   return saveAiField(actor, { label: `${label[0]?.toUpperCase() ?? ""}${label.slice(1)}`, question: found.rule.question, kind: "yes_no", scope: "all", refresh: "monthly" }, { webCheckId });
 }
 
+async function conversationStats(db: Db, workspaceId: string, field: StoredField): Promise<AiFieldStats> {
+  const { table, record } = answerTable(field.object);
+  const owner = field.object === "opportunity" ? "crm.opportunities" : "crm.companies";
+  const result = await db.query<{ total: number; answered: number }>(
+    `select count(*) filter (where a.checked_at is not null or a.manual)::int as total, count(*) filter (where a.state = 'answered')::int as answered
+     from ${table} a join ${owner} r on r.id = a.${record}
+     where a.workspace_id = $1 and a.field_id = $2 and r.archived_at is null`,
+    [workspaceId, field.id],
+  );
+  const { total, answered } = result.rows[0] ?? { total: 0, answered: 0 };
+  return { fieldId: field.id, total, answered, checked: total, running: 0, nextCheckAt: null };
+}
+
 export async function aiFieldStats(actor: Actor, fields?: StoredField[]): Promise<AiFieldStats[]> {
   return withActor(actor, async (db) => {
     const list = fields ?? (await readFields(db, actor.workspaceId));
     const stats: AiFieldStats[] = [];
     for (const field of list) {
+      if (field.source === "conversations") {
+        stats.push(await conversationStats(db, actor.workspaceId, field));
+        continue;
+      }
       const values: unknown[] = [actor.workspaceId, field.id];
       const scope = scopeSql(field, values);
       const result = await db.query<{ total: number; answered: number; checked: number; running: number; next_check_at: Date | null }>(

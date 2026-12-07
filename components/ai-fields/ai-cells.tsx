@@ -17,7 +17,8 @@ export function pickColour(field: Pick<AiField, "options">, option: string) {
   return index < 0 ? OTHER_COLOUR : PICK_COLOURS[index % PICK_COLOURS.length];
 }
 
-export function AiMark({ className, label = "Answered by AI from the web" }: { className?: string; label?: string }) {
+export function AiMark({ field, className }: { field: Pick<AiField, "source">; className?: string }) {
+  const label = field.source === "conversations" ? "Answered by AI from conversations" : "Answered by AI from the web";
   return (
     <span title={label} className={cn("inline-flex shrink-0 items-center", className)}>
       <SparkleIcon aria-hidden className="size-3" />
@@ -39,9 +40,9 @@ export function ManualMark({ name }: { name?: string | null }) {
 export function AiCellValue({ field, cell }: { field: AiField; cell: AiCell | undefined }) {
   if (!cell || cell.state === "outside") {
     return (
-      <span className="text-faint text-[13px]" title="Not in this field's companies">
+      <span className="text-faint text-[13px]" title={field.source === "conversations" ? "Not checked yet" : "Not in this field's companies"}>
         <span aria-hidden>·</span>
-        <span className="sr-only">Not checked for this company</span>
+        <span className="sr-only">{field.source === "conversations" ? "Not checked yet" : "Not checked for this company"}</span>
       </span>
     );
   }

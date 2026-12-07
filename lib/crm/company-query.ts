@@ -53,6 +53,19 @@ function aiConditionSql(filter: AiFilter, field: string, values: unknown[]) {
     const matched = filter.min === null && filter.max === null ? "false" : answered(field, parts.join(" and "));
     return filter.unknown ? `(${matched} or ${unanswered(field)})` : matched;
   }
+  if (filter.op === "dates") {
+    const parts = ["aa.value_date is not null"];
+    if (filter.from) {
+      values.push(filter.from);
+      parts.push(`aa.value_date >= $${values.length}::date`);
+    }
+    if (filter.to) {
+      values.push(filter.to);
+      parts.push(`aa.value_date <= $${values.length}::date`);
+    }
+    const matched = filter.from || filter.to ? answered(field, parts.join(" and ")) : "false";
+    return filter.unknown ? `(${matched} or ${unanswered(field)})` : matched;
+  }
   const lowered = filter.options.map((option) => option.toLowerCase());
   let matched = "false";
   if (lowered.length > 0) {
@@ -123,5 +136,5 @@ export function aiSortSql(fieldId: string, direction: "asc" | "desc", values: un
   const field = `$${values.length}::uuid`;
   const pick = (column: string) =>
     `(select ${column} from crm.ai_field_answers sa where sa.company_id = c.id and sa.field_id = ${field} and sa.state = 'answered') ${direction} nulls last`;
-  return [pick("sa.value_number"), pick("sa.value_bool"), pick("lower(sa.value_text)"), pick("lower(array_to_string(sa.value_options, ', '))")].join(", ");
+  return [pick("sa.value_number"), pick("sa.value_date"), pick("sa.value_bool"), pick("lower(sa.value_text)"), pick("lower(array_to_string(sa.value_options, ', '))")].join(", ");
 }

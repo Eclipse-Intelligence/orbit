@@ -26,6 +26,17 @@ export const AI_FIELD_KIND_LABELS: Record<AiFieldKind, string> = {
   date: "Date",
 };
 
+export const AI_FIELD_READ_LABELS: Record<AiFieldRead, string> = {
+  calls: "Calls",
+  notes: "Notes and meetings",
+  campaigns: "Campaign replies",
+};
+
+export const AI_FIELD_OBJECT_LABELS: Record<AiFieldObject, string> = {
+  company: "Companies",
+  opportunity: "Opportunities",
+};
+
 export const AI_FIELD_REFRESH_LABELS: Record<AiFieldRefresh, string> = {
   monthly: "Monthly",
   weekly: "Weekly",
@@ -75,6 +86,8 @@ export function setByText(name: string | null | undefined) {
 
 export type AiSource = { title: string | null; url: string };
 
+export type AiConversation = { label: "Call" | "Meeting" | "Note" | "Campaign"; at: string | null; activityId: string | null; prospectId: string | null };
+
 export type AiWebAnswer = {
   state: "answered" | "unknown";
   value: AiValue;
@@ -87,7 +100,8 @@ export type AiWebAnswer = {
 
 export type AiAnswer = AiCell & {
   fieldId: string;
-  companyId: string;
+  recordId: string;
+  conversation: AiConversation | null;
   likelihood: number | null;
   confidence: "high" | "medium" | "low" | null;
   reason: string | null;

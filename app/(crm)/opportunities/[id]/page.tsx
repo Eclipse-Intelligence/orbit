@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
 import OpportunityRecord from "@/components/crm/opportunity-record";
+import { getOpportunityAnswers } from "@/lib/ai-fields/answers";
+import { publicField } from "@/lib/ai-fields/fields";
 import { getUserActor } from "@/lib/auth/user";
 import { listMembers } from "@/lib/crm/companies";
 import { CrmError } from "@/lib/crm/errors";
@@ -13,6 +15,7 @@ import { getCompanyContext } from "@/lib/crm/relationships";
 import { timelineReads } from "@/lib/mail/tracking";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 const loadOpportunity = cache(async (id: string) => {
   const user = await getUserActor();
@@ -37,12 +40,16 @@ export default async function OpportunityPage({ params }: { params: Promise<{ id
   if (!opportunity || opportunity.archivedAt) notFound();
   if (opportunity.pipelineKind === "board") redirect(opportunityHref(opportunity));
 
-  const [pipeline, { context, reads }, members, mailbox, history] = await Promise.all([
+  const [pipeline, { context, reads }, members, mailbox, history, ai] = await Promise.all([
     listPipeline(user, opportunity.pipelineId),
     getCompanyContext(user, opportunity.companyId).then(async (context) => ({ context, reads: await timelineReads(user, context.timeline) })),
     listMembers(user),
     getMailbox(user),
     stageHistory(user, opportunity.id),
+    getOpportunityAnswers(user, opportunity.id).catch((error: unknown) => {
+      console.error("AI fields failed to load", error);
+      return { fields: [], answers: [] };
+    }),
   ]);
 
   return (
@@ -55,6 +62,8 @@ export default async function OpportunityPage({ params }: { params: Promise<{ id
       reads={reads}
       members={members}
       mailboxConnected={mailbox?.status === "connected"}
+      aiFields={ai.fields.map(publicField)}
+      aiAnswers={ai.answers}
     />
   );
 }

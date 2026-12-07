@@ -4,11 +4,13 @@ import { revalidatePath } from "next/cache";
 import { getUserActor } from "@/lib/auth/user";
 import { CrmError } from "@/lib/crm/errors";
 import { createCompanyView, deleteCompanyView, updateCompanyView } from "@/lib/crm/company-views";
-import { companyHref } from "@/lib/crm/hrefs";
+import { companyHref, dealHref } from "@/lib/crm/hrefs";
 import { getAnswer, markCompanyDue, setManualAnswer, revertToWebAnswer } from "@/lib/ai-fields/answers";
+import { checkRecordConversations, type CheckedRecord } from "@/lib/ai-fields/conversations";
 import {
   aiFieldEditImpact,
   checkFieldAgain,
+  listAiFields,
   publicField,
   removeAiField,
   saveAiField,
@@ -19,7 +21,7 @@ import {
   type AiFieldInput,
 } from "@/lib/ai-fields/fields";
 import { checkCompanyNow, checkNowMessage, kickAiFields } from "@/lib/ai-fields/runner";
-import type { AiAnswer, AiField, CompanyView } from "@/lib/ai-fields/types";
+import type { AiAnswer, AiField, AiFieldObject, CompanyView } from "@/lib/ai-fields/types";
 import { SETTINGS_PATHS } from "@/lib/settings-nav";
 
 type Failure = { error: string; field?: string };
@@ -33,6 +35,11 @@ function failure(error: unknown, fallback: string): Failure {
 function refreshLists() {
   revalidatePath("/");
   revalidatePath(SETTINGS_PATHS.aiFields);
+}
+
+function refreshRecord(object: AiFieldObject, recordId: string) {
+  revalidatePath(object === "opportunity" ? dealHref(recordId) : companyHref(recordId));
+  if (object === "company") revalidatePath("/");
 }
 
 async function signedIn() {
@@ -125,47 +132,61 @@ export async function aiFieldEditImpactAction(fieldId: string): Promise<{ web: n
   }
 }
 
-export async function getAnswerAction(fieldId: string, companyId: string): Promise<{ answer: AiAnswer } | Failure> {
+export async function getAnswerAction(fieldId: string, recordId: string): Promise<{ answer: AiAnswer } | Failure> {
   try {
-    const { answer } = await getAnswer(await signedIn(), fieldId, companyId);
+    const { answer } = await getAnswer(await signedIn(), fieldId, recordId);
     return { answer };
   } catch (error) {
     return failure(error, "Couldn't load the answer.");
   }
 }
 
-export async function setManualAnswerAction(fieldId: string, companyId: string, value: unknown): Promise<{ answer: AiAnswer } | Failure> {
+export async function setManualAnswerAction(fieldId: string, recordId: string, value: unknown): Promise<{ answer: AiAnswer } | Failure> {
   try {
-    const { answer } = await setManualAnswer(await signedIn(), fieldId, companyId, value);
-    revalidatePath("/");
-    revalidatePath(companyHref(companyId));
+    const { field, answer } = await setManualAnswer(await signedIn(), fieldId, recordId, value);
+    refreshRecord(field.object, recordId);
     return { answer };
   } catch (error) {
     return failure(error, "Couldn't save the answer. Try again.");
   }
 }
 
-export async function restoreWebAnswerAction(fieldId: string, companyId: string): Promise<{ answer: AiAnswer } | Failure> {
+export async function restoreAnswerAction(fieldId: string, recordId: string): Promise<{ answer: AiAnswer } | Failure> {
   try {
     const user = await signedIn();
-    const { answer } = await revertToWebAnswer(user, fieldId, companyId);
-    if (answer.state === "checking") kickAiFields(user, { companyId, fieldIds: [fieldId] });
-    revalidatePath("/");
-    revalidatePath(companyHref(companyId));
+    const { field, answer } = await revertToWebAnswer(user, fieldId, recordId);
+    refreshRecord(field.object, recordId);
+    if (field.source === "conversations") {
+      await checkRecordConversations(user, field.object, recordId, { fieldIds: [fieldId] });
+      return { answer: (await getAnswer(user, fieldId, recordId)).answer };
+    }
+    if (answer.state === "checking") kickAiFields(user, { companyId: recordId, fieldIds: [fieldId] });
     return { answer };
   } catch (error) {
-    return failure(error, "Couldn't switch back to the web answer. Try again.");
+    return failure(error, "Couldn't clear your answer. Try again.");
   }
 }
 
-export async function checkCompanyAgainAction(companyId: string, fieldIds?: string[]): Promise<{ ok: true; message: string } | Failure> {
+async function checkWeb(user: Awaited<ReturnType<typeof signedIn>>, companyId: string, fieldIds: string[]): Promise<CheckedRecord> {
+  await markCompanyDue(user, companyId, fieldIds);
+  return checkNowMessage(await checkCompanyNow(user, companyId, { fieldIds }), user);
+}
+
+export async function checkRecordAgainAction(object: AiFieldObject, recordId: string, fieldIds?: string[]): Promise<{ ok: true; message: string } | Failure> {
   try {
     const user = await signedIn();
-    await markCompanyDue(user, companyId, fieldIds);
-    const report = await checkCompanyNow(user, companyId, { fieldIds });
-    revalidatePath("/");
-    revalidatePath(companyHref(companyId));
-    return checkNowMessage(report, user);
+    const fields = (await listAiFields(user, object)).filter((field) => !fieldIds || fieldIds.includes(field.id));
+    const web = fields.filter((field) => field.source === "web").map((field) => field.id);
+    const conversations = fields.filter((field) => field.source === "conversations").map((field) => field.id);
+    const results = await Promise.all([
+      ...(web.length > 0 ? [checkWeb(user, recordId, web)] : []),
+      ...(conversations.length > 0 ? [checkRecordConversations(user, object, recordId, { fieldIds: conversations })] : []),
+    ]);
+    refreshRecord(object, recordId);
+    const failed = results.find((result) => "error" in result);
+    if (failed) return failed;
+    const messages = results.flatMap((result) => ("message" in result ? [result.message] : []));
+    return { ok: true, message: ["Checking…", "Checked."].find((message) => messages.includes(message)) ?? messages[0] ?? "Nothing to check" };
   } catch (error) {
     return failure(error, "Couldn't check again. Try again.");
   }
