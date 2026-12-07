@@ -832,4 +832,33 @@ describe("AI fields from conversations", () => {
     await drain();
     assert.equal((await answer(inHouse.id, second.opportunity)).value_bool, true);
   });
+
+  it("updates a list when a newer call adds or ends part of it, even when the quote is in the older call", async () => {
+    const { company, opportunity } = await scene();
+    const stuck = await field({ label: "Stuck on", question: "What is the deal stuck on right now?", kind: "pick", multiple: true, options: ["Budget", "Legal"] });
+    const older = "We are stuck on budget approval for now";
+    await log(company, older, { days: 5 });
+    const says = (value: string[]) => gateway((asked) => asked.fields.map((one) => ({ id: one.id, value, source: asked.conversations.find((item) => item.text === older)?.id, quote: older })));
+    await drain(says(["Budget"]));
+    await log(company, "Legal want to look at it too.", { days: 3 });
+    await drain(says(["Budget", "Legal"]));
+    assert.deepEqual((await answer(stuck.id, opportunity)).value_options, ["Budget", "Legal"]);
+    await log(company, "Legal are done, only the budget is left.", { days: 1 });
+    await drain(says(["Budget"]));
+    assert.deepEqual((await answer(stuck.id, opportunity)).value_options, ["Budget"]);
+  });
+
+  it("keeps an opportunity's call with it when it moves company, without answering for the new company", async () => {
+    const from = await scene();
+    const to = await scene();
+    const inHouse = await field();
+    const onCompany = await field({ label: "Company in-house", object: "company" });
+    await log(from.company, HIRE, { opportunityId: from.opportunity });
+    await drain();
+    await admin().query("update crm.opportunities set company_id = $2 where id = $1", [from.opportunity, to.company]);
+    await drain();
+    assert.equal((await answer(inHouse.id, from.opportunity)).value_bool, true);
+    const companies = await admin().query<{ company_id: string }>("select company_id from crm.ai_field_answers where field_id = $1 and state = 'answered'", [onCompany.id]);
+    assert.deepEqual(companies.rows.map((row) => row.company_id), [from.company]);
+  });
 });

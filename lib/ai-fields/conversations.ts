@@ -33,6 +33,7 @@ export type ConversationSource = {
   activityId: string | null;
   messageId: string | null;
   opportunityId: string | null;
+  ofCompany: boolean;
   title: string | null;
   from: string | null;
   at: Date;
@@ -43,6 +44,7 @@ type SourceRow = {
   activity_id: string | null;
   message_id: string | null;
   opportunity_id: string | null;
+  of_company: boolean;
   read: AiFieldRead;
   title: string | null;
   author: string | null;
@@ -275,7 +277,7 @@ const PRIOR_COLUMNS =
 
 async function readSources(db: Db, workspaceId: string, companyId: string) {
   const result = await db.query<SourceRow>(
-    `select a.id as activity_id, null::uuid as message_id, a.opportunity_id,
+    `select a.id as activity_id, null::uuid as message_id, a.opportunity_id, coalesce(a.company_id, o.company_id, t.company_id) = $2 as of_company,
        case when a.type = 'call' or i.id is not null then 'calls' else 'notes' end as read,
        a.title, null::text as author, a.occurred_at as at, coalesce(i.transcript, a.body) as text
      from crm.activities a
@@ -288,7 +290,7 @@ async function readSources(db: Db, workspaceId: string, companyId: string) {
        and (a.type <> 'meeting' or coalesce(a.metadata->>'source', '') not in ('orbit', 'booking'))
        and coalesce(a.metadata->>'source', '') <> 'workflow'
      union all
-     select null, m.id, null, 'campaigns', m.subject,
+     select null, m.id, null, true, 'campaigns', m.subject,
        case when m.direction = 'inbound' then coalesce(nullif(trim(concat_ws(' ', t.first_name, t.last_name)), ''), 'Them') else 'Us' end,
        m.sent_at, m.body
      from crm.campaign_messages m
@@ -309,6 +311,7 @@ async function readSources(db: Db, workspaceId: string, companyId: string) {
         activityId: row.activity_id,
         messageId: row.message_id,
         opportunityId: row.opportunity_id,
+        ofCompany: row.of_company,
         title: row.title,
         from: row.author,
         at: row.at,
@@ -360,7 +363,10 @@ async function loadCompany(actor: UserActor, companyId: string) {
             )
           ).rows;
     const targets: { target: Target; fields: StoredField[] }[] = opportunityTargets(opportunities, known).map((target) => ({ target, fields: opportunityFields }));
-    if (companyFields.length > 0) targets.unshift({ target: { subject: { object: "company", id: companyId, name: company.name, description: null }, readable: known, known }, fields: companyFields });
+    if (companyFields.length > 0) {
+      const own = known.filter((source) => source.ofCompany);
+      targets.unshift({ target: { subject: { object: "company", id: companyId, name: company.name, description: null }, readable: own, known: own }, fields: companyFields });
+    }
     return { company: company.name, us: members.rows.map((row) => row.name), targets };
   });
 }
@@ -459,7 +465,7 @@ export async function checkConversations(actor: UserActor, companyId: string, op
       }
     }
     for (const item of due) {
-      const reading = settle(item.kept, readings.get(item.field.id) ?? NOTHING, unchangedSince(item.row?.basis, item.kept?.source ?? null));
+      const reading = settle(item.kept, readings.get(item.field.id) ?? NOTHING, item.field.kind === "text" && unchangedSince(item.row?.basis, item.kept?.source ?? null));
       const basis = reading.source ? `${item.basis}.${digest(reading.source.text)}` : item.basis;
       if (await saveReading(actor, item.field, subject, reading, basis, item.row)) report.changed += 1;
     }
