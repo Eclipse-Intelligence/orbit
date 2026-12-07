@@ -161,7 +161,10 @@ export async function loadLibrary(actor: UserActor, since: Date | null, options:
     const vectors = await embedTexts(batch.map((item) => item.finding), { fetchImpl: options.fetchImpl });
     embedded.push(...batch.map((item, index) => ({ passage: item, vector: vectors[index] })));
   }
-  if (embedded.length < passages.length) console.error(`Worth sending ran out of time after the newest ${embedded.length} of ${passages.length} passages`);
+  if (embedded.length < passages.length) {
+    complete = false;
+    console.error(`Worth sending ran out of time after the newest ${embedded.length} of ${passages.length} passages`);
+  }
   return {
     passages: embedded,
     connectedAt: { readwise: readwise?.connected_at ?? null, recall: recall?.connected_at ?? null },

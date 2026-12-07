@@ -14,7 +14,7 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { suggestsDrafts } from "@/lib/learning/brief-format";
 import { latestBrief, londonDay, runNightlyLearning, runUnit } from "@/lib/learning/nightly";
 import { runReading, saidByUs } from "@/lib/worth-sending/engine";
-import { publicUrl, sourceKey } from "@/lib/worth-sending/library";
+import { loadLibrary, publicUrl, sourceKey } from "@/lib/worth-sending/library";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
 const admin = () => getAdminPool();
@@ -283,6 +283,14 @@ describe("worth sending", () => {
     assert.equal(points.find((point) => point.contactId === sarah)!.checkedAt, null);
     assert.notEqual(points.find((point) => point.contactId === tom)!.checkedAt, null);
     await admin().query("delete from crm.contacts where id = $1", [tom]);
+  });
+
+  it("leaves points open when there wasn't time for the whole library", async () => {
+    const options = { deadline: Date.now() - 1, now: new Date(), fetchImpl, lookup, render: null };
+    const whole = await loadLibrary(mark, null, { ...options, deadline: Date.now() + 60_000 });
+    assert.equal(whole.complete, true);
+    assert.equal(whole.passages.length, 1);
+    assert.equal((await loadLibrary(mark, null, options)).complete, false);
   });
 
   it("lets the brief go out when reading was cut short twice", async () => {
