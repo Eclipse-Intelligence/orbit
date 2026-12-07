@@ -100,7 +100,8 @@ export function editHint(
   const optionsChanged = !typeChanged && next.kind === "pick" && (field.multiple !== next.multiple || field.options.join("\n") !== next.options.join("\n"));
   const questionChanged = field.question.replace(/\s+/g, " ").trim() !== next.question.replace(/\s+/g, " ").trim();
   if (field.source === "conversations") {
-    if (typeChanged || optionsChanged) return impact.web > 0 ? `Clears ${plural(impact.web, "answer", "answers")} and checks again. Hand-set answers are kept if they still fit.` : null;
+    if (optionsChanged) return impact.web > 0 ? `Checks ${plural(impact.web, "answer", "answers")} again. Answers that no longer fit are cleared.` : null;
+    if (typeChanged) return impact.web > 0 ? `Clears ${plural(impact.web, "answer", "answers")} and checks again. Hand-set answers are kept if they still fit.` : null;
     const changed = questionChanged || field.reads?.join() !== next.reads?.join();
     return changed && impact.web > 0 ? `Checks ${plural(impact.web, "answer", "answers")} again. Hand-set answers stay as they are.` : null;
   }

@@ -155,7 +155,7 @@ export default function TriggerEditor({
                     ))}
                   </select>
                 ) : (
-                  <Input id="trigger-to" value={trigger.to ?? ""} placeholder="Anything" onChange={(event) => onChange({ ...trigger, to: event.target.value || null })} />
+                  <Input id="trigger-to" type={aiField?.kind === "date" ? "date" : undefined} value={trigger.to ?? ""} placeholder="Anything" onChange={(event) => onChange({ ...trigger, to: event.target.value || null })} />
                 )}
               </Labelled>
               <Labelled id="trigger-field" label="Field" className="sm:col-span-2">

@@ -17,7 +17,7 @@ import { getAdminPool, getPool } from "@/lib/db/pool";
 import { definitionFromInput } from "@/lib/workflows/definition";
 import { runWorkflowTick } from "@/lib/workflows/engine";
 import { createWorkflow, getRunSteps, listRuns, saveWorkflow, setWorkflowStatus, startRun } from "@/lib/workflows/store";
-import { check, variableOptions } from "@/lib/workflows/variables";
+import { variableOptions } from "@/lib/workflows/variables";
 import { createCrmMcpServer } from "@/server/mcp/server";
 import { createUser, resetDatabase } from "./helpers";
 
@@ -106,7 +106,20 @@ describe("acting on AI fields from conversations", () => {
     assert.equal((await tasks(company)).length, 1);
     await setManualAnswer(mark, pain.id, opportunity, ["Slow quoting"]);
     await setManualAnswer(mark, pain.id, opportunity, ["Admin"]);
+    assert.equal((await tasks(company)).length, 1);
+    await setManualAnswer(mark, pain.id, opportunity, ["Slow quoting"]);
     assert.equal((await tasks(company)).length, 2);
+  });
+
+  it("matches numbers and dates however they are shown, and ignores only mine", async () => {
+    const { company, opportunity } = await scene();
+    const seats = await field({ label: "Engineers", question: "How many engineers do they have working?", kind: "number" });
+    const next = await field({ label: "Next date", question: "What is the next date either side agreed to?", kind: "date" });
+    await workflow({ type: "field_changed", object: "opportunity", field: `ai:${seats.id}`, to: "1200", mine: true }, [task("Large team")]);
+    await workflow({ type: "field_changed", object: "opportunity", field: `ai:${next.id}`, to: "2027-02-03" }, [task("Prepare for {{change.to}}")]);
+    await setManualAnswer(mark, seats.id, opportunity, 1200);
+    await setManualAnswer(mark, next.id, opportunity, "2027-02-03");
+    assert.deepEqual((await tasks(company)).sort(), ["Large team", "Prepare for 2027-02-03"]);
   });
 
   it("lets a stage change depend on the opportunity's answers", async () => {
@@ -131,7 +144,7 @@ describe("acting on AI fields from conversations", () => {
     assert.deepEqual(await tasks(unknown.company), []);
   });
 
-  it("offers the answers in the editor only where there is an opportunity, and compares lists as shown", async () => {
+  it("offers the answers in the editor only where there is an opportunity", async () => {
     const options = [{ id: "11111111-1111-4111-8111-111111111111", label: "Blocker", object: "opportunity" as const, kind: "text", options: [], multiple: false }];
     const paths = (trigger: Record<string, unknown>) => {
       const read = definitionFromInput({ trigger, steps: [] });
@@ -143,9 +156,6 @@ describe("acting on AI fields from conversations", () => {
     assert.ok(paths({ type: "field_changed", object: "opportunity", field: "ai:x" }).includes(path));
     assert.ok(!paths({ type: "stage_changed", pipelineId: "22222222-2222-4222-8222-222222222222" }).includes(path));
     assert.ok(!paths({ type: "field_changed", object: "company", field: "health" }).includes(path));
-    const vars = { deal: { ai: { a: ["Us", "Them"] } } };
-    assert.equal(check({ left: "{{deal.ai.a}}", op: "is", right: "Us, Them" }, vars), true);
-    assert.equal(check({ left: "{{deal.ai.a}}", op: "is_not", right: "Us" }, vars), true);
     assert.equal("error" in definitionFromInput({ trigger: { type: "manual", object: "opportunity" }, steps: [] }), true);
   });
 

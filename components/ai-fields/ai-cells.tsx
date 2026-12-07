@@ -40,9 +40,9 @@ export function ManualMark({ name }: { name?: string | null }) {
 export function AiCellValue({ field, cell }: { field: AiField; cell: AiCell | undefined }) {
   if (!cell || cell.state === "outside") {
     return (
-      <span className="text-faint text-[13px]" title={field.source === "conversations" ? "Not checked yet" : "Not in this field's companies"}>
+      <span className="text-faint text-[13px]" title={field.source === "conversations" ? "No answer yet" : "Not in this field's companies"}>
         <span aria-hidden>·</span>
-        <span className="sr-only">{field.source === "conversations" ? "Not checked yet" : "Not checked for this company"}</span>
+        <span className="sr-only">{field.source === "conversations" ? "No answer yet" : "Not checked for this company"}</span>
       </span>
     );
   }

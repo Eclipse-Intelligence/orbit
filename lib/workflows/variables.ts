@@ -65,10 +65,6 @@ function text(value: unknown) {
   return display(value).trim().toLowerCase();
 }
 
-function listed(value: unknown) {
-  return Array.isArray(value) && value.length > 0 ? value.map(text).join(", ") : null;
-}
-
 export function check(condition: Condition, vars: Vars) {
   const left = resolve(condition.left, vars);
   const right = render(condition.right ?? "", vars).trim();
@@ -78,9 +74,9 @@ export function check(condition: Condition, vars: Vars) {
     case "is_not_empty":
       return !empty(left);
     case "is":
-      return typeof left === "boolean" ? String(left) === right.toLowerCase() : text(left) === right.toLowerCase() || listed(left) === right.toLowerCase();
+      return typeof left === "boolean" ? String(left) === right.toLowerCase() : text(left) === right.toLowerCase();
     case "is_not":
-      return typeof left === "boolean" ? String(left) !== right.toLowerCase() : text(left) !== right.toLowerCase() && listed(left) !== right.toLowerCase();
+      return typeof left === "boolean" ? String(left) !== right.toLowerCase() : text(left) !== right.toLowerCase();
     case "contains":
       return Array.isArray(left) ? left.some((item) => text(item) === right.toLowerCase()) : text(left).includes(right.toLowerCase());
     case "not_contains":

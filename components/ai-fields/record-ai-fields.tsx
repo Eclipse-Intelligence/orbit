@@ -241,7 +241,7 @@ function Answer({ field, answer, recordId, canEdit, canCheck, quotes }: { field:
         Checking…
       </span>
     ) : shown.state === "outside" ? (
-      <span className="text-subtle">{field.source === "conversations" ? "Not checked yet" : "Not checked for this company"}</span>
+      <span className="text-subtle">{field.source === "conversations" ? "No answer yet" : "Not checked for this company"}</span>
     ) : (
       <span className="text-subtle">Unknown</span>
     );

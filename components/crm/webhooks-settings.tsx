@@ -22,6 +22,7 @@ const EVENT_CHOICES = [
   "lead.created",
   "opportunity.created",
   "opportunity.stage_changed",
+  "opportunity.ai_field_changed",
   "activity.created",
   "task.created",
   "task.completed",

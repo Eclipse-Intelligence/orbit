@@ -311,15 +311,20 @@ async function prospectVars(actor: UserActor, prospectId: string) {
   };
 }
 
-function gainsOption(option: string, before: unknown, after: unknown) {
-  const has = (value: unknown) => `, ${display(value).toLowerCase()}, `.includes(`, ${option.trim().toLowerCase()}, `);
-  return has(after) && !has(before);
+function bareNumber(value: unknown) {
+  const digits = display(value).replace(/[,\s]/g, "");
+  return digits ? Number(digits) : Number.NaN;
 }
 
-async function takesSeveral(actor: UserActor, key: string) {
-  if (!key.startsWith("ai:")) return false;
-  const field = await withActor(actor, (db) => readField(db, actor.workspaceId, key.slice(3)));
-  return Boolean(field?.multiple);
+async function changedTo(actor: UserActor, key: string, to: string, before: unknown, after: unknown) {
+  const wanted = to.trim().toLowerCase();
+  const field = key.startsWith("ai:") ? await withActor(actor, (db) => readField(db, actor.workspaceId, key.slice(3))) : null;
+  if (field?.multiple) {
+    const has = (value: unknown) => `, ${display(value).toLowerCase()}, `.includes(`, ${wanted}, `);
+    return has(after) && !has(before);
+  }
+  if (field?.kind === "number") return bareNumber(after) === bareNumber(to);
+  return display(after).toLowerCase() === wanted;
 }
 
 async function dealVars(actor: UserActor, deal: Opportunity, previousStage: string | null) {
@@ -355,7 +360,8 @@ async function buildContext(actor: UserActor, trigger: Trigger, event: RunEvent)
   let companyId: string | null = null;
   let contactId: string | null = null;
   let matches = true;
-  if ("mine" in trigger && trigger.mine && (data.automatic === true || (event.actorUserId && event.actorUserId !== actor.userId))) {
+  const aboutOpportunity = trigger.type === "field_changed" && trigger.object === "opportunity";
+  if ("mine" in trigger && trigger.mine && !aboutOpportunity && (data.automatic === true || (event.actorUserId && event.actorUserId !== actor.userId))) {
     return { vars, matches: false };
   }
 
@@ -388,9 +394,7 @@ async function buildContext(actor: UserActor, trigger: Trigger, event: RunEvent)
     const before = (data.before ?? {}) as Record<string, unknown>;
     const afterValues = (data.after ?? {}) as Record<string, unknown>;
     vars.change = { field: trigger.field, from: before[trigger.field] ?? null, to: afterValues[trigger.field] ?? null };
-    if (trigger.to && display(afterValues[trigger.field]).toLowerCase() !== trigger.to.toLowerCase()) {
-      matches = (await takesSeveral(actor, trigger.field)) && gainsOption(trigger.to, before[trigger.field], afterValues[trigger.field]);
-    }
+    if (trigger.to) matches = await changedTo(actor, trigger.field, trigger.to, before[trigger.field], afterValues[trigger.field]);
     if (trigger.object === "opportunity") {
       const deal = event.entityId ? await maybe(() => getOpportunity(actor, event.entityId!)) : null;
       if (!deal || deal.archivedAt) return { vars, matches: false };

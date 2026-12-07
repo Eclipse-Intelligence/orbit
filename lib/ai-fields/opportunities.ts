@@ -45,7 +45,7 @@ export async function withOpportunityAnswers<T extends { id: string }>(actor: Ac
 
 function workflowValue(field: StoredField, answer: AiAnswer | undefined) {
   if (answer?.state !== "answered") return null;
-  if (field.kind === "yes_no" || (field.kind === "pick" && !field.multiple)) return displayAiValue(field, answer.value);
+  if (field.kind === "yes_no" || field.kind === "pick") return displayAiValue(field, answer.value);
   return answer.value;
 }
 
