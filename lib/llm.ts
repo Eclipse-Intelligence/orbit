@@ -66,6 +66,7 @@ type LlmJsonRequest<T> = {
   attempts?: number;
   model?: string;
   webSearch?: boolean;
+  effort?: "low" | "medium" | "high";
   viewer?: Viewer;
 };
 
@@ -174,6 +175,7 @@ async function attempt<T>(
           { role: "system", content: request.system },
           { role: "user", content: request.user },
         ],
+        ...(request.effort ? { reasoning_effort: request.effort } : {}),
         ...(request.webSearch ? { web_search_options: { search_context_size: "medium" } } : {}),
       }),
       signal: AbortSignal.timeout(timeoutMs),

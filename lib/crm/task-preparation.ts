@@ -14,6 +14,7 @@ export type PreparationBasis = {
   company: { id: string; name: string; description: string | null } | null;
   opportunity: { id: string; stage: string | null; status: string; value: string | null; probability: number | null; closeDate: string | null } | null;
   lastActivity: { type: string; title: string | null; occurredAt: string } | null;
+  history: { activities: number; latest: string | null; calls: number };
   lastEmailAt: string | null;
   threadLatest: string | null;
 };
