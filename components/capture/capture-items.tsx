@@ -260,7 +260,7 @@ export function CallItem({ item, now, clearId, onSent }: { item: FollowUpSuggest
       mark={<IconMark icon={item.source === "teams" ? PhoneIcon : MicIcon} />}
       title={item.title}
       when={dayLabel(item.callAt, now)}
-      meta={`${SOURCE[item.source]} · To ${names(item.to)}`}
+      meta={<span className="whitespace-normal [overflow-wrap:anywhere]">{`${SOURCE[item.source]} · To ${names(item.to)}`}</span>}
       detail={<DraftLine text={item.body} />}
       actions={[
         {
