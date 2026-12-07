@@ -10,7 +10,7 @@ import { NativeSelect } from "@/components/_ui/native-select";
 import { RecordTag } from "@/components/beautifui/record-marks";
 import DetailSection from "@/components/companies/detail/detail-section";
 import { pickColour, shortDate, SourceList } from "@/components/ai-fields/ai-cells";
-import ConversationLink, { useConversationOpen } from "@/components/ai-fields/conversation-link";
+import ConversationLink, { useQuoteShown } from "@/components/ai-fields/conversation-link";
 import { checkRecordAgainAction, restoreAnswerAction, setManualAnswerAction } from "@/app/(crm)/ai-fields";
 import { AI_NUMBER_MAX_LENGTH, displayAiValue, likelihoodText, setByText, type AiAnswer, type AiField, type AiFieldObject, type AiSource, type AiValue } from "@/lib/ai-fields/types";
 import type { CompanyFit } from "@/lib/enrichment/web-checks";
@@ -190,7 +190,7 @@ function Answer({ field, answer, recordId, canEdit, canCheck, quotes }: { field:
   const [error, setError] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
-  const opened = useConversationOpen(field.id);
+  const quoted = useQuoteShown(current);
   useEffect(() => {
     if (editing || !refocus.current) return;
     refocus.current = false;
@@ -276,7 +276,7 @@ function Answer({ field, answer, recordId, canEdit, canCheck, quotes }: { field:
         </span>
       ) : (
         <>
-          {shown.reason && (quotes || opened || !shown.conversation) && <span className="caption-style text-soft leading-[1.4]">“{shown.reason}”</span>}
+          {shown.reason && (quotes || quoted) && <span className="caption-style text-soft leading-[1.4]">“{shown.reason}”</span>}
           {shown.conversation && <ConversationLink field={field} answer={shown} />}
           {field.source === "web" && (shown.state === "answered" || shown.state === "unknown") && <Sources sources={shown.sources} checkedAt={shown.checkedAt} />}
         </>

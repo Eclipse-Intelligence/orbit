@@ -33,8 +33,10 @@ export function AnswerFocusProvider({ answers, timeline, children }: { answers: 
   );
 }
 
-export function useConversationOpen(fieldId: string) {
-  return useSourceFocus().focus?.fieldId === fieldId;
+export function useQuoteShown(answer: AiAnswer) {
+  const { focus, has } = useSourceFocus();
+  const activityId = answer.conversation?.activityId;
+  return !activityId || !has(activityId) || focus?.fieldId === answer.fieldId;
 }
 
 export default function ConversationLink({ field, answer }: { field: AiField; answer: AiAnswer }) {

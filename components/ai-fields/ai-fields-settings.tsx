@@ -169,10 +169,10 @@ export default function AiFieldsSettings({
     .filter((value): value is string => Boolean(value))
     .sort()[0];
   const refresh = next ? ` Next refresh ${shortDate(next)}.` : "";
-  const webSpend = configured ? `${fields.some((field) => field.source === "conversations") ? "Web this month" : "This month"}: ${money(spend)} of $${MONTHLY_LIMIT_USD}.${refresh}` : isOwner ? "Add PARALLEL_API_KEY in Vercel." : "Web checks aren't set up.";
-  const unreadable = !readable && fields.some((field) => field.source === "conversations") ? (isOwner ? "Add LLM_API_KEY in Vercel." : "AI isn't set up.") : null;
+  const webSpend = configured ? `${fields.some((field) => field.source === "conversations") ? "Web this month" : "This month"}: ${money(spend)} of $${MONTHLY_LIMIT_USD}.${refresh}` : isOwner ? "Add PARALLEL_API_KEY in Vercel" : "Web checks aren't set up.";
+  const unreadable = !readable && fields.some((field) => field.source === "conversations") ? (isOwner ? "Add LLM_API_KEY in Vercel" : "AI isn't set up.") : null;
   const web = fields.length === 0 || fields.some((field) => field.source === "web") ? webSpend : null;
-  const description = [web, unreadable].filter(Boolean).join(" ") || undefined;
+  const description = [web, unreadable].filter(Boolean).join(" · ") || undefined;
 
   return (
     <SettingsPage title="AI fields" action={add}>

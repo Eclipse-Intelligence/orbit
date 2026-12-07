@@ -500,12 +500,12 @@ function ActivityRow({
   open: boolean;
   onToggle: () => void;
 }) {
-  const source = useSourceFocus().focus;
+  const { focus: source, wasShown } = useSourceFocus();
   const focus = source?.activityId === activity.id ? source : null;
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => {
-    if (focus && !row.current?.querySelector("mark")) row.current?.scrollIntoView({ block: "start" });
-  }, [focus]);
+    if (focus && !wasShown(focus)) row.current?.scrollIntoView({ block: "start" });
+  }, [focus, wasShown]);
   const kind = timelineKind(activity);
   const mark = kind ? MARKS[kind] : OTHER_MARK;
   const Icon = mark.icon;

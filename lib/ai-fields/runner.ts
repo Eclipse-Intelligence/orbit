@@ -615,6 +615,14 @@ export function checkNowMessage(report: AiFieldsReport, viewer?: Actor): { ok: t
   return { ok: true, message: "Nothing to check" };
 }
 
+export function checkedMessage(results: ({ ok: true; message: string } | { error: string })[]): { ok: true; message: string } | { error: string } {
+  const errors = results.flatMap((result) => ("error" in result ? [result.error] : []));
+  const messages = results.flatMap((result) => ("message" in result ? [result.message] : []));
+  const done = ["Checking…", "Checked."].find((message) => messages.includes(message));
+  if (errors.length > 0) return done ? { ok: true, message: `${done} ${errors.join(" ")}` } : { error: errors.join(" ") };
+  return { ok: true, message: done ?? messages[0] ?? "Nothing to check" };
+}
+
 export async function autoAiFields(actor: Actor, companyId: string) {
   try {
     if (!parallelKey()) return;

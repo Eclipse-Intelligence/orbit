@@ -20,7 +20,7 @@ import {
   showRuleAsColumn,
   type AiFieldInput,
 } from "@/lib/ai-fields/fields";
-import { checkCompanyNow, checkNowMessage, kickAiFields } from "@/lib/ai-fields/runner";
+import { checkCompanyNow, checkedMessage, checkNowMessage, kickAiFields } from "@/lib/ai-fields/runner";
 import type { AiAnswer, AiField, AiFieldObject, CompanyView } from "@/lib/ai-fields/types";
 import { SETTINGS_PATHS } from "@/lib/settings-nav";
 
@@ -157,13 +157,14 @@ export async function restoreAnswerAction(fieldId: string, recordId: string): Pr
     const { field, answer } = await revertToWebAnswer(user, fieldId, recordId);
     refreshRecord(field.object, recordId);
     if (field.source === "conversations") {
-      await checkRecordConversations(user, field.object, recordId, { fieldIds: [fieldId] });
+      const checked = await checkRecordConversations(user, field.object, recordId, { fieldIds: [fieldId] });
+      if ("error" in checked) return checked;
       return { answer: (await getAnswer(user, fieldId, recordId)).answer };
     }
     if (answer.state === "checking") kickAiFields(user, { companyId: recordId, fieldIds: [fieldId] });
     return { answer };
   } catch (error) {
-    return failure(error, "Couldn't clear your answer. Try again.");
+    return failure(error, "Couldn't change the answer. Try again.");
   }
 }
 
@@ -183,10 +184,7 @@ export async function checkRecordAgainAction(object: AiFieldObject, recordId: st
       ...(conversations.length > 0 ? [checkRecordConversations(user, object, recordId, { fieldIds: conversations })] : []),
     ]);
     refreshRecord(object, recordId);
-    const failed = results.find((result) => "error" in result);
-    if (failed) return failed;
-    const messages = results.flatMap((result) => ("message" in result ? [result.message] : []));
-    return { ok: true, message: ["Checking…", "Checked."].find((message) => messages.includes(message)) ?? messages[0] ?? "Nothing to check" };
+    return checkedMessage(results);
   } catch (error) {
     return failure(error, "Couldn't check again. Try again.");
   }

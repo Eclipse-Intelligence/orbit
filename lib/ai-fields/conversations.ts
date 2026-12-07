@@ -494,6 +494,7 @@ export async function checkRecordConversations(actor: Actor, object: AiFieldObje
       fetchImpl: options.fetchImpl,
       only: { object, id: recordId, fieldIds: marked.fieldIds },
     });
+    if (report.asked > 0) await noteFields(actor, null).catch((error) => console.error("Clearing an AI field error failed", error));
     return { ok: true, message: report.asked > 0 ? "Checked." : "No conversations to read" };
   } catch (error) {
     if (!(error instanceof LlmError)) console.error("Checking conversations failed", error);

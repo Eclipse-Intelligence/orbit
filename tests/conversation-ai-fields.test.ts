@@ -5,7 +5,7 @@ import { parseAiFilter, aiFilterValue } from "@/lib/ai-fields/params";
 import { findQuote, quoteRange } from "@/lib/ai-fields/quotes";
 import { getAnswer, getCompanyAnswers, getOpportunityAnswers, revertToWebAnswer, setManualAnswer } from "@/lib/ai-fields/answers";
 import { aiFieldEditImpact, aiFieldStats, checkFieldAgain, listAiFields, saveAiField, setAiFieldPaused, type AiFieldInput } from "@/lib/ai-fields/fields";
-import { runAiFields } from "@/lib/ai-fields/runner";
+import { checkedMessage, runAiFields } from "@/lib/ai-fields/runner";
 import { archiveActivity, createActivity, updateActivity } from "@/lib/crm/activities";
 import { createCompany, listCompanies } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
@@ -652,6 +652,18 @@ describe("AI fields from conversations", () => {
     const cleared = (await listAiFields(mark, "opportunity"))[0];
     assert.equal(cleared.lastError, null);
     assert.ok(cleared.lastRunAt);
+  });
+
+  it("clears the failure when checking one record works, and says what worked when only the web check fails", async () => {
+    const { company, opportunity } = await scene();
+    await field();
+    await log(company, HIRE);
+    await drain(gateway(() => "down"));
+    assert.ok((await listAiFields(mark, "opportunity"))[0].lastError);
+    await checkRecordConversations(mark, "opportunity", opportunity, { fetchImpl: gateway().fetchImpl });
+    assert.equal((await listAiFields(mark, "opportunity"))[0].lastError, null);
+    assert.deepEqual(checkedMessage([{ error: "Monthly limit of $100 reached." }, { ok: true, message: "Checked." }]), { ok: true, message: "Checked. Monthly limit of $100 reached." });
+    assert.deepEqual(checkedMessage([{ error: "Web check failed. Try again." }]), { error: "Web check failed. Try again." });
   });
 
   it("counts answers and the companies still to read for Settings", async () => {
