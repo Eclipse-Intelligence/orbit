@@ -9,7 +9,6 @@ create table if not exists crm.worth_sending_reads (
   text_hash text not null,
   points jsonb not null default '[]'::jsonb,
   said_at timestamptz not null,
-  checked_at timestamptz,
   created_at timestamptz not null default now(),
   constraint worth_sending_reads_source check ((activity_id is null) <> (message_id is null)),
   constraint worth_sending_reads_hash check (char_length(text_hash) between 1 and 64),

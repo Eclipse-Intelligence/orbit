@@ -98,7 +98,7 @@ type MailRow = { id: string; subject: string | null; at: Date; from_email: strin
 
 async function emailsInDb(db: Db, actor: UserActor, people: Person[], own: Set<string>, since: Date, now: Date) {
   const result = await db.query<MailRow>(
-    `select distinct on (coalesce(m.internet_message_id, m.id::text)) m.id, m.subject, coalesce(m.received_at, m.sent_at, m.created_at) as at, lower(m.from_email) as from_email,
+    `select distinct on (coalesce(m.internet_message_id, m.id::text)) m.id, m.subject, coalesce(m.sent_at, m.received_at, m.created_at) as at, lower(m.from_email) as from_email,
        coalesce(m.body_text, m.snippet) as body, r.sent_to
      from crm.mail_messages m
      join crm.mail_folders f on f.id = m.folder_id and f.role not in ('trash', 'junk', 'outbox', 'drafts')
@@ -107,7 +107,7 @@ async function emailsInDb(db: Db, actor: UserActor, people: Person[], own: Set<s
        from jsonb_array_elements(coalesce(m.to_recipients, '[]'::jsonb) || coalesce(m.cc_recipients, '[]'::jsonb)) x
        where jsonb_typeof(x) = 'object'
      ) r
-     where m.user_id = $1 and not m.is_draft and coalesce(m.received_at, m.sent_at, m.created_at) between $4 and $5
+     where m.user_id = $1 and not m.is_draft and coalesce(m.sent_at, m.received_at, m.created_at) between $4 and $5
        and (lower(m.from_email) = any($3::text[]) or (lower(m.from_email) = any($6::text[]) and r.sent_to && $3::text[]))
        and ${notSensitiveThreadSql("$1", "$2", "m.source_id", "m.thread_key")}
        and ${noSensitivePeopleSql("$1", "$2", "array[lower(m.from_email)] || r.sent_to")}
@@ -118,7 +118,7 @@ async function emailsInDb(db: Db, actor: UserActor, people: Person[], own: Set<s
     const text = stripQuoted(row.body ?? "").trim();
     const out = own.has(row.from_email);
     const involved = people.filter((person) => (out ? row.sent_to.includes(person.email) : person.email === row.from_email));
-    return text && involved.length ? [{ id: row.id, kind: "email", direction: out ? "out" : "in", at: row.at, title: row.subject, text, people: involved }] : [];
+    return (text || out) && involved.length ? [{ id: row.id, kind: "email", direction: out ? "out" : "in", at: row.at, title: row.subject, text, people: involved }] : [];
   });
 }
 

@@ -30,6 +30,7 @@ export type Library = {
 };
 
 const HIGHLIGHTS_MAX = 6_000;
+const EMBED_AT_ONCE = 256;
 const NEWSLETTER_DAYS = 30;
 const NEWSLETTERS_MAX = 200;
 const ARTICLES_MAX = 60;
@@ -40,7 +41,7 @@ const RECALL_CARDS = 5;
 const RECALL_PASSAGES = 3;
 const KNOWLEDGE_HITS = 6;
 const PASSAGE_CHARS = 1_500;
-const PRIVATE_HOSTS = /(^|\.)(readwise\.io|getrecall\.ai|recall\.it|mail\.google\.com|outlook\.(office|live)\.com|notion\.so|docs\.google\.com|drive\.google\.com|sharepoint\.com)$/i;
+const PRIVATE_HOSTS = /(^|\.)(readwise\.io|getrecall\.ai|recall\.it|mail\.google\.com|outlook\.(office|live)\.com|notion\.so|notion\.site|dropbox\.com|loom\.com|onedrive\.live\.com|1drv\.ms|box\.com|wetransfer\.com|docs\.google\.com|drive\.google\.com|sharepoint\.com)$/i;
 const ARTICLE_PATH = /^\/(articles?|blog|notes|insights?|guides?|posts?|resources|news|learn)\/[^/]+/i;
 const TRACKING = /^(utm_|fbclid$|gclid$|mc_|ref$|_hs)/i;
 
@@ -110,7 +111,10 @@ async function newsletters(actor: UserActor, since: Date | null, options: Librar
   const workspaceIds = (await workspaceActors(actor)).map((item) => item.workspaceId);
   const found = await researchMail(actor, { hours, limit: NEWSLETTERS_MAX, workspaceIds });
   return found.flatMap((email) =>
-    chunkText(email.text).map((text) => passage("newsletter", email.id, email.subject || email.name || email.from, null, dated(email.receivedAt), text)),
+    chunkText(email.text).map((text) => ({
+      ...passage("newsletter", email.id, email.subject || email.name || email.from, null, dated(email.receivedAt), text),
+      key: sourceKey(null, `newsletter ${email.id}`),
+    })),
   );
 }
 
@@ -147,10 +151,19 @@ export async function loadLibrary(actor: UserActor, since: Date | null, options:
     newsletters(actor, since, options).catch(tolerate("newsletters", true)),
     articles(actor, options).catch(tolerate("the website", false)),
   ]);
-  const passages = found.flat().filter((item) => item.text.length >= 40);
-  const vectors = passages.length ? await embedTexts(passages.map((item) => item.finding), { fetchImpl: options.fetchImpl }) : [];
+  const passages = found
+    .flat()
+    .filter((item) => item.text.length >= 40)
+    .sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0));
+  const embedded: Library["passages"] = [];
+  while (embedded.length < passages.length && Date.now() < options.deadline) {
+    const batch = passages.slice(embedded.length, embedded.length + EMBED_AT_ONCE);
+    const vectors = await embedTexts(batch.map((item) => item.finding), { fetchImpl: options.fetchImpl });
+    embedded.push(...batch.map((item, index) => ({ passage: item, vector: vectors[index] })));
+  }
+  if (embedded.length < passages.length) console.error(`Worth sending ran out of time after the newest ${embedded.length} of ${passages.length} passages`);
   return {
-    passages: passages.map((item, index) => ({ passage: item, vector: vectors[index] })),
+    passages: embedded,
     connectedAt: { readwise: readwise?.connected_at ?? null, recall: recall?.connected_at ?? null },
     complete,
   };

@@ -833,7 +833,8 @@ async function unitState(actor: UserActor, kind: UnitKind, day: string, now: Dat
       ((kind === "market" && Boolean(row.summary?.skipped)) || (kind === "reading" && row.summary?.more === true)) && row.hour < FINAL_HOUR;
     if (result.rows.some((row) => row.status === "done" && !unfinished(row))) return "done";
     if (result.rows.some((row) => row.status === "running" && now.getTime() - row.started_at.getTime() < STALE_RUN_MS)) return "running";
-    if (result.rows.filter((row) => row.status === "failed").length >= 2) return "failing";
+    const cutShort = (row: { status: string }) => kind === "reading" && row.status === "running";
+    if (result.rows.filter((row) => row.status === "failed" || cutShort(row)).length >= 2) return "failing";
     return "todo";
   });
 }

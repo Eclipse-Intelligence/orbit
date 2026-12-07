@@ -74,6 +74,12 @@ describe("worth sending", () => {
   const run = (actor = mark, now = new Date()) => runReading(actor, { deadline: Date.now() + 240_000, now, day: londonDay(now), fetchImpl, lookup, render: null });
   const matches = async (actor = mark) => (await admin().query("select * from crm.worth_sending where user_id = $1 order by created_at", [actor.userId])).rows;
 
+  const setChecked = (at: Date | null) =>
+    admin().query("update crm.worth_sending_reads set points = (select jsonb_agg(p || jsonb_build_object('checkedAt', $1::text)) from jsonb_array_elements(points) p)", [at?.toISOString() ?? null]);
+
+  const sharedDone = (now: Date) =>
+    admin().query("insert into crm.learning_runs (workspace_id, kind, status, started_at, finished_at, summary) select $1, k, 'done', $2, $2, '{}' from unnest(array['business', 'market']) k", [mark.workspaceId, new Date(now.getTime() - 60_000)]);
+
   async function call(text: string, at = ago(9), contactId = sarah) {
     const id = (await createActivity(mark, { type: "call", title: "Intro call", body: "Call", occurredAt: at.toISOString(), contactId, companyId })).body.activity.id;
     await admin().query("insert into crm.call_insights (workspace_id, activity_id, contact_id, company_id, source, transcript, status, summary) values ($1, $2, $3, $4, 'teams', $5, 'ready', 'Call.')", [mark.workspaceId, id, contactId, companyId, text]);
@@ -168,7 +174,7 @@ describe("worth sending", () => {
     await call(`Sarah Cole: ${WORRY}.`);
     await run();
     await admin().query("update crm.worth_sending set created_at = now() - interval '10 days', day = day - 10");
-    await admin().query("update crm.worth_sending_reads set checked_at = null");
+    await setChecked(null);
     world.asked = [];
     assert.deepEqual(await run(), { read: 0, found: 0 });
     assert.equal((await matches()).length, 1);
@@ -179,13 +185,13 @@ describe("worth sending", () => {
     await call(`Sarah Cole: ${WORRY}.`);
     world.match = false;
     assert.equal((await run()).found, 0);
-    await admin().query("update crm.worth_sending_reads set checked_at = now() - interval '1 day'");
+    await setChecked(ago(1));
     world.match = true;
     world.asked = [];
     assert.equal((await run()).found, 0);
     assert.deepEqual(world.asked, []);
     assert.match(world.exports.at(-1)!, /updatedAfter=/);
-    await admin().query("update crm.worth_sending_reads set checked_at = now() - interval '1 day'");
+    await setChecked(ago(1));
     world.books[0].highlights[0].created_at = new Date().toISOString();
     assert.equal((await run()).found, 1);
   });
@@ -196,7 +202,7 @@ describe("worth sending", () => {
     world.recallDown = true;
     world.match = false;
     await run();
-    const checked = async () => (await admin().query("select checked_at from crm.worth_sending_reads")).rows[0].checked_at;
+    const checked = async () => (await admin().query("select points->0->>'checkedAt' as at from crm.worth_sending_reads")).rows[0].at;
     assert.equal(await checked(), null);
     world.recallDown = false;
     await run();
@@ -261,6 +267,35 @@ describe("worth sending", () => {
     }
   });
 
+  it("keeps the whole library open for someone left alone the night their colleague on the call was matched", async () => {
+    const tom = (await createContact(mark, { companyId, firstName: "Tom", lastName: "Reed", email: "tom@northgate.test" })).body.contact.id;
+    const id = await call(`Sarah Cole: ${WORRY}.`);
+    await run();
+    await admin().query("delete from crm.worth_sending");
+    await admin().query("insert into crm.activity_contacts (activity_id, contact_id) values ($1, $2) on conflict do nothing", [id, tom]);
+    await admin().query(
+      "update crm.worth_sending_reads set points = jsonb_build_array(jsonb_build_object('contactId', $1::text, 'quote', $3::text, 'about', 'a', 'checkedAt', null), jsonb_build_object('contactId', $2::text, 'quote', $3::text, 'about', 'b', 'checkedAt', null))",
+      [sarah, tom, WORRY],
+    );
+    await mail("out", "Sent this morning.", ago(1), "recent");
+    assert.equal((await run()).found, 1);
+    const points = (await admin().query("select points from crm.worth_sending_reads")).rows[0].points as { contactId: string; checkedAt: string | null }[];
+    assert.equal(points.find((point) => point.contactId === sarah)!.checkedAt, null);
+    assert.notEqual(points.find((point) => point.contactId === tom)!.checkedAt, null);
+    await admin().query("delete from crm.contacts where id = $1", [tom]);
+  });
+
+  it("lets the brief go out when reading was cut short twice", async () => {
+    const now = new Date(`${londonDay(new Date())}T01:40:00Z`);
+    await sharedDone(now);
+    for (const minutes of [15, 30]) {
+      await admin().query("insert into crm.learning_runs (workspace_id, user_id, kind, trigger, started_at) values ($1, $2, 'reading', 'nightly', $3)", [mark.workspaceId, mark.userId, new Date(now.getTime() - minutes * 60_000)]);
+    }
+    const { report } = await runNightlyLearning({ deadline: Date.now() + 50_000, fetchImpl, now });
+    const kinds = report.filter((item) => item.userId === mark.userId).map((item) => item.kind);
+    assert.ok(kinds.includes("brief") && !kinds.includes("reading"), kinds.join());
+  });
+
   it("holds the brief back while there is still reading to do, until 3am", async () => {
     await call(`Sarah Cole: ${WORRY}.`);
     const at = (hour: number) => new Date(`${londonDay(new Date())}T0${hour}:30:00Z`);
@@ -268,6 +303,7 @@ describe("worth sending", () => {
       const { report } = await runNightlyLearning({ deadline: Date.now() + budget, fetchImpl, now });
       return report.filter((item) => item.userId === mark.userId).map((item) => item.kind);
     };
+    await sharedDone(at(1));
     const early = await kinds(at(1), 50_000);
     assert.ok(early.includes("reading") && !early.includes("brief"), early.join());
     const late = await kinds(at(4), 50_000);
