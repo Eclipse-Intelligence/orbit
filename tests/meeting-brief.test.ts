@@ -287,6 +287,18 @@ describe("what a brief says", () => {
     await sql("delete from crm.ai_fields where id = $1", [field]);
   });
 
+  it("keeps a concern from a call recorded on one microphone, where every line is under one name", async () => {
+    const id = await event();
+    const call = (await createActivity(mark, { type: "call", title: "One microphone", contactId: sarah, occurredAt: new Date(Date.now() - 6 * 24 * HOUR).toISOString() })).body.activity.id;
+    await sql("insert into crm.call_insights (workspace_id, activity_id, contact_id, company_id, source, transcript, status) values ($1, $2, $3, $4, 'granola', $5, 'ready')", [mark.workspaceId, call, sarah, company, "Mark Ridgeon: How does it look?\nMark Ridgeon: The January start really worries me."]);
+    const brief = await prepared(id, (prompt) => {
+      const source = idOf(prompt, "The January start really worries me.");
+      return { concerns: [{ quote: "The January start really worries me", who: "Sarah Cole", source }, { quote: "The January start really worries me", who: "Mark Ridgeon", source }] };
+    });
+    assert.deepEqual(brief.concerns.map((item) => [item.quote, item.who]), [["The January start really worries me.", "Sarah"]]);
+    await sql("delete from crm.activities where id = $1", [call]);
+  });
+
   it("keeps long answers and long material whole", async () => {
     const id = await event();
     const end = `${"They talked it through at length. ".repeat(6_000)}The very last word.`;

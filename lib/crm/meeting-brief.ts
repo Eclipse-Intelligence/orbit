@@ -251,6 +251,11 @@ function speakerAt(text: string, at: number) {
   return null;
 }
 
+function oneMicrophone(text: string) {
+  const labels = [...text.matchAll(/^(?:\[[^\]\n]*\]\s*)?([^:\n]{1,80}):(?:\s|$)/gm)].map((match) => match[1].trim().toLowerCase());
+  return new Set(labels).size <= 1;
+}
+
 function sameName(left: string, right: string) {
   const a = left.trim().toLowerCase();
   const b = right.trim().toLowerCase();
@@ -265,7 +270,7 @@ function concernOf(entry: Answer["concerns"][number], source: CitedSource | null
   const text = heard ? spoken : source.text;
   const range = heard ?? (written && quotedBy(source.text, written) ? written : null);
   if (!range) return null;
-  const speaker = heard && (source.kind === "call" || source.kind === "meeting") ? speakerAt(spoken, range.start) : null;
+  const speaker = heard && (source.kind === "call" || source.kind === "meeting") && !oneMicrophone(spoken) ? speakerAt(spoken, range.start) : null;
   if (source.from && isOwn(source.from.address)) return null;
   const outside = speaker ? names.find((name) => sameName(name, speaker)) : null;
   if (speaker && !outside && (/^(me|you)$/i.test(speaker) || own.some((name) => sameName(name, speaker)))) return null;
