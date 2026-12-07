@@ -47,6 +47,9 @@ export default async function BoardPage({
   }
   const filters = opportunityQueryFromSearchParams(query);
   filters.closing = undefined;
+  filters.ai = undefined;
+  filters.sort = undefined;
+  filters.aiSort = undefined;
   const page = pageFromParams(query);
   filters.pipelineId = board.id;
   filters.limit = PAGE_SIZE;

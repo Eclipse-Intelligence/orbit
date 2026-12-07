@@ -34,12 +34,13 @@ function failure(error: unknown, fallback: string): Failure {
 
 function refreshLists() {
   revalidatePath("/");
+  revalidatePath("/opportunities");
   revalidatePath(SETTINGS_PATHS.aiFields);
 }
 
 function refreshRecord(object: AiFieldObject, recordId: string) {
   revalidatePath(object === "opportunity" ? dealHref(recordId) : companyHref(recordId));
-  if (object === "company") revalidatePath("/");
+  revalidatePath(object === "opportunity" ? "/opportunities" : "/");
 }
 
 async function signedIn() {
@@ -110,6 +111,7 @@ export async function setAiFieldHiddenAction(fieldId: string, hidden: boolean): 
   try {
     await setAiFieldHidden(await signedIn(), fieldId, hidden);
     revalidatePath("/");
+    revalidatePath("/opportunities");
     return { ok: true };
   } catch (error) {
     return failure(error, "Couldn't change the column. Try again.");

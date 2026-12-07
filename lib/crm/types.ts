@@ -348,6 +348,9 @@ export type OpportunityWrite = {
   description?: string | null;
 };
 
+export const OPPORTUNITY_SORTS = ["name", "stage", "company", "value", "close", "owner"] as const;
+export type OpportunitySort = (typeof OPPORTUNITY_SORTS)[number];
+
 export type OpportunityListQuery = {
   query?: string;
   companyId?: string;
@@ -359,6 +362,10 @@ export type OpportunityListQuery = {
   closing?: boolean;
   includeArchived?: boolean;
   order?: "recent" | "board";
+  sort?: OpportunitySort;
+  aiSort?: string;
+  direction?: "asc" | "desc";
+  ai?: AiFilter[];
   limit?: number;
   offset?: number;
 };

@@ -16,7 +16,7 @@ import { conversationText } from "@/components/ai-fields/conversation-link";
 import { checkRecordAgainAction, getAnswerAction, restoreAnswerAction, setManualAnswerAction } from "@/app/(crm)/ai-fields";
 import { AI_NUMBER_MAX_LENGTH, displayAiValue, likelihoodText, setByText, type AiAnswer, type AiCell, type AiField, type AiValue } from "@/lib/ai-fields/types";
 import { campaignThreadPath } from "@/lib/campaigns/format";
-import { companyHref } from "@/lib/crm/hrefs";
+import { companyHref, dealHref } from "@/lib/crm/hrefs";
 import { cn } from "@/lib/utils";
 import EditIcon from "@/public/assets/images/workflows/edit.svg";
 import RefreshIcon from "@/public/assets/images/mail/refresh.svg";
@@ -154,7 +154,7 @@ function AnswerEditor({ field, answer, onSaved, onCancel }: { field: AiField; an
   );
 }
 
-export function AnswerDetail({ field, companyId, canManage, showTitle = true }: { field: AiField; companyId: string; canManage: boolean; showTitle?: boolean }) {
+export function AnswerDetail({ field, recordId, canManage, canCheck = true, showTitle = true }: { field: AiField; recordId: string; canManage: boolean; canCheck?: boolean; showTitle?: boolean }) {
   const router = useRouter();
   const [answer, setAnswer] = useState<AiAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -164,7 +164,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
 
   useEffect(() => {
     let live = true;
-    void getAnswerAction(field.id, companyId)
+    void getAnswerAction(field.id, recordId)
       .then((result) => {
         if (!live) return;
         if ("error" in result) setError(result.error);
@@ -176,7 +176,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
     return () => {
       live = false;
     };
-  }, [field.id, companyId]);
+  }, [field.id, recordId]);
 
   function changed(next: AiAnswer) {
     setAnswer(next);
@@ -188,13 +188,13 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
     setError(null);
     setMessage(null);
     start(async () => {
-      const result = await checkRecordAgainAction("company", companyId, [field.id]);
+      const result = await checkRecordAgainAction(field.object, recordId, [field.id]);
       if ("error" in result) {
         setError(result.error);
         return;
       }
       setMessage(result.message);
-      const fresh = await getAnswerAction(field.id, companyId);
+      const fresh = await getAnswerAction(field.id, recordId);
       if (!("error" in fresh)) setAnswer(fresh.answer);
       router.refresh();
     });
@@ -203,7 +203,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
   function restoreWeb() {
     setError(null);
     start(async () => {
-      const result = await restoreAnswerAction(field.id, companyId);
+      const result = await restoreAnswerAction(field.id, recordId);
       if ("error" in result) setError(result.error);
       else changed(result.answer);
     });
@@ -243,7 +243,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
             {answer.reason && <p className="ui-style text-soft break-words">“{answer.reason}”</p>}
             {answer.conversation && (
               <Link
-                href={answer.conversation.prospectId ? campaignThreadPath(answer.conversation.prospectId) : `${companyHref(companyId)}?answer=${field.id}`}
+                href={answer.conversation.prospectId ? campaignThreadPath(answer.conversation.prospectId) : `${field.object === "opportunity" ? dealHref(recordId) : companyHref(recordId)}?answer=${field.id}`}
                 className="caption-style text-subtle hover:text-foreground w-fit underline decoration-white/30 underline-offset-2"
               >
                 {conversationText(answer.conversation)}
@@ -273,7 +273,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
           <span className="caption-style text-subtle flex flex-wrap items-center gap-x-2">
             {timing ? `${timing}.` : null}
-            {answer.manual && canManage && (
+            {answer.manual && canManage && canCheck && (
               <Button variant="link" size="none" className="caption-style text-subtle" onClick={restoreWeb} disabled={pending}>
                 {field.source === "conversations" ? (pending ? "Checking…" : "Clear and check again") : answer.web ? "Use web answer" : "Clear and check the web"}
               </Button>
@@ -281,7 +281,7 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
           </span>
           {canManage && (
             <span className="flex items-center gap-1">
-              {!answer.manual && (answer.state !== "outside" || field.source === "conversations") && (
+              {canCheck && !answer.manual && (answer.state !== "outside" || field.source === "conversations") && (
                 <Button variant="ghost" size="sm" onClick={checkAgain} disabled={pending}>
                   <RefreshIcon aria-hidden className="size-3" />
                   {pending ? "Checking…" : "Check again"}
@@ -299,11 +299,11 @@ export function AnswerDetail({ field, companyId, canManage, showTitle = true }: 
   );
 }
 
-export function AiCellButton({ field, cell, companyId, companyName, canManage }: { field: AiField; cell: AiCell | undefined; companyId: string; companyName: string; canManage: boolean }) {
+export function AiCellButton({ field, cell, recordId, recordName, canManage, canCheck = true }: { field: AiField; cell: AiCell | undefined; recordId: string; recordName: string; canManage: boolean; canCheck?: boolean }) {
   const phone = usePhone();
   const [open, setOpen] = useState(false);
   const value = <AiCellValue field={field} cell={cell} />;
-  const label = `${field.label} for ${companyName}. Show answer and sources`;
+  const label = `${field.label} for ${recordName}. Show answer and sources`;
   const buttonClass = cn(
     "-mx-1.5 cursor-pointer rounded-md px-1.5 py-1 outline-none hover:bg-white/6 focus-visible:ring-2 focus-visible:ring-ring/60",
     open && "bg-white/6",
@@ -316,7 +316,7 @@ export function AiCellButton({ field, cell, companyId, companyName, canManage }:
         </button>
         <SheetContent side="bottom" onClick={(event) => event.stopPropagation()}>
           <SheetHeader className="px-4">
-            <SheetTitle className="truncate">{companyName}</SheetTitle>
+            <SheetTitle className="truncate">{recordName}</SheetTitle>
             <SheetDescription className="sr-only">{field.label} answer and sources</SheetDescription>
             <SheetClose asChild>
               <Button variant="ghost" size="icon-sm" className="-mr-1" aria-label="Close">
@@ -324,7 +324,7 @@ export function AiCellButton({ field, cell, companyId, companyName, canManage }:
               </Button>
             </SheetClose>
           </SheetHeader>
-          <ScrollArea viewportClassName="max-h-[calc(85dvh-56px)]">{open && <AnswerDetail field={field} companyId={companyId} canManage={canManage} />}</ScrollArea>
+          <ScrollArea viewportClassName="max-h-[calc(85dvh-56px)]">{open && <AnswerDetail field={field} recordId={recordId} canManage={canManage} canCheck={canCheck} />}</ScrollArea>
         </SheetContent>
       </Sheet>
     );
@@ -337,7 +337,7 @@ export function AiCellButton({ field, cell, companyId, companyName, canManage }:
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" side="bottom" className="w-[22rem] max-w-[calc(100vw-2rem)] p-0" onClick={(event) => event.stopPropagation()}>
-        {open && <AnswerDetail field={field} companyId={companyId} canManage={canManage} />}
+        {open && <AnswerDetail field={field} recordId={recordId} canManage={canManage} canCheck={canCheck} />}
       </PopoverContent>
     </Popover>
   );

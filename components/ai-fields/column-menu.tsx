@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import {
@@ -42,6 +42,7 @@ export function AiColumnHeader({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [checking, setChecking] = useHeldChecking();
+  const filterNext = useRef(false);
   const [, start] = useTransition();
 
   function run(action: () => Promise<{ ok: true } | { error: string }>, done?: () => void) {
@@ -78,12 +79,27 @@ export function AiColumnHeader({
           />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-[min(240px,calc(100vw-2rem))]">
+      <DropdownMenuContent
+        align="start"
+        className="w-[min(240px,calc(100vw-2rem))]"
+        onCloseAutoFocus={(event) => {
+          if (!filterNext.current) return;
+          filterNext.current = false;
+          event.preventDefault();
+          onFilter();
+        }}
+      >
         <DropdownMenuLabel className="leading-[1.4] font-normal whitespace-normal">{field.question}</DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => onSort("desc")}>Sort high to low</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onSort("asc")}>Sort low to high</DropdownMenuItem>
-        <DropdownMenuItem onSelect={onFilter}>Filter…</DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            filterNext.current = true;
+          }}
+        >
+          Filter…
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         {canManage && (
           <>
@@ -94,7 +110,7 @@ export function AiColumnHeader({
                 setChecking(true);
                 run(
                   () => checkFieldAgainAction(field.id),
-                  () => onNotice(`Checking ${field.label} for every company.`),
+                  () => onNotice(`Checking ${field.label} for every ${field.object}.`),
                 );
               }}
             >

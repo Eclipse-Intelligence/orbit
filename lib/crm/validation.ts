@@ -13,6 +13,7 @@ import {
   CONTACT_PRESENCE,
   CONTACT_SORTS,
   ACCOUNT_HEALTH,
+  OPPORTUNITY_SORTS,
   OPPORTUNITY_STATUSES,
   TASK_PRIORITIES,
   TASK_STATUSES,
@@ -508,6 +509,15 @@ export function opportunityQueryFromSearchParams(params: URLSearchParams): Oppor
   const tag = tagParam(params);
   if (tag) query.tag = tag;
   if (params.get("closing") === "true") query.closing = true;
+  const sort = params.get("sort");
+  const aiSort = aiSortField(sort);
+  if (aiSort) query.aiSort = aiSort;
+  const column = OPPORTUNITY_SORTS.find((item) => item === sort);
+  if (column) query.sort = column;
+  const direction = params.get("order");
+  if (direction === "asc" || direction === "desc") query.direction = direction;
+  const ai = aiFiltersFromParams(params);
+  if (ai.length > 0) query.ai = ai;
   if (params.get("include_archived") === "true") query.includeArchived = true;
   return { ...query, ...paging(params) };
 }

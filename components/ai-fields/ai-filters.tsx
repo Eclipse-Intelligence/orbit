@@ -6,7 +6,9 @@ import { Checkbox } from "@/components/_ui/checkbox";
 import { DatePicker } from "@/components/_ui/date-picker";
 import { Input } from "@/components/_ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
+import { Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { AiMark } from "@/components/ai-fields/ai-cells";
+import { usePhone } from "@/components/ai-fields/answer-detail";
 import { aiFilterValue, type AiFilter } from "@/lib/ai-fields/params";
 import { AI_NUMBER_MAX_LENGTH, type AiField } from "@/lib/ai-fields/types";
 import { formatDateLabel } from "@/lib/date-input";
@@ -278,41 +280,70 @@ export function AiFilterChip({
   onOpenChange: (open: boolean) => void;
   onChange: (filter: AiFilter | null) => void;
 }) {
+  const phone = usePhone();
   const value = aiFilterSummary(filter);
+  const chip = (
+    <Button
+      variant="secondary"
+      size="none"
+      aria-label={`${field.label}: ${value}. Change`}
+      data-state={open ? "open" : "closed"}
+      onClick={phone ? () => onOpenChange(true) : undefined}
+      className="group h-[30px] max-w-[22rem] gap-0 overflow-hidden text-[12px] data-[state=open]:bg-muted"
+    >
+      <span className="text-subtle flex shrink-0 items-center gap-1 px-[9px] font-normal">
+        <AiMark field={field} />
+        {field.label}
+      </span>
+      <span aria-hidden className="h-full w-px shrink-0 bg-white/8" />
+      <span className="flex min-w-0 items-center gap-1.5 px-[9px]">
+        <span className="truncate">{value}</span>
+        <ChevronDownIcon aria-hidden className="size-3 shrink-0 text-[#898b8d] transition-transform duration-200 ease-power3-out group-data-[state=open]:rotate-180" />
+      </span>
+    </Button>
+  );
+  const editor = (
+    <div className="flex flex-col gap-3">
+      <AiFilterEditor field={field} filter={filter} onChange={onChange} />
+      <div className="flex justify-between gap-2 pt-3">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            onChange(null);
+            onOpenChange(false);
+          }}
+        >
+          Remove filter
+        </Button>
+        <Button variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
+          Done
+        </Button>
+      </div>
+    </div>
+  );
+  if (phone) {
+    return (
+      <>
+        {chip}
+        <Sheet open={open} onOpenChange={onOpenChange}>
+          <SheetContent side="bottom">
+            <SheetHeader className="px-4">
+              <SheetTitle>Filter</SheetTitle>
+              <SheetDescription className="sr-only">Filter by {field.label}</SheetDescription>
+              <SheetCloseButton />
+            </SheetHeader>
+            <div className="p-4">{editor}</div>
+          </SheetContent>
+        </Sheet>
+      </>
+    );
+  }
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>
-        <Button variant="secondary" size="none" aria-label={`${field.label}: ${value}. Change`} className="group h-[30px] max-w-[22rem] gap-0 overflow-hidden text-[12px] data-[state=open]:bg-muted">
-          <span className="text-subtle flex shrink-0 items-center gap-1 px-[9px] font-normal">
-            <AiMark field={field} />
-            {field.label}
-          </span>
-          <span aria-hidden className="h-full w-px shrink-0 bg-white/8" />
-          <span className="flex min-w-0 items-center gap-1.5 px-[9px]">
-            <span className="truncate">{value}</span>
-            <ChevronDownIcon aria-hidden className="size-3 shrink-0 text-[#898b8d] transition-transform duration-200 ease-power3-out group-data-[state=open]:rotate-180" />
-          </span>
-        </Button>
-      </PopoverTrigger>
+      <PopoverTrigger asChild>{chip}</PopoverTrigger>
       <PopoverContent align="start" className="w-[min(18rem,calc(100vw-2rem))] p-3">
-        <div className="flex flex-col gap-3">
-          <AiFilterEditor field={field} filter={filter} onChange={onChange} />
-          <div className="flex justify-between gap-2 pt-3">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                onChange(null);
-                onOpenChange(false);
-              }}
-            >
-              Remove filter
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
-              Done
-            </Button>
-          </div>
-        </div>
+        {editor}
       </PopoverContent>
     </Popover>
   );

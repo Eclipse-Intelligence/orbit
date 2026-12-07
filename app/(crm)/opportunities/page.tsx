@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
 import OpportunitiesScreen from "@/components/crm/opportunities-screen";
 import { PAGE_SIZE, pageFromParams, pageOffset } from "@/components/crm/paging";
+import { opportunityCells } from "@/lib/ai-fields/cells";
+import { hiddenAiFields, listAiFields, publicField } from "@/lib/ai-fields/fields";
 import { getUserActor } from "@/lib/auth/user";
 import { myOpenTaskCounts, opportunityStageTotals } from "@/lib/crm/board-cards";
 import { listOpportunities, listPipeline } from "@/lib/crm/opportunities";
@@ -9,6 +11,7 @@ import { opportunityQueryFromSearchParams } from "@/lib/crm/validation";
 import { proposalsForDeals } from "@/lib/proposals/documents";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 export default async function OpportunitiesPage({
   searchParams,
@@ -30,14 +33,23 @@ export default async function OpportunitiesPage({
   const pipeline = await listPipeline(user);
   filters.pipelineId = pipeline.id;
   const view = params.get("view") === "list" ? "list" : "board";
-  const [listed, totals, tags] = await Promise.all([
+  if (view === "board") {
+    filters.ai = undefined;
+    filters.sort = undefined;
+    filters.aiSort = undefined;
+  }
+  const [listed, totals, tags, fields, hidden] = await Promise.all([
     listOpportunities(user, filters),
     view === "board" ? opportunityStageTotals(user, filters) : Promise.resolve([]),
     listTags(user),
+    view === "list" ? listAiFields(user, "opportunity") : [],
+    view === "list" ? hiddenAiFields(user) : [],
   ]);
-  const [proposals, taskCounts] = await Promise.all([
+  const known = new Set(fields.map((field) => field.id));
+  const [proposals, taskCounts, cells] = await Promise.all([
     proposalsForDeals(user, listed.data.map((item) => ({ id: item.id, companyId: item.companyId }))),
     view === "board" ? myOpenTaskCounts(user, listed.data.map((item) => item.companyId)) : Promise.resolve({}),
+    view === "list" ? opportunityCells(user, listed.data.map((item) => item.id)) : {},
   ]);
 
   return (
@@ -60,6 +72,15 @@ export default async function OpportunitiesPage({
       query={filters.query ?? ""}
       stages={pipeline.stages}
       view={view}
+      table={{
+        fields: fields.map(publicField),
+        hidden,
+        cells,
+        filters: filters.ai?.filter((filter) => known.has(filter.fieldId)) ?? [],
+        sort: filters.sort ?? null,
+        aiSort: filters.aiSort && known.has(filters.aiSort) ? filters.aiSort : null,
+        direction: filters.direction ?? null,
+      }}
     />
   );
 }

@@ -76,7 +76,7 @@ export default function CompanyRow({
   ];
   const aiCells = aiFields.map((field) => (
     <TableCell key={field.id} role="cell" className={cn(TABLE_CELL_CLASS, AI_CELL_CLASS)}>
-      <AiCellButton field={field} cell={company.aiFields?.[field.id]} companyId={company.id} companyName={company.name} canManage={canManage} />
+      <AiCellButton field={field} cell={company.aiFields?.[field.id]} recordId={company.id} recordName={company.name} canManage={canManage} />
     </TableCell>
   ));
 
@@ -84,6 +84,7 @@ export default function CompanyRow({
     <TableRow
       role="row"
       onClick={(event) => {
+        if (!event.currentTarget.contains(event.target as Node)) return;
         if (event.target instanceof Element && event.target.closest("a, button, input")) return;
         if (selecting) {
           onToggle(event.shiftKey);

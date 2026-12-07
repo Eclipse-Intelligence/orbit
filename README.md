@@ -660,7 +660,8 @@ Settings › AI fields (per workspace) turns your own questions into columns on 
 
 **From conversations.** Choose Conversations under Answer from to answer a field from the workspace's own calls, notes and meetings, and campaign replies instead of the web. Email is never read.
 
-- **Where they show.** Opportunities (on the opportunity page) or Companies (on the company page and as a column). They can also be a Date, which Companies filters by range and sorts.
+- **Where they show.** Opportunities or Companies, on the record's page and as columns in the table. They can also be a Date, filtered by range.
+- **Opportunities › List** is a table like Companies: Stage, the AI fields, then company, value, close date, proposal and owner. Press a heading to sort, and an AI field's heading to sort, filter, edit, check every opportunity again or hide it for you only. Filters and sorting on AI fields don't apply to the Board.
 - **When they check.** After each new or changed call, note, meeting or campaign reply, usually within a few minutes, and on Check again. Adding a field reads the conversations already there, after any new ones.
 - **Sources.** Every answer has a quote that is in the conversation it names, or it is Unknown. Press the source, such as Call · 3 Dec, to open the transcript or note at those words. A campaign reply opens its thread.
 - **Answers you set** are final until Clear and check again. A lost opportunity keeps its answers until it is reopened.
