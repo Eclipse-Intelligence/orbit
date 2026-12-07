@@ -223,7 +223,7 @@ export function bulkHeaderCategory(headers: Header[]): "newsletter" | "service" 
 }
 
 export const MEETING_TOOL_DOMAIN =
-  "[.@](calendly[.]com|zoom[.]us|zoom[.]com|zoomgov[.]com|savvycal[.]com|cal[.]com|chilipiper[.]com|acuityscheduling[.]com|doodle[.]com|youcanbook[.]me|meetings[.]hubspot[.]com|googlegroups[.]com|calendar[.]google[.]com|calendar[.]icloud[.]com|teams[.]microsoft[.]com)$";
+  "[.@](calendly[.]com|zoom[.]us|zoom[.]com|zoomgov[.]com|savvycal[.]com|cal[.]com|chilipiper[.]com|acuityscheduling[.]com|doodle[.]com|youcanbook[.]me|meetings[.]hubspot[.]com|googlegroups[.]com|calendar[.]google[.]com|calendar[.]icloud[.]com|teams[.]microsoft[.]com|fireflies[.]ai|otter[.]ai|read[.]ai|fathom[.]video|tldv[.]io|fellow[.]app|avoma[.]com|gong[.]io|circleback[.]ai)$";
 
 export const MEETING_RESOURCE_LOCAL =
   "^(rooms?|conf|conference|conference-?rooms?|meeting-?rooms?|meetingroom|boardroom|board-?room|resources?|calendar|bookings?|scheduling|scheduler|zoom-?rooms?|zoomroom|teams-?rooms?|mtr|everyone|allstaff|all-staff|staff|group|events?)([._+-][^@]*)?@";
@@ -233,6 +233,12 @@ const MEETING_NOISE = [MEETING_TOOL_DOMAIN, MEETING_RESOURCE_LOCAL, AUTOMATED_SE
 export function isMeetingNoise(email: string) {
   const address = email.toLowerCase();
   return MEETING_NOISE.some((pattern) => new RegExp(pattern, "i").test(address));
+}
+
+const SHARED_INBOX = /^(info|hello|team)@/i;
+
+export function isMeetingGuest(email: string) {
+  return !isMeetingNoise(email) || (SHARED_INBOX.test(email) && !new RegExp(MEETING_TOOL_DOMAIN, "i").test(email));
 }
 
 export function meetingNoiseSql(column: string) {

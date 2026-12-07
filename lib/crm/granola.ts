@@ -266,7 +266,7 @@ export async function fileGranolaNote(owner: UserActor, note: GranolaNote, every
     validTime(note.calendar_event?.scheduled_start_time) ?? validTime(note.created_at);
   const lastLine = note.transcript?.[note.transcript.length - 1];
   const endedAt =
-    validTime(note.calendar_event?.scheduled_end_time) ?? validTime(lastLine?.end_time);
+    validTime(lastLine?.end_time) ?? validTime(note.calendar_event?.scheduled_end_time);
   const externalUrl = clip(note.web_url, 2000);
   const summary = clip(note.summary_markdown ?? note.summary_text, 100_000);
   return withActor(owner, async (db) => {

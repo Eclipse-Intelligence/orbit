@@ -35,6 +35,7 @@ export type ContextScope = {
   companyIds: string[];
   opportunityIds: string[];
   taskId?: string;
+  callId?: string;
   docIds?: string[];
   thread?: { sourceId: string; key: string } | null;
   extraAddresses?: string[];
@@ -205,9 +206,9 @@ async function activitiesInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
      left join crm.call_insights ci on ci.activity_id = a.id
      where a.workspace_id = $1 and a.archived_at is null and a.occurred_at <= now()
        and (a.company_id = any($3::uuid[]) or a.opportunity_id = any($4::uuid[])
-         or a.id in (select l.activity_id from crm.activity_contacts l where l.contact_id = any($2::uuid[])))
+         or a.id in (select l.activity_id from crm.activity_contacts l where l.contact_id = any($2::uuid[])) or a.id = $5::uuid)
      order by a.occurred_at desc, a.id`,
-    [actor.workspaceId, scope.contactIds, scope.companyIds, scope.opportunityIds],
+    [actor.workspaceId, scope.contactIds, scope.companyIds, scope.opportunityIds, scope.callId ?? null],
   );
   return result.rows.map((row) => {
     const points = list(row.key_points);
@@ -231,7 +232,7 @@ async function activitiesInDb(db: Db, actor: UserActor, scope: ResolvedScope) {
       actions.length > 0 && `Action items:\n${actions.map((point) => `- ${point}`).join("\n")}`,
       row.transcript && `Full transcript:\n${row.transcript}`,
     );
-    return { text, source };
+    return { id: row.id, text, source };
   });
 }
 
@@ -582,13 +583,15 @@ export async function fullContext(actor: UserActor, scope: ContextScope, options
     const row = messages.get(id);
     return row ? mailSource(row, "Attachment") : null;
   };
+  const aboutCall = read.activities.filter((item) => item.id === scope.callId);
   return [
+    section("The call or meeting this is about, with its whole transcript", aboutCall),
     section("People", resolved.people.map((person) => ({ text: personText(person), source: record("Contact", contactHref(person.id)) }))),
     section("Company", read.companies),
     section("Opportunities", await opportunityTexts(actor, resolved)),
     section("AI fields on the company", await companyAnswerTexts(actor, resolved)),
     { title: "Discussion on the task, oldest first", items: read.discussion },
-    section("Calls, meetings, notes and logged emails, newest first", read.activities),
+    section("Calls, meetings, notes and logged emails, newest first", read.activities.filter((item) => !aboutCall.includes(item))),
     section(`${name}'s own emails with them, newest first. Text quoted from an earlier email is left out when that email is here`, mail.length > 0 ? emailItems(mail) : resolved.addresses.length > 0 ? [{ text: `${name} has no emails with them in their mailbox.`, source: null }] : []),
     section("Email attachments, newest first", attachments.map((text, index) => ({ text, source: attachedSource(attachedTo[index]) }))),
     { title: "Attachments that couldn't be read, so nothing is known about what they say", items: await unreadAttachments(actor, attached, unfinished) },

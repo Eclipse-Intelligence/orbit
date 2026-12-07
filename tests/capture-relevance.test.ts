@@ -19,7 +19,7 @@ import { createAndFileUnknown, unknownMail } from "@/lib/mail/filing";
 import { recordFiledInDb, verdictFor } from "@/lib/mail/relevance";
 import { setAddressHome } from "@/lib/mail/routing";
 import { AUTOMATED_DOMAIN, AUTOMATED_SENDER, FREE_MAIL_DOMAINS } from "@/lib/mail/patterns";
-import { bulkHeaderCategory, isMeetingNoise, listedSender } from "@/lib/mail/senders";
+import { bulkHeaderCategory, isMeetingGuest, isMeetingNoise, listedSender } from "@/lib/mail/senders";
 import { z } from "zod";
 import { createUser, queryAsUser, resetDatabase } from "./helpers";
 
@@ -254,10 +254,12 @@ describe("Capture relevance", () => {
     assert.equal(bulkHeaderCategory([{ name: "List-Id", value: "<news.brand.test>" }]), "newsletter");
     assert.equal(bulkHeaderCategory([{ name: "Auto-Submitted", value: "auto-generated" }]), "service");
     assert.equal(bulkHeaderCategory([{ name: "Auto-Submitted", value: "no" }, { name: "Precedence", value: "first-class" }]), null);
-    for (const noise of ["c_123@resource.calendar.google.com", "team-all@googlegroups.com", "invite@calendly.com", "boardroom@acme.com", "noreply@acme.com", "meetingroom.london@acme.com"]) {
+    for (const noise of ["c_123@resource.calendar.google.com", "team-all@googlegroups.com", "invite@calendly.com", "boardroom@acme.com", "noreply@acme.com", "meetingroom.london@acme.com", "fred@fireflies.ai", "meeting@read.ai"]) {
       assert.equal(isMeetingNoise(noise), true, noise);
     }
     for (const person of ["jane@acme.com", "cal@acme.com", "pat@gmail.com"]) assert.equal(isMeetingNoise(person), false, person);
+    for (const guest of ["info@solefirm.test", "hello@solefirm.test", "jane@acme.com"]) assert.equal(isMeetingGuest(guest), true, guest);
+    for (const other of ["fred@fireflies.ai", "team@read.ai", "boardroom@acme.com", "noreply@acme.com"]) assert.equal(isMeetingGuest(other), false, other);
   });
 
   it("shows only confident decisions: 0.8 and over hides, below or none shows", () => {

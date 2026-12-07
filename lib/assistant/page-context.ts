@@ -438,14 +438,15 @@ async function captureItem(db: Db, actor: UserActor, value: string) {
     return found ? `email reminder, ${found}` : null;
   }
   if (kind === "call" && isUuid(id)) {
-    const result = await db.query<{ subject: string | null; person_name: string | null; person_email: string | null; call_at: Date | null }>(
-      "select subject, person_name, person_email, call_at from crm.follow_up_suggestions where id = $1 and user_id = $2 and workspace_id = $3",
+    const result = await db.query<{ subject: string | null; to: string | null; call_at: Date | null }>(
+      `select subject, call_at, coalesce((select string_agg(coalesce(r ->> 'name', r ->> 'address'), ', ') from jsonb_array_elements(recipients) r), person_name, person_email) as to
+       from crm.follow_up_suggestions where id = $1 and user_id = $2 and workspace_id = $3`,
       [id, actor.userId, actor.workspaceId],
     );
     const row = result.rows[0];
     if (!row) return null;
     const when = londonWhen(row.call_at);
-    return `suggested follow-up email after a call${when ? ` on ${when}` : ""} to ${quoted(row.person_name ?? row.person_email, "someone")}, subject ${quoted(row.subject, "(no subject)")}`;
+    return `suggested follow-up email after a call${when ? ` on ${when}` : ""} to ${quoted(row.to, "someone")}, subject ${quoted(row.subject, "(no subject)")}`;
   }
   if (kind === "import" && isUuid(id)) {
     const result = await db.query<{ title: string | null; source: string; occurred_at: Date | null }>(

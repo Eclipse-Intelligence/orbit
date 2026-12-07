@@ -8,11 +8,12 @@ import { withActor } from "@/lib/crm/context";
 import { internalAddresses, ownCallAddresses } from "@/lib/crm/conversations";
 import { isPgError } from "@/lib/crm/errors";
 import { resolveScopeInDb, type ContextScope } from "@/lib/crm/full-context";
+import { callsOfMeetingsInDb } from "@/lib/crm/meeting-calls";
 import { isUuid } from "@/lib/crm/mutate";
 import { canonicalDomain } from "@/lib/crm/normalize";
 import type { UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
-import { isMeetingNoise } from "@/lib/mail/senders";
+import { isMeetingGuest, isMeetingNoise } from "@/lib/mail/senders";
 import type { BriefContent, BriefRef } from "@/lib/meeting-brief";
 
 const EMAIL_CHECK_MS = 2_000;
@@ -73,7 +74,7 @@ export const READY_BRIEF_JOIN = `left join lateral (
   limit 1
 ) brief on true`;
 
-async function ownInDb(db: Db, actor: UserActor) {
+export async function ownInDb(db: Db, actor: UserActor) {
   return new Set([...(await myAddresses(db, actor)), ...(await ownCallAddresses(db, actor))]);
 }
 
@@ -81,7 +82,7 @@ const ATTENDING = `(e.response_status is distinct from 'declined' and not (e.res
   select 1 from crm.calendar_events d
   where d.user_id = e.user_id and d.starts_at = e.starts_at and d.ical_uid = e.ical_uid and (d.is_cancelled or d.response_status = 'declined'))))`;
 
-async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } | { from: Date; to: Date }, contents = true): Promise<BriefableMeeting[]> {
+export async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } | { from: Date; to: Date }, contents = true): Promise<BriefableMeeting[]> {
   const own = await ownInDb(db, actor);
   const byId = "ids" in where;
   const result = await db.query<MeetingRow>(
@@ -132,7 +133,7 @@ async function meetingsInDb(db: Db, actor: UserActor, where: { ids: string[] } |
   });
 }
 
-function outsideGuests(row: Pick<MeetingRow, "organizer" | "attendees">, internal: { isInternal: (email: string) => boolean }) {
+function outsideGuests(row: Pick<MeetingRow, "organizer" | "attendees" | "linked">, internal: { isInternal: (email: string) => boolean }) {
   const declined = new Set(
     (Array.isArray(row.attendees) ? row.attendees : []).flatMap((person: { email?: unknown; response?: unknown } | null) =>
       person?.response === "declined" && typeof person.email === "string" ? [person.email.toLowerCase()] : [],
@@ -140,7 +141,7 @@ function outsideGuests(row: Pick<MeetingRow, "organizer" | "attendees">, interna
   );
   const guests = new Map<string, Guest>();
   for (const person of [readPerson(row.organizer), ...readPeople(row.attendees)]) {
-    if (!person || internal.isInternal(person.email) || isMeetingNoise(person.email)) continue;
+    if (!person || internal.isInternal(person.email) || !(row.linked ? isMeetingGuest(person.email) : !isMeetingNoise(person.email))) continue;
     const known = guests.get(person.email);
     guests.set(person.email, { name: known?.name ?? person.name, email: person.email, declined: declined.has(person.email) });
   }
@@ -172,8 +173,13 @@ export async function readyBriefsInDb(db: Db, actor: UserActor, ids: string[]) {
 async function briefRefs(actor: UserActor, ids: string[], now: number) {
   const refs = new Map<string, BriefRef>();
   if (ids.length === 0) return refs;
-  for (const meeting of await withActor(actor, (db) => meetingsInDb(db, actor, { ids }, false))) {
-    if (meeting.ready || meeting.endsAt.getTime() > now) refs.set(meeting.id, { id: meeting.id, ready: meeting.ready });
+  const { meetings, calls } = await withActor(actor, async (db) => {
+    const found = await meetingsInDb(db, actor, { ids }, false);
+    return { meetings: found, calls: await callsOfMeetingsInDb(db, actor, found.map((meeting) => meeting.id), new Date(now)) };
+  });
+  for (const meeting of meetings) {
+    const after = calls.has(meeting.id);
+    if (meeting.ready || after || meeting.endsAt.getTime() > now) refs.set(meeting.id, { id: meeting.id, ready: meeting.ready, after });
   }
   return refs;
 }
@@ -188,11 +194,14 @@ export async function withBriefs(actor: UserActor, items: CalendarItem[], now: n
   return items.map((item) => ({ ...item, brief: refs.get(item.id) ?? null }));
 }
 
-export async function withNextBrief(actor: UserActor, meetings: MeetingsSummary): Promise<MeetingsSummary> {
+export async function withMeetingBriefs(actor: UserActor, meetings: MeetingsSummary): Promise<MeetingsSummary> {
   const next = meetings.upcoming[0];
-  if (!next) return meetings;
-  const refs = await briefRefs(actor, [next.id], Date.now()).catch(unavailable);
-  return { ...meetings, nextBrief: refs.get(next.id) ?? null };
+  const refs = await briefRefs(actor, [...(next ? [next] : []), ...meetings.recent].map((meeting) => meeting.id), Date.now()).catch(unavailable);
+  return {
+    ...meetings,
+    recent: meetings.recent.map((meeting) => ({ ...meeting, brief: refs.get(meeting.id)?.after ? refs.get(meeting.id) : null })),
+    ...(next ? { nextBrief: refs.get(next.id) ?? null } : {}),
+  };
 }
 
 export async function readyBriefInDb(db: Db, actor: UserActor, eventId: string) {

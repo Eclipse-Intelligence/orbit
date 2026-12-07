@@ -174,6 +174,10 @@ function writeRank(item: MergeableEvent) {
   return item.canCancel ? 2 : item.canRespond ? 1 : 0;
 }
 
+function briefRank({ brief }: MergeableEvent) {
+  return brief ? 1 + Number(brief.ready) + 2 * Number(brief.after) : 0;
+}
+
 export function mergeDuplicateEvents<T extends MergeableEvent>(items: T[]): T[] {
   const merged = new Map<string, T>();
   for (const item of items) {
@@ -191,7 +195,7 @@ export function mergeDuplicateEvents<T extends MergeableEvent>(items: T[]): T[] 
       (id) => id !== keep.calendarId,
     );
     keep.granolaHref = keep.granolaHref ?? other.granolaHref;
-    if (other.brief && (!keep.brief || (other.brief.ready && !keep.brief.ready))) keep.brief = other.brief;
+    if (briefRank(other) > briefRank(keep)) keep.brief = other.brief;
     merged.set(key, keep);
   }
   return [...merged.values()];

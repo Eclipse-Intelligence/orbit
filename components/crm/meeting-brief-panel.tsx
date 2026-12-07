@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { closeFollowUpAction } from "@/app/(crm)/capture/actions";
 import Button, { buttonVariants } from "@/components/_ui/button";
 import { Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { askOrbit } from "@/components/assistant/ask-orbit";
 import DetailSection from "@/components/companies/detail/detail-section";
 import { useComposer } from "@/components/mail/compose-dock";
 import { formatMeetingWhen } from "@/lib/companies";
-import { preparedLabel, sourceLabel, type BriefContent, type BriefMeeting, type BriefSource } from "@/lib/meeting-brief";
+import { dueDayLabel, preparedLabel, sourceLabel, type BriefContent, type BriefMeeting, type BriefSource, type FollowUpEmail, type MeetingAfter } from "@/lib/meeting-brief";
 import { cn } from "@/lib/utils";
-import { briefEntry, useMeetingBriefs } from "@/stores/meeting-brief-store";
+import { briefEntry, useMeetingBriefs, type OpenBrief } from "@/stores/meeting-brief-store";
 import { focusEventForAsk, usePageFocus } from "@/stores/page-context-store";
 import SparkleIcon from "@/public/assets/images/assistant/sparkle.svg";
 
@@ -132,6 +134,51 @@ function BriefSections({ brief, onFollow }: { brief: BriefContent; onFollow: () 
   );
 }
 
+function EmailField({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span className="min-w-0 [overflow-wrap:anywhere]">
+      <span className="text-subtle">{label}</span> {children}
+    </span>
+  );
+}
+
+function AfterSections({ after, onCompose, onDismiss }: { after: MeetingAfter; onCompose: (followUp: FollowUpEmail) => void; onDismiss: (followUp: FollowUpEmail) => void }) {
+  const followUp = after.followUp;
+  return (
+    <>
+      {followUp && (
+        <DetailSection title="Follow-up email" className="gap-3 max-md:p-4">
+          <div className="bg-surface-panel flex flex-col gap-2.5 rounded-[10px] p-3 text-[13.5px] leading-[21px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+            <div className="caption-style flex min-w-0 flex-wrap gap-x-3 gap-y-0.5">
+              <EmailField label="To">{followUp.to.map((person) => person.name || person.address).join(", ")}</EmailField>
+              <EmailField label="Subject">{followUp.subject}</EmailField>
+            </div>
+            <p className="max-w-[47.5em] [overflow-wrap:anywhere] whitespace-pre-wrap">{followUp.body}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 [@media(pointer:coarse)]:gap-4">
+            <Button variant="primary" size="sm" className="hit" onClick={() => onCompose(followUp)}>
+              Open in compose
+            </Button>
+            <Button variant="ghost" size="sm" className="hit" onClick={() => onDismiss(followUp)}>
+              Dismiss
+            </Button>
+          </div>
+        </DetailSection>
+      )}
+      {after.tasks.length > 0 && (
+        <BriefSection title="Added to your tasks">
+          {after.tasks.map((task) => (
+            <BriefItem key={task.id}>
+              <span>{task.title}</span>
+              {task.dueAt && <span className="caption-style text-subtle">{dueDayLabel(task.dueAt)}</span>}
+            </BriefItem>
+          ))}
+        </BriefSection>
+      )}
+    </>
+  );
+}
+
 export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void }) {
   const composer = useComposer();
   const open = useMeetingBriefs((state) => state.open);
@@ -139,6 +186,10 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
   const close = useMeetingBriefs((state) => state.close);
   const load = useMeetingBriefs((state) => state.load);
   const prepare = useMeetingBriefs((state) => state.prepare);
+  const setFollowUp = useMeetingBriefs((state) => state.setFollowUp);
+  const clearFollowUp = useMeetingBriefs((state) => state.clearFollowUp);
+  const router = useRouter();
+  const [picked, setPicked] = useState<{ open: OpenBrief; side: "before" | "after" } | null>(null);
   const leaving = useRef(false);
   const openers = useRef<HTMLElement[]>([]);
   usePageFocus("calendar_event", open?.id ?? "", Boolean(open));
@@ -168,11 +219,55 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
     dismiss();
   }
 
+  async function mark(followUp: FollowUpEmail, state: "used" | "dismissed" | "ready") {
+    const result = await closeFollowUpAction(followUp.id, state).catch(() => ({ error: "Couldn't save. Try again." }));
+    if (result.error) composer.showToast({ message: result.error, tone: "alert" });
+    router.refresh();
+    return !result.error;
+  }
+
+  function compose(followUp: FollowUpEmail) {
+    composer.openComposer({
+      to: followUp.to,
+      subject: followUp.subject,
+      body: followUp.body,
+      onSent: () => {
+        clearFollowUp(followUp.id);
+        void mark(followUp, "used");
+      },
+    });
+    leaving.current = true;
+    dismiss();
+  }
+
+  async function dismissFollowUp(followUp: FollowUpEmail) {
+    if (!open) return;
+    const { id } = open;
+    clearFollowUp(followUp.id);
+    if (!(await mark(followUp, "dismissed"))) {
+      setFollowUp(id, followUp);
+      return;
+    }
+    composer.showToast({
+      message: "Dismissed",
+      action: {
+        label: "Undo",
+        run: () => {
+          setFollowUp(id, followUp);
+          void mark(followUp, "ready").then((saved) => !saved && setFollowUp(id, null));
+        },
+      },
+    });
+  }
+
   const view = entry.view;
   const meeting = view?.meeting ?? open?.meeting ?? null;
-  const brief = view?.brief ?? null;
+  const chosen = picked && picked.open === open ? picked.side : "after";
+  const after = view?.after && (chosen === "after" || !view.brief) ? view.after : null;
+  const brief = after ? null : (view?.brief ?? null);
+  const both = Boolean(view?.brief && view.after);
   const title = meeting ? meeting.subject || "Untitled meeting" : "Meeting";
-  const offer = view?.canPrepare && (!brief || brief.stale || entry.preparing);
+  const offer = !after && view?.canPrepare && (!brief || brief.stale || entry.preparing);
 
   return (
     <Sheet open={Boolean(open)} onOpenChange={(next) => !next && dismiss()}>
@@ -186,13 +281,22 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
         }}
       >
         <SheetHeader className="px-5 max-md:h-auto max-md:min-h-14 max-md:px-4 max-md:pt-[env(safe-area-inset-top)]">
-          <SheetTitle>Brief</SheetTitle>
+          <SheetTitle className={cn(both && "sr-only")}>Brief</SheetTitle>
+          {both && open && (
+            <div role="group" aria-label="Show" className="mr-auto flex items-center gap-1.5 [@media(pointer:coarse)]:gap-2">
+              {(["before", "after"] as const).map((side) => (
+                <Button key={side} variant="chip" size="chip" className="hit" data-active={(side === "after") === Boolean(after)} aria-pressed={(side === "after") === Boolean(after)} onClick={() => setPicked({ open, side })}>
+                  {side === "after" ? "After" : "Before"}
+                </Button>
+              ))}
+            </div>
+          )}
           <SheetDescription className="sr-only">{title}</SheetDescription>
           <div className="flex shrink-0 items-center gap-2 [@media(pointer:coarse)]:gap-3">
             <Button variant="ghost" size="sm" className="hit" onClick={ask}>
               Ask Orbit
             </Button>
-            {meeting?.joinUrl && (
+            {meeting?.joinUrl && !after && (
               <a href={meeting.joinUrl} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ variant: "primary", size: "sm" }), "hit")}>
                 Join
               </a>
@@ -207,6 +311,7 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
                 <h3 className="h1-style leading-[1.3] [overflow-wrap:anywhere]">{title}</h3>
                 <p className="caption-style text-subtle">
                   {formatMeetingWhen(meeting.startsAt)}
+                  {after && ` · Call notes ready ${preparedLabel(after.notesReadyAt, new Date(meeting.startsAt))}`}
                   {brief && ` · Prepared ${preparedLabel(brief.preparedAt)}`}
                   {brief?.stale && <span className="text-(--tag-amber-text)"> · out of date</span>}
                   {" · Only you see this"}
@@ -239,7 +344,10 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
               </p>
             )}
             {brief?.content.summary && <p className="max-w-[47.5em] text-[14px] leading-5 [overflow-wrap:anywhere]">{brief.content.summary}</p>}
+            {after?.summary && <p className="max-w-[47.5em] text-[14px] leading-5 [overflow-wrap:anywhere] whitespace-pre-line">{after.summary}</p>}
+            {after?.notes.href && <Source source={after.notes} onFollow={follow} />}
           </section>
+          {after && <AfterSections after={after} onCompose={compose} onDismiss={(followUp) => void dismissFollowUp(followUp)} />}
           {brief && <BriefSections brief={brief.content} onFollow={follow} />}
         </div>
       </SheetContent>

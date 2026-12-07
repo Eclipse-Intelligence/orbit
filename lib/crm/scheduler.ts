@@ -8,7 +8,6 @@ import {
   summarisePendingAcross,
   type BackgroundTarget,
 } from "@/lib/crm/conversations";
-import { followUpCallsAcross } from "@/lib/crm/follow-ups";
 import { resolveGranolaActor, syncGranola } from "@/lib/crm/granola";
 import { syncMailbox } from "@/lib/crm/inbox";
 import { ensureTranscriptSubscription, syncTeamsTranscripts } from "@/lib/crm/teams-transcripts";
@@ -170,16 +169,6 @@ export const DEFAULT_STEPS: SyncStep[] = [
         deadline: context.deadline,
       }),
     }),
-  },
-  {
-    name: "call_follow_ups",
-    minMs: 25_000,
-    applies: (target) => (Boolean(target.granola) || Boolean(target.personalGranola)) && !microsoftStep(target),
-    run: (target, context) =>
-      followUpCallsAcross(target.personalGranola ? target.actor : (target.granola ?? target.actor), {
-        fetchImpl: context.fetchImpl,
-        deadline: Math.min(context.deadline, Date.now() + 30_000),
-      }),
   },
   {
     name: "web_signals",

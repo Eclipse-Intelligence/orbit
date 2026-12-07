@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { BriefMeeting, MeetingBriefView } from "@/lib/meeting-brief";
+import type { BriefMeeting, FollowUpEmail, MeetingBriefView } from "@/lib/meeting-brief";
 
 const FAILED = { load: "Couldn't load the brief. Try again.", prepare: "Couldn't prepare it. Try again." };
 
@@ -14,6 +14,8 @@ type BriefState = {
   close: () => void;
   load: (id: string) => Promise<void>;
   prepare: (id: string) => Promise<void>;
+  setFollowUp: (id: string, followUp: FollowUpEmail | null) => void;
+  clearFollowUp: (followUpId: string) => void;
 };
 
 const EMPTY: Entry = { view: null, loading: false, preparing: false, error: null };
@@ -43,13 +45,23 @@ export const useMeetingBriefs = create<BriefState>((set, get) => {
       if (entry.loading || entry.preparing) return;
       patch(id, { loading: true, error: null });
       const result = await ask(`/api/calendar/brief?event=${encodeURIComponent(id)}`, undefined, FAILED.load);
-      patch(id, briefEntry(get().entries, id).preparing ? { loading: false } : { loading: false, ...result });
+      const now = briefEntry(get().entries, id);
+      patch(id, now.preparing || now.view !== entry.view ? { loading: false } : { loading: false, ...result });
     },
     prepare: async (id) => {
       if (briefEntry(get().entries, id).preparing) return;
       patch(id, { preparing: true, error: null });
       const result = await ask("/api/calendar/brief", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ eventId: id }) }, FAILED.prepare);
       patch(id, { preparing: false, ...result });
+    },
+    setFollowUp: (id, followUp) => {
+      const view = briefEntry(get().entries, id).view;
+      if (view?.after) patch(id, { view: { ...view, after: { ...view.after, followUp } } });
+    },
+    clearFollowUp: (followUpId) => {
+      for (const [id, entry] of Object.entries(get().entries)) {
+        if (entry.view?.after?.followUp?.id === followUpId) get().setFollowUp(id, null);
+      }
     },
   };
 });
