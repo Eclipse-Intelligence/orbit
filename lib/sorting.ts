@@ -1,4 +1,4 @@
-import type { CompanySort, ContactSort } from "@/lib/crm/types";
+import type { CompanySort, ContactSort, OpportunitySort } from "@/lib/crm/types";
 
 export type SortOrder = "asc" | "desc";
 
@@ -11,6 +11,10 @@ export function defaultCompanyOrder(sort: CompanySort): SortOrder {
 
 export function defaultContactOrder(sort: ContactSort): SortOrder {
   return sort === "name" || sort === "company" ? "asc" : "desc";
+}
+
+export function defaultOpportunityOrder(sort: OpportunitySort): SortOrder {
+  return sort === "value" ? "desc" : "asc";
 }
 
 export function nextSort<T extends string>(

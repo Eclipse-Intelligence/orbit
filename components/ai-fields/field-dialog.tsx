@@ -59,6 +59,7 @@ type DialogProps = {
   field?: AiField | null;
   views: CompanyView[];
   showOn?: AiFieldObject;
+  from?: AiFieldSource;
   onSaved?: (field: AiField) => void;
 };
 
@@ -130,7 +131,7 @@ function Choice({ name, value, label, checked, onChange }: { name: string; value
   );
 }
 
-function FieldForm({ field, views, showOn, onDone, onCancel }: { field: AiField | null; views: CompanyView[]; showOn: AiFieldObject; onDone: (field: AiField) => void; onCancel: () => void }) {
+function FieldForm({ field, views, showOn, from, onDone, onCancel }: { field: AiField | null; views: CompanyView[]; showOn: AiFieldObject; from?: AiFieldSource; onDone: (field: AiField) => void; onCancel: () => void }) {
   const ids = {
     question: useId(),
     label: useId(),
@@ -141,7 +142,7 @@ function FieldForm({ field, views, showOn, onDone, onCancel }: { field: AiField 
     object: useId(),
     reads: useId(),
   };
-  const [source, setSource] = useState<AiFieldSource>(field?.source ?? "web");
+  const [source, setSource] = useState<AiFieldSource>(field?.source ?? from ?? "web");
   const [object, setObject] = useState<AiFieldObject>(field?.source === "conversations" ? field.object : showOn);
   const [reads, setReads] = useState<AiFieldRead[]>(field?.source === "conversations" ? field.reads : [...AI_FIELD_READS]);
   const conversations = source === "conversations";
@@ -281,7 +282,7 @@ function FieldForm({ field, views, showOn, onDone, onCancel }: { field: AiField 
             required
           />
         </Field>
-        {!field && (
+        {!field && !from && (
           <fieldset className="flex flex-col gap-2">
             <legend className="caption-style text-subtle mb-2">Answer from</legend>
             <div className="grid grid-cols-2 gap-2">
@@ -472,7 +473,7 @@ function FieldForm({ field, views, showOn, onDone, onCancel }: { field: AiField 
   );
 }
 
-export default function AiFieldDialog({ open, onOpenChange, field, views, showOn = "opportunity", onSaved }: DialogProps) {
+export default function AiFieldDialog({ open, onOpenChange, field, views, showOn = "opportunity", from, onSaved }: DialogProps) {
   const router = useRouter();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -482,6 +483,7 @@ export default function AiFieldDialog({ open, onOpenChange, field, views, showOn
           field={field ?? null}
           views={views}
           showOn={showOn}
+          from={from}
           onCancel={() => onOpenChange(false)}
           onDone={(saved) => {
             onSaved?.(saved);

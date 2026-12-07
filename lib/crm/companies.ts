@@ -21,7 +21,8 @@ import {
   sameTags,
 } from "@/lib/crm/normalize";
 import { assertScope } from "@/lib/crm/scopes";
-import { aiSortSql, companyWhere, CURRENT_FIT } from "@/lib/crm/company-query";
+import { aiSortSql } from "@/lib/ai-fields/query";
+import { companyWhere, CURRENT_FIT } from "@/lib/crm/company-query";
 import { readAiCells } from "@/lib/ai-fields/cells";
 import { defaultCompanyOrder } from "@/lib/sorting";
 import { LIFECYCLES } from "@/lib/crm/types";
@@ -569,7 +570,7 @@ export async function listCompanies(actor: Actor, query: CompanyListQuery = {}) 
     );
     const listed = [...values];
     const ordering = query.aiSort
-      ? aiSortSql(query.aiSort, query.order === "asc" ? "asc" : "desc", listed)
+      ? aiSortSql(query.aiSort, query.order === "asc" ? "asc" : "desc", listed, "company")
       : `${SORT_COLUMNS[sort]} ${direction}${nulls}`;
     listed.push(limit, offset);
     const rows = await db.query<CompanyRow>(

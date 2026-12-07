@@ -18,7 +18,6 @@ import { cn } from "@/lib/utils";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
 import TaskIcon from "@/public/assets/images/docs/check-square.svg";
 import ProposalIcon from "@/public/assets/images/docs/doc.svg";
-import Tag from "@/components/_ui/tag";
 import { MemberAvatar } from "@/components/crm/assignee-picker";
 import { useListParams } from "@/components/crm/list-controls";
 import { ANY_TAG, TagChip, tagFilterOptions } from "@/components/crm/tags";
@@ -57,7 +56,7 @@ import {
   pressBoardCard,
 } from "@/components/crm/board/board";
 import { useCardDrag, useColumnReorder } from "@/components/crm/board/use-board-drag";
-import { EntityChip, HealthDot, HealthMark, Monogram } from "@/components/beautifui/record-marks";
+import { HealthDot, HealthMark, Monogram } from "@/components/beautifui/record-marks";
 import Pager from "@/components/crm/pager";
 import RecordTransfer from "@/components/crm/record-transfer";
 import SectionHeader from "@/components/crm/section-header";
@@ -67,16 +66,15 @@ import { RecordList, RecordRow } from "@/components/crm/record-form";
 import type { Viewer } from "@/components/crm/viewer";
 import BoardCardDialog, { type KeptDrafts } from "@/components/crm/board-card-dialog";
 import OpportunityComposer from "@/components/crm/opportunity-composer";
+import OpportunitiesTable, { type OpportunityTable } from "@/components/crm/opportunities-table";
+import { RememberList } from "@/components/crm/list-memory";
 import BoardSettings from "@/components/crm/board-settings";
 import { boardChangesAction, updateBoardAction } from "@/app/(crm)/boards";
 import { moveOpportunityStageAction } from "@/app/(crm)/records";
 import { saveStagesAction } from "@/app/(crm)/settings/actions";
 import type { StageDraft } from "@/lib/crm/pipeline";
-import { formatMoney } from "@/lib/companies";
 import { formatDateLabel } from "@/lib/date-input";
-import { companyHref, dealHref } from "@/lib/crm/hrefs";
 import type { Board, Opportunity, OpportunityStatus, PipelineStage, TagCount } from "@/lib/crm/types";
-import Link from "next/link";
 import { statusTag } from "@/components/proposals/status";
 import type { DealProposal } from "@/lib/proposals/documents";
 
@@ -88,6 +86,7 @@ export default function OpportunitiesScreen({
   query,
   stages,
   view,
+  table,
   board,
   proposals = {},
   totals = [],
@@ -109,6 +108,7 @@ export default function OpportunitiesScreen({
   query: string;
   stages: PipelineStage[];
   view: "list" | "board";
+  table?: OpportunityTable;
   board?: Board;
 }) {
   const router = useRouter();
@@ -384,6 +384,7 @@ export default function OpportunitiesScreen({
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {!board && <RememberList list="opportunities" />}
       <SectionHeader
         title={board?.name ?? "Opportunities"}
         viewer={viewer}
@@ -627,61 +628,33 @@ export default function OpportunitiesScreen({
           }}
         </BoardCanvas>
         </>
+      ) : table ? (
+        <OpportunitiesTable
+          opportunities={opportunities}
+          proposals={proposals}
+          table={table}
+          canManage={viewer.role === "owner" || viewer.role === "admin"}
+          filtered={Boolean(query || filters.mine || filters.tag || filters.closing)}
+          today={today}
+          adder={<OpportunityComposer id="list-add" board={null} stages={ordered} layout="row" />}
+        />
       ) : (
       <KeyboardList className="flex min-h-0 flex-1 flex-col">
       <RecordList
         count={opportunities.length}
         footer={<OpportunityComposer id="list-add" board={board ?? null} stages={ordered} layout="row" />}
-        empty={
-          board
-            ? query
-              ? "No matches"
-              : "No companies"
-            : query
-              ? "No matches"
-              : "No opportunities"
-        }
+        empty={query ? "No matches" : "No companies"}
       >
-        {opportunities.map((opportunity) =>
-          board ? (
-            <RecordRow
-              key={opportunity.id}
-              mark={<Monogram name={opportunity.companyName || opportunity.name} />}
-              title={opportunity.companyName ?? opportunity.name}
-              meta={[opportunity.stageName ?? "No stage", cardMeta(opportunity)].filter(Boolean).join(" · ")}
-              onClick={() => openCard(opportunity)}
-              action={opportunity.companyHealth ? <HealthMark health={opportunity.companyHealth} /> : undefined}
-            />
-          ) : (
+        {opportunities.map((opportunity) => (
           <RecordRow
             key={opportunity.id}
             mark={<Monogram name={opportunity.companyName || opportunity.name} />}
-            title={opportunity.name}
-            meta={`${opportunity.stageName ?? "No stage"} · ${formatMoney(opportunity.value, opportunity.currency)}`}
-            href={dealHref(opportunity.id)}
-            action={
-              <span className="flex items-center gap-2">
-                {proposals[opportunity.id] ? (
-                  <Link
-                    href={proposals[opportunity.id].href}
-                    onClick={(event) => event.stopPropagation()}
-                    title={`Proposal: ${proposals[opportunity.id].title}`}
-                    className="hidden rounded-full sm:inline-flex"
-                  >
-                    <Tag tone={statusTag(proposals[opportunity.id].status).tone}>Proposal {statusTag(proposals[opportunity.id].status).label.toLowerCase()}</Tag>
-                  </Link>
-                ) : null}
-                {opportunity.companyName && opportunity.companyId ? (
-                  <EntityChip name={opportunity.companyName} href={companyHref(opportunity.companyId)} />
-                ) : null}
-                <Tag tone={opportunity.status === "won" ? "green" : opportunity.status === "lost" ? "red" : "blue"}>
-                  {opportunity.status === "won" ? "Won" : opportunity.status === "lost" ? "Lost" : "Open"}
-                </Tag>
-              </span>
-            }
+            title={opportunity.companyName ?? opportunity.name}
+            meta={[opportunity.stageName ?? "No stage", cardMeta(opportunity)].filter(Boolean).join(" · ")}
+            onClick={() => openCard(opportunity)}
+            action={opportunity.companyHealth ? <HealthMark health={opportunity.companyHealth} /> : undefined}
           />
-          ),
-        )}
+        ))}
       </RecordList>
       </KeyboardList>
       )}

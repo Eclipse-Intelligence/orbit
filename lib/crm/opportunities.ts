@@ -1,4 +1,5 @@
 import type { Db } from "@/lib/db/pool";
+import { aiFilterSql, aiSortSql } from "@/lib/ai-fields/query";
 import { withActor } from "@/lib/crm/context";
 import { CrmError, notFound } from "@/lib/crm/errors";
 import { requireCompany } from "@/lib/crm/links";
@@ -22,11 +23,13 @@ import { cleanText, likePattern } from "@/lib/crm/normalize";
 import { todayValue } from "@/lib/date-input";
 import { OPPORTUNITY_CLOSING_DAYS } from "@/lib/crm/board-format";
 import { assertScope } from "@/lib/crm/scopes";
+import { defaultOpportunityOrder } from "@/lib/sorting";
 import type {
   Actor,
   BoardKind,
   Opportunity,
   OpportunityListQuery,
+  OpportunitySort,
   OpportunityStatus,
   OpportunityWrite,
   AccountHealth,
@@ -654,7 +657,24 @@ export function opportunityFilterSql(actor: Actor, query: OpportunityListQuery, 
       or coalesce(s.name, '') ilike ${ref} escape '\\'
     )`);
   }
+  for (const filter of query.ai ?? []) where.push(aiFilterSql(filter, values, "opportunity"));
   return { values, whereSql: where.join(" and ") };
+}
+
+const SORT_SQL: Record<OpportunitySort, string> = {
+  name: "lower(o.name)",
+  stage: "s.position",
+  company: "lower(co.name)",
+  value: "o.value",
+  close: "o.expected_close_date",
+  owner: "lower(p.full_name)",
+};
+
+function orderSql(query: OpportunityListQuery, values: unknown[]) {
+  const usual = query.order === "board" ? "s.position asc nulls last, o.created_at desc, o.id asc" : "o.updated_at desc, o.id asc";
+  if (query.aiSort) return `${aiSortSql(query.aiSort, query.direction ?? "desc", values, "opportunity")}, ${usual}`;
+  if (query.sort) return `${SORT_SQL[query.sort]} ${query.direction ?? defaultOpportunityOrder(query.sort)} nulls last, ${usual}`;
+  return usual;
 }
 
 export async function listOpportunities(actor: Actor, query: OpportunityListQuery = {}) {
@@ -670,11 +690,13 @@ export async function listOpportunities(actor: Actor, query: OpportunityListQuer
        where ${whereSql}`,
       values,
     );
-    const listed = [...values, page.limit, page.offset];
+    const listed = [...values];
+    const order = orderSql(query, listed);
+    listed.push(page.limit, page.offset);
     const rows = await db.query<OpportunityRow>(
       `${OPPORTUNITY_SQL}
        where ${whereSql}
-       order by ${query.order === "board" ? "s.position asc nulls last, o.created_at desc, o.id asc" : "o.updated_at desc, o.id asc"}
+       order by ${order}
        limit $${listed.length - 1} offset $${listed.length}`,
       listed,
     );

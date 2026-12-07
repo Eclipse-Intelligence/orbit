@@ -1,3 +1,5 @@
+import { withActor } from "@/lib/crm/context";
+import type { Actor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { readFields, scopeMembership, type StoredField } from "@/lib/ai-fields/fields";
 import type { AiAnswer, AiCell, AiConversation, AiFieldObject, AiSource, AiValue, AiWebAnswer } from "@/lib/ai-fields/types";
@@ -126,6 +128,21 @@ export function answerFor(field: StoredField, recordId: string, row: AnswerRow |
     web: row?.manual ? webAnswer(field, row.web_answer) : null,
     error: row?.error ?? null,
   };
+}
+
+export async function opportunityCells(actor: Actor, opportunityIds: string[]) {
+  const cells: Record<string, Record<string, AiCell>> = {};
+  if (opportunityIds.length === 0) return cells;
+  return withActor(actor, async (db) => {
+    const fields = await readFields(db, actor.workspaceId, "opportunity");
+    if (fields.length === 0) return cells;
+    const answers = await db.query<AnswerRow>(`${OPPORTUNITY_ANSWER_SQL} where a.workspace_id = $1 and a.opportunity_id = any($2::uuid[])`, [actor.workspaceId, opportunityIds]);
+    const byKey = new Map(answers.rows.map((row) => [`${row.field_id}:${row.record_id}`, row]));
+    for (const id of opportunityIds) {
+      cells[id] = Object.fromEntries(fields.map((field) => [field.id, cellFor(field, byKey.get(`${field.id}:${id}`), true)]));
+    }
+    return cells;
+  });
 }
 
 export async function readAiCells(db: Db, workspaceId: string, companyIds: string[]) {

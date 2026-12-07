@@ -94,7 +94,7 @@ export function AiColumnHeader({
                 setChecking(true);
                 run(
                   () => checkFieldAgainAction(field.id),
-                  () => onNotice(`Checking ${field.label} for every company.`),
+                  () => onNotice(`Checking ${field.label} for every ${field.object}.`),
                 );
               }}
             >
