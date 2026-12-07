@@ -27,7 +27,7 @@ const SAME_CALL = "interval '30 minutes'";
 const UNFINISHED = "Drafting stopped before it finished.";
 const CAPTURE_HREF = "/capture";
 
-type Call = {
+export type Call = {
   activity_id: string;
   type: "call" | "meeting";
   title: string | null;
@@ -43,7 +43,13 @@ type Call = {
   main_ids: string[];
 };
 
-type Claimed = { id: string; to: (Recipient & { contactId: string | null })[]; linked: BriefableMeeting | null; voice: EmailVoice };
+type Person = Recipient & { contactId: string | null };
+type Due = { call: Call; to: Person[]; linked: BriefableMeeting | null };
+type Claimed = Pick<Due, "to" | "linked"> & { id: string; voice: EmailVoice };
+
+export type CallWork = { table: "crm.follow_up_suggestions" | "crm.call_change_checks"; company: string; only: string; first: string; unlessEmailed: boolean };
+
+export const FOLLOW_UPS: CallWork = { table: "crm.follow_up_suggestions", company: "s.company_id", only: "", first: "false", unlessEmailed: true };
 
 const SALES = `from crm.opportunities o
   left join crm.pipeline_stages ps on ps.id = o.stage_id
@@ -59,10 +65,10 @@ function peopleLine(people: Recipient[]) {
   return people.map((person) => person.name || person.address).join(", ");
 }
 
-async function callsToFollowUpInDb(db: Db, actor: UserActor, now: Date, activityId: string | null = null) {
-  const result = await db.query<Call>(
+async function callsInDb(db: Db, actor: UserActor, work: CallWork, now: Date, activityId: string | null = null) {
+  const result = await db.query<Call & { first: boolean }>(
     `select a.id as activity_id, a.type, a.title, a.occurred_at, ${CALL_END} as ended_at, imp.source, imp.external_id, imp.participants,
-       co.id as company_id, co.name as company_name, a.contact_id,
+       co.id as company_id, co.name as company_name, a.contact_id, ${work.first} as first,
        array(select l.contact_id::text from crm.activity_contacts l where l.activity_id = a.id) as contact_ids,
        array(select o.primary_contact_id::text ${SALES} and o.primary_contact_id is not null order by (o.status = 'open') desc, o.updated_at desc) as main_ids
      from crm.conversation_imports imp
@@ -73,18 +79,18 @@ async function callsToFollowUpInDb(db: Db, actor: UserActor, now: Date, activity
      where imp.workspace_id = $2 and imp.user_id = $1 and imp.status = 'filed' and imp.source in ('teams', 'granola')
        and a.occurred_at > $3 and a.occurred_at <= $4 and ($5::uuid is null or a.id = $5)
        and not exists (
-         select 1 from crm.follow_up_suggestions s
+         select 1 from ${work.table} s
          where s.user_id = $1 and not (s.state = 'failed' and s.attempts = 0) and (s.activity_id = a.id or (s.source = imp.source and s.external_id = imp.external_id)
-           or (s.source <> imp.source and s.company_id = co.id and s.call_at between a.occurred_at - ${SAME_CALL} and a.occurred_at + ${SAME_CALL}))
+           or (s.source <> imp.source and ${work.company} = co.id and s.call_at between a.occurred_at - ${SAME_CALL} and a.occurred_at + ${SAME_CALL}))
        )
-       and exists (select 1 ${SALES})
+       and exists (select 1 ${SALES}) ${work.only}
      order by a.occurred_at desc, a.id`,
     [actor.userId, actor.workspaceId, new Date(now.getTime() - RECENT_MS).toISOString(), now.toISOString(), activityId],
   );
   return result.rows;
 }
 
-function participantsOf(value: unknown): Participant[] {
+export function participantsOf(value: unknown): Participant[] {
   return (Array.isArray(value) ? value : []).flatMap((entry: Partial<Participant> | null) => {
     const email = typeof entry?.email === "string" ? canonicalEmail(entry.email) : null;
     const name = typeof entry?.name === "string" ? entry.name.trim() : "";
@@ -100,7 +106,7 @@ async function meetingElsewhereInDb(db: Db, actor: UserActor, call: Call, now: D
   return found.filter((meeting) => meeting.endsAt.getTime() >= at - AROUND_MS && meeting.guests.some((guest) => emails.has(guest.email))).sort((a, b) => apart(a) - apart(b))[0] ?? null;
 }
 
-async function recipientsInDb(db: Db, actor: UserActor, call: Call, meeting: BriefableMeeting | null): Promise<Claimed["to"]> {
+async function recipientsInDb(db: Db, actor: UserActor, call: Call, meeting: BriefableMeeting | null): Promise<Person[]> {
   const internal = await internalAddresses(db, actor.workspaceId, [...(await ownInDb(db, actor))], actor.userId);
   const declined = new Set(meeting?.guests.filter((guest) => guest.declined).map((guest) => guest.email));
   const wanted = (email: string | null): email is string => Boolean(email && !declined.has(email) && !internal.isInternal(email) && isMeetingGuest(email));
@@ -129,14 +135,17 @@ async function recipientsInDb(db: Db, actor: UserActor, call: Call, meeting: Bri
   return main ? [main, ...to.filter((person) => person !== main)] : to;
 }
 
-async function claim(actor: UserActor, activityId: string, now: Date): Promise<{ call: Call; claimed: Claimed } | null> {
-  return withActor(actor, async (db) => {
-    await db.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`follow-up:${actor.userId}`]);
-    const call = (await callsToFollowUpInDb(db, actor, now, activityId))[0];
-    if (!call) return null;
-    const linked = (await meetingsInDb(db, actor, { ids: await meetingsOfCallInDb(db, actor, activityId, now) }, false))[0] ?? null;
-    const to = await recipientsInDb(db, actor, call, linked ?? (await meetingElsewhereInDb(db, actor, call, now)));
-    if (to.length === 0) return null;
+export async function lockCalls(db: Db, actor: UserActor) {
+  await db.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`follow-up:${actor.userId}`]);
+}
+
+export async function dueCallInDb(db: Db, actor: UserActor, work: CallWork, activityId: string, now: Date): Promise<Due | null> {
+  const call = (await callsInDb(db, actor, work, now, activityId))[0];
+  if (!call) return null;
+  const linked = (await meetingsInDb(db, actor, { ids: await meetingsOfCallInDb(db, actor, activityId, now) }, false))[0] ?? null;
+  const to = await recipientsInDb(db, actor, call, linked ?? (await meetingElsewhereInDb(db, actor, call, now)));
+  if (to.length === 0) return null;
+  if (work.unlessEmailed) {
     const emailed = await db.query<{ emailed: boolean }>(`select ${emailedSince("$3::text[]", "$4::timestamptz")} as emailed`, [
       actor.userId,
       actor.email,
@@ -144,11 +153,25 @@ async function claim(actor: UserActor, activityId: string, now: Date): Promise<{
       call.ended_at.toISOString(),
     ]);
     if (emailed.rows[0].emailed) return null;
+  }
+  return { call, to, linked };
+}
+
+export async function refusedTryInDb(db: Db, actor: UserActor, work: CallWork, call: Call) {
+  const refused = await db.query<{ id: string }>(
+    `select id from ${work.table} where user_id = $1 and state = 'failed' and attempts = 0 and (activity_id = $2 or (source = $3 and external_id = $4)) limit 1`,
+    [actor.userId, call.activity_id, call.source, call.external_id],
+  );
+  return refused.rows[0]?.id ?? null;
+}
+
+async function claim(actor: UserActor, activityId: string, now: Date): Promise<{ call: Call; claimed: Claimed } | null> {
+  return withActor(actor, async (db) => {
+    await lockCalls(db, actor);
+    const due = await dueCallInDb(db, actor, FOLLOW_UPS, activityId, now);
+    if (!due) return null;
+    const { call, to, linked } = due;
     const voice = await emailVoiceInDb(db, actor);
-    const refused = await db.query<{ id: string }>(
-      "select id from crm.follow_up_suggestions where user_id = $1 and state = 'failed' and attempts = 0 and (activity_id = $2 or (source = $3 and external_id = $4)) limit 1",
-      [actor.userId, activityId, call.source, call.external_id],
-    );
     const inserted = await db.query<{ id: string }>(
       `insert into crm.follow_up_suggestions (id, workspace_id, user_id, activity_id, company_id, contact_id, source, external_id, call_at, person_name, person_email, recipients, state, attempts, error)
        values (coalesce($13::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, 'failed', 1, $12)
@@ -168,7 +191,7 @@ async function claim(actor: UserActor, activityId: string, now: Date): Promise<{
         to[0].address,
         JSON.stringify(to.map(({ name, address }) => ({ name, address }))),
         UNFINISHED,
-        refused.rows[0]?.id ?? null,
+        await refusedTryInDb(db, actor, FOLLOW_UPS, call),
       ],
     );
     return inserted.rows[0] ? { call, claimed: { id: inserted.rows[0].id, to, linked, voice } } : null;
@@ -241,51 +264,71 @@ async function store(actor: UserActor, id: string, draft: { subject: string; bod
   return withActor(actor, async (db) => ((await db.query("select 1 from crm.follow_up_suggestions where id = $1 and state = 'ready'", [id])).rowCount ?? 0) > 0);
 }
 
-async function noteFailure(actor: UserActor, id: string, error: unknown) {
+async function noteFailure(actor: UserActor, work: CallWork, id: string, error: unknown) {
   const message = (error instanceof Error ? error.message : "The draft failed.").slice(0, 500);
-  await withActor(actor, (db) => db.query("update crm.follow_up_suggestions set error = $2, attempts = $3, updated_at = now() where id = $1 and state = 'failed'", [id, message, refusedByGateway(error) ? 0 : 1])).catch(() => undefined);
+  await withActor(actor, (db) => db.query(`update ${work.table} set error = $2, attempts = $3, updated_at = now() where id = $1 and state = 'failed'`, [id, message, refusedByGateway(error) ? 0 : 1])).catch(() => undefined);
 }
 
-async function announce(actor: UserActor, call: Call, claimed: Claimed, send?: PushSender) {
-  const title = `Follow-up ready: ${callTitle(null, call.type, call.company_name)}`;
-  const body = `To ${peopleLine(claimed.to)}`;
-  const href = claimed.linked ? briefHref(claimed.linked.id, claimed.linked.startsAt) : CAPTURE_HREF;
+export const followUpAlertKey = (id: string) => `call-follow-up:${id}`;
+
+export async function alertAboutCall(actor: UserActor, alert: { key: string; tag: string; title: string; body: string; linked: BriefableMeeting | null }, send?: PushSender) {
+  const { key, tag, title, body, linked } = alert;
+  const href = linked ? briefHref(linked.id, linked.startsAt) : CAPTURE_HREF;
   const quiet = (await mailNotifyLevel(actor).catch(() => "important")) === "none";
-  await sendAlert(
-    actor,
-    { key: `call-follow-up:${claimed.id}`, title, body, url: href, tag: `follow-up:${claimed.id}`, bell: { title, body, href, category: "capture" } },
-    { send: quiet ? async () => undefined : send },
-  ).catch((error) => console.error("Follow-up alert failed", error instanceof Error ? error.message : error));
+  await sendAlert(actor, { key, title, body, url: href, tag, bell: { title, body, href, category: "capture" } }, { send: quiet ? async () => undefined : send }).catch((error) =>
+    console.error("Follow-up alert failed", error instanceof Error ? error.message : error),
+  );
 }
 
-type RunOptions = { deadline: number; fetchImpl?: typeof fetch; now?: Date; send?: PushSender };
+function announce(actor: UserActor, call: Call, claimed: Claimed, send?: PushSender) {
+  const title = `Follow-up ready: ${callTitle(null, call.type, call.company_name)}`;
+  return alertAboutCall(actor, { key: followUpAlertKey(claimed.id), tag: `follow-up:${claimed.id}`, title, body: `To ${peopleLine(claimed.to)}`, linked: claimed.linked }, send);
+}
 
-export async function draftCallFollowUps(actors: UserActor[], options: RunOptions): Promise<MorningReport> {
+export type RunOptions = { deadline: number; fetchImpl?: typeof fetch; now?: Date; send?: PushSender };
+
+export async function workThroughCalls<T>(
+  actors: UserActor[],
+  options: RunOptions,
+  work: CallWork,
+  steps: { failed: string; claim: (actor: UserActor, activityId: string, now: Date) => Promise<T | null>; idOf: (taken: T) => string; run: (actor: UserActor, taken: T) => Promise<void> },
+): Promise<MorningReport> {
   const report: MorningReport = { prepared: 0, fresh: 0, failed: 0 };
-  const person = actors[0];
   const now = options.now ?? new Date();
-  if (!person || !hasScope(person.scopes, "crm:read")) return report;
-  for (const actor of actors) await settleFollowUps(actor);
-  if (!aiReady() || !(await taskPrepareSettings(person)).prepareEachMorning) return report;
+  if (!actors[0] || !aiReady() || !(await taskPrepareSettings(actors[0])).prepareEachMorning) return report;
+  const calls: { actor: UserActor; activityId: string; first: boolean }[] = [];
   for (const actor of actors) {
-    for (const { activity_id } of await withActor(actor, (db) => callsToFollowUpInDb(db, actor, now))) {
-      if (options.deadline - Date.now() < STEP_MS) return report;
-      const taken = await claim(actor, activity_id, now);
-      if (!taken) continue;
-      try {
-        const draft = await writeFollowUp(actor, taken.call, taken.claimed, options);
-        const waiting = await store(actor, taken.claimed.id, draft);
-        report.prepared += 1;
-        if (waiting) await announce(actor, taken.call, taken.claimed, options.send);
-      } catch (error) {
-        report.failed += 1;
-        console.error("Drafting a call follow-up failed", error instanceof Error ? error.message : error);
-        await noteFailure(actor, taken.claimed.id, error);
-        if (error instanceof LlmError) return report;
-      }
+    for (const call of await withActor(actor, (db) => callsInDb(db, actor, work, now))) calls.push({ actor, activityId: call.activity_id, first: call.first });
+  }
+  for (const { actor, activityId } of calls.sort((a, b) => Number(b.first) - Number(a.first))) {
+    if (options.deadline - Date.now() < STEP_MS) return report;
+    const taken = await steps.claim(actor, activityId, now);
+    if (!taken) continue;
+    try {
+      await steps.run(actor, taken);
+      report.prepared += 1;
+    } catch (error) {
+      report.failed += 1;
+      console.error(steps.failed, error instanceof Error ? error.message : error);
+      await noteFailure(actor, work, steps.idOf(taken), error);
+      if (error instanceof LlmError) return report;
     }
   }
   return report;
+}
+
+export async function draftCallFollowUps(actors: UserActor[], options: RunOptions): Promise<MorningReport> {
+  if (!actors[0] || !hasScope(actors[0].scopes, "crm:read")) return { prepared: 0, fresh: 0, failed: 0 };
+  for (const actor of actors) await settleFollowUps(actor);
+  return workThroughCalls(actors, options, FOLLOW_UPS, {
+    failed: "Drafting a call follow-up failed",
+    claim,
+    idOf: (taken) => taken.claimed.id,
+    run: async (actor, { call, claimed }) => {
+      const waiting = await store(actor, claimed.id, await writeFollowUp(actor, call, claimed, options));
+      if (waiting) await announce(actor, call, claimed, options.send);
+    },
+  });
 }
 
 export function draftFollowUpsPass(options: PassOptions) {

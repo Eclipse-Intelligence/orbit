@@ -21,11 +21,23 @@ export type BriefMeeting = { id: string; subject: string | null; startsAt: strin
 
 export type FollowUpEmail = { id: string; to: { name: string | null; address: string }[]; subject: string; body: string };
 
+export type CallChange = {
+  id: string;
+  field: "Value" | "Close date" | "Stage";
+  from: string;
+  to: string;
+  quote: string;
+  who: string | null;
+  source: BriefSource;
+  opportunity: string | null;
+};
+
 export type MeetingAfter = {
   notesReadyAt: string;
   summary: string | null;
   notes: BriefSource;
   followUp: FollowUpEmail | null;
+  changes: CallChange[];
   tasks: { id: string; title: string; dueAt: string | null }[];
 };
 
@@ -39,6 +51,20 @@ export function sourceLabel(source: BriefSource, who: string | null = null, now 
   const thisYear = source.at && dayKeyIn(new Date(source.at)).slice(0, 4) === dayKeyIn(now).slice(0, 4);
   const day = source.at ? formatted(source.at, { day: "numeric", month: "short", ...(thisYear ? {} : { year: "numeric" }) }) : null;
   return [who, source.label, day].filter(Boolean).join(" · ");
+}
+
+export function closeDayLabel(day: string, now = new Date()) {
+  const at = new Date(`${day}T12:00:00Z`);
+  const thisYear = day.slice(0, 4) === dayKeyIn(now).slice(0, 4);
+  return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", ...(thisYear ? {} : { year: "numeric" }) }).format(at);
+}
+
+export function changeLabel(change: Pick<CallChange, "field" | "from" | "to">) {
+  return `${change.field} ${change.from} → ${change.to}`;
+}
+
+export function changeName(change: Pick<CallChange, "field" | "from" | "to" | "opportunity">) {
+  return `${change.field} from ${change.from} to ${change.to}${change.opportunity ? ` on ${change.opportunity}` : ""}`;
 }
 
 export function preparedLabel(value: string, now = new Date()) {

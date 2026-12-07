@@ -27,7 +27,9 @@ export async function callsOfMeetingsInDb(db: Db, actor: UserActor, eventIds: st
          select 1 from crm.calendar_events other
          where other.user_id = $1 and other.id <> e.id and ${REAL_MEETING("other")} and ${FITS("a", "other")} and ${APART("a", "other")} < ${APART("a", "e")}
        )
-     order by e.id, (s.id is not null) desc, exists (select 1 from crm.conversation_imports own where own.activity_id = a.id and own.user_id = $1) desc, ${APART("a", "e")}, a.id`,
+     order by e.id, (s.id is not null) desc,
+       exists (select 1 from crm.call_changes c join crm.call_change_checks k on k.id = c.check_id where k.activity_id = a.id and k.user_id = $1) desc,
+       exists (select 1 from crm.conversation_imports own where own.activity_id = a.id and own.user_id = $1) desc, ${APART("a", "e")}, a.id`,
     [actor.userId, eventIds, now.toISOString()],
   );
   return new Map(result.rows.map((row) => [row.event_id, row.activity_id]));
