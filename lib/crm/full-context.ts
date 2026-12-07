@@ -23,7 +23,7 @@ import { getDocument } from "@/lib/proposals/documents";
 import { SETTINGS_PATHS } from "@/lib/settings-nav";
 import { dayKeyIn } from "@/lib/time";
 
-export const FULL_CONTEXT_MODEL = "claude-opus-5-5";
+export const FULL_CONTEXT_MODEL = "anthropic/claude-opus-5-5";
 export const FULL_CONTEXT_TOKENS = 64_000;
 export const CONTEXT_CHARS = 2_200_000;
 const QUERY_MS = 60_000;

@@ -206,7 +206,7 @@ describe("Prepare with full context", () => {
     const { fetchImpl, calls } = model(() => ({ who: long("Who", 2_000), lastContact: "Call.", stage: null, openPoints: points, talkingPoints: points }));
     const prepared = await prepareTask(mark, id, { fetchImpl });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].model, "claude-opus-5-5");
+    assert.equal(calls[0].model, "anthropic/claude-opus-5-5");
     assert.equal(calls[0].max_tokens, 64_000);
     assert.equal(calls[0].reasoning_effort, "high");
     assert.match(calls[0].messages[1].content, /Transcript ends\./);
