@@ -215,8 +215,11 @@ describe("worth sending", () => {
     await call(`Sarah Cole: ${WORRY}.`);
     world.cutOff = true;
     assert.equal((await run()).read, 0);
+    const asked = world.asked.length;
     world.cutOff = false;
-    assert.deepEqual(await run(), { read: 1, found: 1 });
+    assert.deepEqual(await run(), { read: 0, found: 0 });
+    assert.equal(world.asked.length, asked);
+    assert.deepEqual(await run(mark, new Date(Date.now() + DAY)), { read: 1, found: 1 });
   });
 
   it("drops an invented quote, our own words, a page that no longer says it, a page that won't open and a source that fails the check", async () => {
@@ -317,18 +320,18 @@ describe("worth sending", () => {
     assert.ok(kinds.includes("brief") && !kinds.includes("reading"), kinds.join());
   });
 
-  it("holds the brief back while there is still reading to do, until 3am", async () => {
+  it("waits for a pass with time to match, holds the brief for it, and lets the brief go at 5am", async () => {
     await call(`Sarah Cole: ${WORRY}.`);
     const at = (hour: number) => new Date(`${londonDay(new Date())}T0${hour}:30:00Z`);
-    const kinds = async (now: Date, budget: number) => {
-      const { report } = await runNightlyLearning({ deadline: Date.now() + budget, fetchImpl, now });
+    const kinds = async (hour: number, budget: number) => {
+      await admin().query("delete from crm.learning_runs");
+      await sharedDone(at(hour));
+      const { report } = await runNightlyLearning({ deadline: Date.now() + budget, fetchImpl, now: at(hour) });
       return report.filter((item) => item.userId === mark.userId).map((item) => item.kind);
     };
-    await sharedDone(at(1));
-    const early = await kinds(at(1), 130_000);
-    assert.ok(early.includes("reading") && !early.includes("brief"), early.join());
-    const late = await kinds(at(4), 130_000);
-    assert.ok(late.includes("reading") && late.includes("brief"), late.join());
+    assert.deepEqual(await kinds(3, 130_000), ["personal"]);
+    assert.deepEqual(await kinds(3, 240_000), ["personal", "reading", "brief"]);
+    assert.deepEqual(await kinds(7, 130_000), ["personal", "brief"]);
   });
 
   it("knows who was speaking and which links can be shared", () => {

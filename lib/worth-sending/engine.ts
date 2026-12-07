@@ -15,7 +15,8 @@ const MATCH_TIMEOUT_MS = 40_000;
 const ANSWER_TOKENS = 32_000;
 const PARALLEL = 4;
 const READ_RESERVE_MS = 65_000;
-const MATCH_RESERVE_MS = 200_000;
+export const MATCH_RESERVE_MS = 200_000;
+const NIGHTS_TRIED = 5;
 const LIBRARY_RESERVE_MS = 165_000;
 const KEEP_DAYS = 100;
 const JUDGE_RESERVE_MS = 45_000;
@@ -126,14 +127,19 @@ async function storedReads(actor: UserActor) {
   return new Map(result.rows.map((row) => [row.activity_id ?? row.message_id ?? "", row]));
 }
 
-async function saveRead(actor: UserActor, conversation: Conversation, points: Point[]) {
+function triedBefore(row: ReadRow | undefined) {
+  const tried = row ? /^tried (\S+) (\d+)$/.exec(row.text_hash) : null;
+  return tried ? { day: tried[1], nights: Number(tried[2]) } : null;
+}
+
+async function saveRead(actor: UserActor, conversation: Conversation, points: Point[], hash = hashOf(conversation.text)) {
   const key = column(conversation);
   await withActor(actor, (db) =>
     db.query(
       `insert into crm.worth_sending_reads (workspace_id, user_id, ${key}, text_hash, points, said_at) values ($1, $2, $3, $4, $5::jsonb, $6)
        on conflict (user_id, workspace_id, ${key}) where ${key} is not null
        do update set text_hash = excluded.text_hash, points = excluded.points, said_at = excluded.said_at`,
-      [actor.workspaceId, actor.userId, conversation.id, hashOf(conversation.text), JSON.stringify(points), conversation.at],
+      [actor.workspaceId, actor.userId, conversation.id, hash, JSON.stringify(points), conversation.at],
     ),
   );
 }
@@ -152,16 +158,20 @@ async function inParallel<T>(items: T[], reserveMs: number, options: LibraryOpti
   return next >= items.length;
 }
 
-async function readNew(actor: UserActor, audience: Audience, options: LibraryOptions) {
+async function readNew(actor: UserActor, audience: Audience, today: string, options: LibraryOptions) {
   const known = await storedReads(actor);
-  const unread = audience.conversations.filter((item) => worthReading(item) && known.get(item.id)?.text_hash !== hashOf(item.text));
+  const unread = audience.conversations.filter((item) => worthReading(item) && known.get(item.id)?.text_hash !== hashOf(item.text) && triedBefore(known.get(item.id))?.day !== today);
   let read = 0;
   const finished = await inParallel(unread, READ_RESERVE_MS, options, async (conversation) => {
     const points = await readPoints(conversation, audience.us, options).catch((error) => {
       if (failedOnTheInput(error) && !(error instanceof LlmError && error.message === CUT_OFF)) return [];
       return skipped(error);
     });
-    if (!points) return;
+    if (!points) {
+      const nights = (triedBefore(known.get(conversation.id))?.nights ?? 0) + 1;
+      await saveRead(actor, conversation, [], nights < NIGHTS_TRIED ? `tried ${today} ${nights}` : undefined);
+      return;
+    }
     await saveRead(actor, conversation, points);
     read += 1;
   });
@@ -308,7 +318,7 @@ export async function runReading(actor: UserActor, options: LibraryOptions & { d
     db.query("delete from crm.worth_sending_reads where user_id = $1 and workspace_id = $2 and said_at < $3", [actor.userId, actor.workspaceId, new Date(options.now.getTime() - KEEP_DAYS * 86_400_000)]),
   );
   if (!audience.conversations.length) return { read: 0, found: 0 };
-  const { read, finished } = await readNew(actor, audience, options);
+  const { read, finished } = await readNew(actor, audience, options.day, options);
   if (!finished || options.deadline - Date.now() < MATCH_RESERVE_MS) return { read, found: 0, more: true };
   const matches = await findMatches(actor, audience, options.day, options);
   return { read, found: matches.found, ...(matches.finished ? {} : { more: true }) };
