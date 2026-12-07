@@ -34,7 +34,7 @@ export default function TaskPrepareSettings({ initial }: { initial: Settings }) 
         <div className="flex items-center justify-between gap-4">
           <span className="flex flex-col">
             <span className="text-[14px] leading-5">Prepare each morning</span>
-            <span className="caption-style text-subtle">A brief or email draft for your call, meeting and email tasks due that day.</span>
+            <span className="caption-style text-subtle">A brief for each meeting with someone outside the business, and a brief or email draft for your call, meeting and email tasks due that day.</span>
           </span>
           <Switch checked={settings.prepareEachMorning} onChange={(value) => void save(value)} label="Prepare each morning" />
         </div>

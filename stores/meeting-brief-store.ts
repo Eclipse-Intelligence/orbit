@@ -1,0 +1,59 @@
+import { create } from "zustand";
+import type { BriefMeeting, MeetingBriefView } from "@/lib/meeting-brief";
+
+const FAILED = { load: "Couldn't load the brief. Try again.", prepare: "Couldn't prepare it. Try again." };
+
+type Entry = { view: MeetingBriefView | null; loading: boolean; preparing: boolean; error: string | null };
+
+export type OpenBrief = { id: string; meeting: BriefMeeting | null; openers?: HTMLElement[] };
+
+type BriefState = {
+  open: OpenBrief | null;
+  entries: Record<string, Entry>;
+  show: (open: OpenBrief) => void;
+  close: () => void;
+  load: (id: string) => Promise<void>;
+  prepare: (id: string) => Promise<void>;
+};
+
+const EMPTY: Entry = { view: null, loading: false, preparing: false, error: null };
+
+async function ask(url: string, init: RequestInit | undefined, failed: string) {
+  try {
+    const response = await fetch(url, init);
+    const body = (await response.json()) as MeetingBriefView & { error?: string };
+    return response.ok && body.meeting ? { view: body } : { error: body.error ?? failed };
+  } catch {
+    return { error: failed };
+  }
+}
+
+export const useMeetingBriefs = create<BriefState>((set, get) => {
+  const patch = (id: string, values: Partial<Entry>) => set(({ entries }) => ({ entries: { ...entries, [id]: { ...(entries[id] ?? EMPTY), ...values } } }));
+  return {
+    open: null,
+    entries: {},
+    show: (open) => {
+      set({ open });
+      void get().load(open.id);
+    },
+    close: () => set({ open: null }),
+    load: async (id) => {
+      const entry = briefEntry(get().entries, id);
+      if (entry.loading || entry.preparing) return;
+      patch(id, { loading: true, error: null });
+      const result = await ask(`/api/calendar/brief?event=${encodeURIComponent(id)}`, undefined, FAILED.load);
+      patch(id, briefEntry(get().entries, id).preparing ? { loading: false } : { loading: false, ...result });
+    },
+    prepare: async (id) => {
+      if (briefEntry(get().entries, id).preparing) return;
+      patch(id, { preparing: true, error: null });
+      const result = await ask("/api/calendar/brief", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ eventId: id }) }, FAILED.prepare);
+      patch(id, { preparing: false, ...result });
+    },
+  };
+});
+
+export function briefEntry(entries: Record<string, Entry>, id: string) {
+  return entries[id] ?? EMPTY;
+}

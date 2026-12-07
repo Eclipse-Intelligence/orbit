@@ -4,6 +4,7 @@ import { getUserActor } from "@/lib/auth/user";
 import { calendarRange, dateKey, parseDateKey, parseMode } from "@/lib/calendar-view";
 import { listCalendarGroups, listCalendarItems } from "@/lib/crm/calendars";
 import { getInviteSetup } from "@/lib/crm/invites";
+import { withBriefs } from "@/lib/crm/meeting-brief-store";
 import { listCalendarReminders } from "@/lib/crm/reminders";
 import { readPlanner } from "@/lib/crm/task-blocks";
 
@@ -37,7 +38,7 @@ export default async function CalendarPage({
         end: new Date(range.end.getTime() + DAY_MS),
       },
       now,
-    ),
+    ).then((found) => withBriefs(user, found, now)),
     getInviteSetup(user),
     readPlanner(user, now),
     listCalendarReminders(user, { from: range.days[0], to: range.days[range.days.length - 1] }, { now })

@@ -23,6 +23,7 @@ import type { CalendarItem } from "@/lib/crm/calendars";
 import { dayChips, dayMarkers, type ReminderChip, type ReminderMarker } from "@/lib/reminder-calendar";
 import { upcomingDayBlocks, type TaskBlock } from "@/lib/task-blocks";
 import { cn } from "@/lib/utils";
+import { useMeetingBriefs } from "@/stores/meeting-brief-store";
 
 export default function CalendarAgenda({
   date,
@@ -52,6 +53,8 @@ export default function CalendarAgenda({
   reminderHandlers?: ReminderHandlers;
 }) {
   const [open, setOpen] = useState<CalendarItem | null>(null);
+  const briefOpen = useMeetingBriefs((state) => Boolean(state.open));
+  if (open && briefOpen) setOpen(null);
   const allDay = items.filter(
     (item) =>
       item.isAllDay && allDayKeys(item.startsAt, item.endsAt).includes(date),
@@ -139,6 +142,7 @@ export default function CalendarAgenda({
                 <button
                   type="button"
                   data-list-row=""
+                  data-brief-row={item.brief?.id}
                   onClick={() => setOpen(item)}
                   className={cn(
                     "focus-visible:ring-ring/60 flex w-full cursor-pointer items-stretch gap-3 rounded-xl border-l-[3px] p-3 text-left outline-none focus-visible:ring-2",

@@ -66,6 +66,10 @@ export function focusTaskForAsk(id: string, options: { closesPanel: boolean }) {
   focusOnPage("task", id, options.closesPanel ? { pinned: true } : {});
 }
 
+export function focusEventForAsk(id: string) {
+  focusOnPage("calendar_event", id, { pinned: true });
+}
+
 export function focusChatThreadForAsk(rootId: string) {
   usePageContextStore.getState().setFocus({ kind: "chat_thread", id: rootId, path: window.location.pathname, closedAt: Date.now(), pinned: true });
 }

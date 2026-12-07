@@ -1,7 +1,9 @@
 import { buttonVariants } from "@/components/_ui/button";
+import MeetingBriefPanel, { BriefButton } from "@/components/crm/meeting-brief-panel";
 import DetailSection from "@/components/companies/detail/detail-section";
 import { formatMeetingWhen } from "@/lib/companies";
 import type { Meeting, MeetingsSummary } from "@/lib/crm/calendar";
+import { cn } from "@/lib/utils";
 
 const LINK = "underline decoration-white/35 underline-offset-[3px] hover:decoration-current";
 
@@ -87,6 +89,7 @@ export default function MeetingsCard({
 }) {
   if (!meetings) return null;
   const [next, ...later] = meetings.upcoming;
+  const brief = meetings.nextBrief ?? null;
   if (!next && meetings.recent.length === 0 && !meetings.scopeMissing) return null;
 
   return (
@@ -106,7 +109,7 @@ export default function MeetingsCard({
           <p className="text-[14px] leading-5">
             <span className="text-subtle">Next: </span>
             {formatMeetingWhen(next.startsAt, next.isAllDay)} · {meetingTitle(next)}
-            {next.joinUrl && (
+            {next.joinUrl && !brief && (
               <>
                 {" ("}
                 <a href={next.joinUrl} target="_blank" rel="noreferrer" className={LINK}>
@@ -119,11 +122,22 @@ export default function MeetingsCard({
           {peopleLine(next) && (
             <span className="caption-style text-subtle">{peopleLine(next)}</span>
           )}
+          {brief && (
+            <div className="flex flex-wrap items-center gap-2 py-1.5 [@media(pointer:coarse)]:gap-4">
+              <BriefButton meeting={{ id: brief.id, subject: next.subject, startsAt: next.startsAt, joinUrl: next.joinUrl }} />
+              {next.joinUrl && (
+                <a href={next.joinUrl} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "hit")}>
+                  Join
+                </a>
+              )}
+            </div>
+          )}
           <MeetingLinks meeting={{ ...next, joinUrl: null }} upcoming={false} />
         </div>
       )}
       <MeetingGroup label="Upcoming" meetings={later} upcoming />
       <MeetingGroup label="Recent" meetings={meetings.recent} upcoming={false} />
+      {brief && <MeetingBriefPanel />}
     </DetailSection>
   );
 }

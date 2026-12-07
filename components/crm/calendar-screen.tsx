@@ -24,6 +24,7 @@ import TaskPanel from "@/components/crm/task-panel";
 import UpcomingDialog, { useUpcomingMove } from "@/components/crm/calendar-upcoming";
 import { HomeWorkspace } from "@/components/crm/task-workspace";
 import { useTaskDone } from "@/components/crm/use-task-done";
+import MeetingBriefPanel from "@/components/crm/meeting-brief-panel";
 import InviteDialog, {
   InviteNotice,
   NoticeContext,
@@ -42,6 +43,7 @@ import type { ReminderHandlers } from "@/components/reminders/calendar-reminders
 import type { Reminder } from "@/lib/crm/reminders";
 import { isReminderTaskId, movedReminder, placeReminders, reminderBusy, reminderIdOf, withoutTicked } from "@/lib/reminder-calendar";
 import { useCompaniesStore } from "@/stores/companies-store";
+import { useMeetingBriefs } from "@/stores/meeting-brief-store";
 import {
   dateKey,
   mergeDuplicateEvents,
@@ -297,7 +299,19 @@ export default function CalendarScreen({
   const [panelOpen, setPanelOpen] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const startNew = useSearchParams().get("new") === "1";
+  const searchParams = useSearchParams();
+  const startNew = searchParams.get("new") === "1";
+  const linkedBrief = searchParams.get("brief");
+  const showBrief = useMeetingBriefs((state) => state.show);
+  useEffect(() => {
+    if (linkedBrief) showBrief({ id: linkedBrief, meeting: null });
+  }, [linkedBrief, showBrief]);
+  const forgetBrief = useCallback(() => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("brief")) return;
+    url.searchParams.delete("brief");
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
+  }, []);
   const [inviting, setInviting] = useState<{
     prefill: InvitePrefill;
     at: number;
@@ -942,6 +956,7 @@ export default function CalendarScreen({
         onSent={setNotice}
       />
       <InviteNotice message={notice} onDone={clearNotice} />
+      <MeetingBriefPanel onClosed={forgetBrief} />
       <ReminderUndoToast toast={ticks.toast} onUndo={(id) => void ticks.undo(id)} />
       {drag?.mode === "move" && <LiftedTask drag={drag} />}
       {press && <PressRing press={press} />}
