@@ -9,10 +9,11 @@ import { assertFieldAdmin, readField, readFields, scopeMembership, type StoredFi
 import { displayAiValue, sizeForStaff, type AiAnswer, type AiValue } from "@/lib/ai-fields/types";
 
 export const AI_FIELD_EVENT = "company.ai_field_changed";
+export const OPPORTUNITY_AI_FIELD_EVENT = "opportunity.ai_field_changed";
 export const BACKGROUND_PROVENANCE: Provenance = { operation: "ai_field", source: "parallel", automatic: true };
 const MANUAL_PROVENANCE: Provenance = { operation: "ai_field_manual" };
 
-export type StoredValue = { state: string; bool: boolean | null; number: number | string | null; text: string | null; options: string[] | null } | null;
+export type StoredValue = { state: string; bool: boolean | null; number: number | string | null; text: string | null; options: string[] | null; date?: string | null } | null;
 
 export function aiFieldKey(fieldId: string) {
   return `ai:${fieldId}`;
@@ -22,17 +23,17 @@ export function shownValue(field: Pick<StoredField, "kind">, value: StoredValue)
   if (!value || value.state !== "answered") return null;
   const shown = displayAiValue(
     field,
-    rowValue(field, { state: "answered", value_bool: value.bool, value_number: value.number, value_text: value.text, value_options: value.options }),
+    rowValue(field, { state: "answered", value_bool: value.bool, value_number: value.number, value_text: value.text, value_options: value.options, value_date: value.date ?? null }),
   );
   return shown || null;
 }
 
-export async function recordAnswerChange(db: Db, actor: Actor, field: StoredField, companyId: string, before: StoredValue, after: StoredValue, provenance: Provenance) {
+export async function recordAnswerChange(db: Db, actor: Actor, field: StoredField, recordId: string, before: StoredValue, after: StoredValue, provenance: Provenance) {
   const from = shownValue(field, before);
   const to = shownValue(field, after);
   if (from === to) return false;
   const key = aiFieldKey(field.id);
-  await recordAudit(db, actor, AI_FIELD_EVENT, "company", companyId, provenance, {
+  await recordAudit(db, actor, field.object === "opportunity" ? OPPORTUNITY_AI_FIELD_EVENT : AI_FIELD_EVENT, field.object, recordId, provenance, {
     fields: [key],
     before: { [key]: from },
     after: { [key]: to },
@@ -111,7 +112,7 @@ export function cleanManualValue(field: Pick<StoredField, "kind" | "options" | "
 
 function storedFromRow(row: AnswerRow | undefined): StoredValue {
   if (!row) return null;
-  return { state: row.state, bool: row.value_bool, number: row.value_number, text: row.value_text, options: row.value_options };
+  return { state: row.state, bool: row.value_bool, number: row.value_number, text: row.value_text, options: row.value_options, date: row.value_date };
 }
 
 export async function setManualAnswer(actor: Actor, fieldId: string, companyId: string, value: unknown) {
@@ -166,6 +167,18 @@ export async function revertToWebAnswer(actor: Actor, fieldId: string, companyId
     if (!field) throw notFound("AI field");
     const current = (await db.query<AnswerRow>(`${ANSWER_SQL} where a.field_id = $1 and a.company_id = $2 and a.workspace_id = $3 for update of a`, [fieldId, companyId, actor.workspaceId])).rows[0];
     if (!current?.manual) return;
+    if (field.source === "conversations") {
+      await db.query(
+        `update crm.ai_field_answers set state = 'pending', value_bool = null, value_number = null, value_text = null, value_options = null, value_date = null,
+           reason = null, source_activity_id = null, source_message_id = null, source_at = null, basis = null, checked_at = null,
+           manual = false, manual_at = null, manual_by = null, web_answer = null
+         where field_id = $1 and company_id = $2`,
+        [fieldId, companyId],
+      );
+      await db.query("insert into crm.conversation_field_queue (company_id) values ($1)", [companyId]);
+      await recordAnswerChange(db, actor, field, companyId, storedFromRow(current), null, MANUAL_PROVENANCE);
+      return;
+    }
     const web = current.web_answer as Record<string, unknown> | null;
     const interval = field.refresh === "weekly" ? 7 : field.refresh === "monthly" ? 30 : null;
     if (web) {

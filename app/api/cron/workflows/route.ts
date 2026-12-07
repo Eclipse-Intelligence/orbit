@@ -1,3 +1,4 @@
+import { drainConversationFields } from "@/lib/ai-fields/conversations";
 import { cronAuthorization } from "@/lib/crm/scheduler";
 import { CRON_RUNS_AT_ONCE, LONG_TICK_MS, runWorkflowTick } from "@/lib/workflows/engine";
 import { startWorkers } from "@/lib/workflows/workers";
@@ -13,7 +14,14 @@ async function handle(request: Request) {
     console.error("Couldn't start workflow workers", error);
     return 0;
   });
-  return Response.json({ ...(await runWorkflowTick({ budgetMs: LONG_TICK_MS, long: true, limit: CRON_RUNS_AT_ONCE })), workers });
+  const [tick, conversationFields] = await Promise.all([
+    runWorkflowTick({ budgetMs: LONG_TICK_MS, long: true, limit: CRON_RUNS_AT_ONCE }),
+    drainConversationFields().catch((error) => {
+      console.error("AI fields from conversations failed", error);
+      return null;
+    }),
+  ]);
+  return Response.json({ ...tick, workers, conversationFields });
 }
 
 export const GET = handle;

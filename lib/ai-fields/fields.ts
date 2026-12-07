@@ -9,6 +9,9 @@ import { validOptionName } from "@/lib/ai-fields/params";
 import {
   AI_FIELD_DECISION_QUESTIONS_MAX,
   AI_FIELD_KINDS,
+  AI_FIELD_OBJECTS,
+  AI_FIELD_READS,
+  AI_FIELD_SOURCES,
   AI_FIELD_LABEL_MAX,
   AI_FIELD_OPTION_MAX,
   AI_FIELD_OPTIONS_MAX,
@@ -20,6 +23,9 @@ import {
   TASK_COST,
   type AiField,
   type AiFieldKind,
+  type AiFieldObject,
+  type AiFieldRead,
+  type AiFieldSource,
   type AiFieldRefresh,
   type AiFieldScope,
   type AiFieldStats,
@@ -32,6 +38,9 @@ type FieldRow = {
   kind: AiFieldKind;
   options: string[];
   multiple: boolean;
+  source: AiFieldSource;
+  object: AiFieldObject;
+  reads: AiFieldRead[];
   scope: AiFieldScope;
   scope_view_id: string | null;
   scope_view_name: string | null;
@@ -50,7 +59,7 @@ type FieldRow = {
 export type StoredField = AiField & { scopeViewParams: string | null };
 
 const FIELD_SQL = `
-  select f.id, f.label, f.question, f.kind, f.options, f.multiple, f.scope, f.scope_view_id, v.name as scope_view_name, v.params as scope_view_params,
+  select f.id, f.label, f.question, f.kind, f.options, f.multiple, f.source, f.object, f.reads, f.scope, f.scope_view_id, v.name as scope_view_name, v.params as scope_view_params,
     f.refresh, f.paused, f.fills_size, f.web_check_id, f.position, f.last_run_at, f.last_error, f.last_error_at, f.created_at
   from crm.ai_fields f
   left join crm.company_views v on v.id = f.scope_view_id`;
@@ -67,6 +76,9 @@ function toField(row: FieldRow): StoredField {
     kind: row.kind,
     options: row.options ?? [],
     multiple: row.multiple,
+    source: row.source,
+    object: row.object,
+    reads: row.reads ?? [],
     scope: row.scope,
     scopeViewId: row.scope_view_id,
     scopeViewName: row.scope_view_name,
@@ -99,8 +111,8 @@ export function assertFieldAdmin(actor: Actor): asserts actor is UserActor {
   }
 }
 
-export async function readFields(db: Db, workspaceId: string) {
-  const result = await db.query<FieldRow>(`${FIELD_SQL} where f.workspace_id = $1 order by f.position, f.created_at, f.label`, [workspaceId]);
+export async function readFields(db: Db, workspaceId: string, object: AiFieldObject = "company") {
+  const result = await db.query<FieldRow>(`${FIELD_SQL} where f.workspace_id = $1 and f.object = $2 order by f.position, f.created_at, f.label`, [workspaceId, object]);
   return result.rows.map(toField);
 }
 
@@ -116,7 +128,7 @@ export async function readField(db: Db, workspaceId: string, id: string) {
 
 const BASE_SCOPE = "c.archived_at is null and (c.domain is not null or c.website is not null)";
 
-type ScopeInput = Pick<StoredField, "scope" | "scopeViewId" | "scopeViewParams">;
+type ScopeInput = Pick<StoredField, "scope" | "scopeViewId" | "scopeViewParams"> & { source?: AiFieldSource };
 
 function viewQuery(field: ScopeInput) {
   if (!field.scopeViewId || field.scopeViewParams === null) return null;
@@ -135,6 +147,7 @@ export function scopeProblem(field: ScopeInput) {
 }
 
 export function scopeSql(field: ScopeInput, values: unknown[]) {
+  if (field.source === "conversations") return "(c.archived_at is null)";
   if (field.scope === "fit") {
     values.push(GOOD_FIT_MIN);
     return `(${BASE_SCOPE} and ${CURRENT_FIT} >= $${values.length})`;
@@ -192,6 +205,9 @@ export type AiFieldInput = {
   kind?: unknown;
   options?: unknown;
   multiple?: unknown;
+  source?: unknown;
+  object?: unknown;
+  reads?: unknown;
   scope?: unknown;
   scopeViewId?: unknown;
   refresh?: unknown;
@@ -205,20 +221,26 @@ export async function saveAiField(actor: Actor, input: AiFieldInput, link: { web
   if (label.length > AI_FIELD_LABEL_MAX) throw invalid(tooLong("the name", AI_FIELD_LABEL_MAX), "label");
   const question = cleanText(input.question);
   if (question.length < 10 || question.length > 1000) throw invalid("Enter a question of 10 to 1,000 characters.", "question");
-  const kind = AI_FIELD_KINDS.find((item) => item === input.kind);
+  const source = AI_FIELD_SOURCES.find((item) => item === input.source) ?? "web";
+  const conversations = source === "conversations";
+  const object = (conversations && AI_FIELD_OBJECTS.find((item) => item === input.object)) || "company";
+  const asked = Array.isArray(input.reads) ? input.reads : AI_FIELD_READS;
+  const reads = conversations ? AI_FIELD_READS.filter((item) => asked.includes(item)) : [];
+  if (conversations && reads.length === 0) throw invalid("Choose what to read.", "reads");
+  const kind = AI_FIELD_KINDS.find((item) => item === input.kind && (conversations || item !== "date"));
   if (!kind) throw invalid("Choose an answer type.", "kind");
   const options = kind === "pick" ? cleanOptions(input.options) : [];
   const multiple = kind === "pick" && input.multiple === true;
-  const scope = AI_FIELD_SCOPES.find((item) => item === input.scope) ?? "all";
+  const scope = (!conversations && AI_FIELD_SCOPES.find((item) => item === input.scope)) || "all";
   const viewId = scope === "view" && typeof input.scopeViewId === "string" && isUuid(input.scopeViewId) ? input.scopeViewId : null;
   if (scope === "view" && !viewId) throw invalid("Choose a saved view.", "scopeViewId");
-  const refresh = AI_FIELD_REFRESH.find((item) => item === input.refresh) ?? "monthly";
-  const fillsSize = kind === "number" && (typeof input.fillsSize === "boolean" ? input.fillsSize : looksLikeStaff(label, question));
+  const refresh = conversations ? "manual" : (AI_FIELD_REFRESH.find((item) => item === input.refresh) ?? "monthly");
+  const fillsSize = !conversations && kind === "number" && (typeof input.fillsSize === "boolean" ? input.fillsSize : looksLikeStaff(label, question));
   const editing = typeof input.id === "string" && isUuid(input.id) ? input.id : null;
   return withActor(actor, async (db) => {
-    if (kind === "yes_no" || kind === "pick") {
+    if (!conversations && (kind === "yes_no" || kind === "pick")) {
       const others = await db.query<{ kind: AiFieldKind; multiple: boolean; options: string[] }>(
-        "select kind, multiple, options from crm.ai_fields where workspace_id = $1 and kind in ('yes_no', 'pick') and ($2::uuid is null or id <> $2)",
+        "select kind, multiple, options from crm.ai_fields where workspace_id = $1 and source = 'web' and kind in ('yes_no', 'pick') and ($2::uuid is null or id <> $2)",
         [actor.workspaceId, editing],
       );
       const total = [...others.rows, { kind, multiple, options }].reduce((sum, item) => sum + (item.kind === "pick" && item.multiple ? item.options.length : 1), 0);
@@ -237,19 +259,23 @@ export async function saveAiField(actor: Actor, input: AiFieldInput, link: { web
       if (editing) {
         const before = await readField(db, actor.workspaceId, editing);
         if (!before) throw notFound("AI field");
+        if (before.source !== source) throw invalid("Add a new AI field to answer from somewhere else.", "source");
+        if (before.object !== object) throw invalid("Add a new AI field to show it somewhere else.", "object");
         await db.query(
-          `update crm.ai_fields set label = $3, question = $4, kind = $5, options = $6, multiple = $7, scope = $8, scope_view_id = $9, refresh = $10, fills_size = $11
+          `update crm.ai_fields set label = $3, question = $4, kind = $5, options = $6, multiple = $7, scope = $8, scope_view_id = $9, refresh = $10, fills_size = $11, reads = $12
            where id = $1 and workspace_id = $2`,
-          [editing, actor.workspaceId, label, question, kind, options, multiple, scope, viewId, refresh, fillsSize],
+          [editing, actor.workspaceId, label, question, kind, options, multiple, scope, viewId, refresh, fillsSize, reads],
         );
         const reshaped = before.kind !== kind || (kind === "pick" && (before.multiple !== multiple || before.options.join("\n") !== options.join("\n")));
         if (reshaped) await reshapeAnswers(db, actor.workspaceId, editing, { kind, options, multiple }, before);
-        else if (before.question !== question) {
+        if (conversations) {
+          if (reshaped || before.question !== question || before.reads.join() !== reads.join()) await queueConversations(db, actor.workspaceId);
+        } else if (!reshaped && before.question !== question) {
           await db.query(
             "update crm.ai_field_answers set next_check_at = now(), run_id = null, run_started_at = null, collect_claimed_at = null where field_id = $1 and workspace_id = $2 and not manual",
             [editing, actor.workspaceId],
           );
-        } else if (before.refresh !== refresh) {
+        } else if (!reshaped && before.refresh !== refresh) {
           await db.query(
             `update crm.ai_field_answers set next_check_at = case $3::text when 'manual' then null when 'weekly' then checked_at + interval '7 days' else checked_at + interval '30 days' end
              where field_id = $1 and workspace_id = $2 and not manual and checked_at is not null and run_id is null`,
@@ -264,8 +290,8 @@ export async function saveAiField(actor: Actor, input: AiFieldInput, link: { web
       );
       if ((count.rows[0]?.total ?? 0) >= AI_FIELDS_MAX) throw invalid(tooMany(AI_FIELDS_MAX, "AI fields"));
       const created = await db.query<{ id: string }>(
-        `insert into crm.ai_fields (workspace_id, label, question, kind, options, multiple, scope, scope_view_id, refresh, fills_size, position, web_check_id, created_by_user_id)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id`,
+        `insert into crm.ai_fields (workspace_id, label, question, kind, options, multiple, scope, scope_view_id, refresh, fills_size, position, web_check_id, created_by_user_id, source, object, reads)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) returning id`,
         [
           actor.workspaceId,
           label,
@@ -280,8 +306,12 @@ export async function saveAiField(actor: Actor, input: AiFieldInput, link: { web
           count.rows[0]?.next ?? 0,
           link.webCheckId ?? null,
           actor.userId,
+          source,
+          object,
+          reads,
         ],
       );
+      if (conversations) await queueConversations(db, actor.workspaceId);
       return (await readField(db, actor.workspaceId, created.rows[0].id))!;
     } catch (error) {
       if ((error as { code?: string }).code === "23505") throw new CrmError("conflict", `${label} already exists.`, 409, { field: "label" });
@@ -290,9 +320,31 @@ export async function saveAiField(actor: Actor, input: AiFieldInput, link: { web
   });
 }
 
+export async function queueConversations(db: Db, workspaceId: string) {
+  await db.query(
+    `insert into crm.conversation_field_queue (company_id, backlog)
+     select c.id, true from crm.companies c
+     where c.workspace_id = $1 and c.archived_at is null and (
+       exists (select 1 from crm.activities a where a.company_id = c.id and a.type in ('call', 'meeting', 'note'))
+       or exists (select 1 from crm.opportunities o join crm.activities a on a.opportunity_id = o.id where o.company_id = c.id and a.type in ('call', 'meeting', 'note'))
+       or exists (select 1 from crm.contacts t join crm.activities a on a.contact_id = t.id where t.company_id = c.id and a.type in ('call', 'meeting', 'note'))
+       or exists (
+         select 1 from crm.campaign_prospects p join crm.campaign_messages m on m.prospect_id = p.id
+         where p.workspace_id = c.workspace_id and m.direction = 'inbound'
+           and coalesce(p.company_id, (select t.company_id from crm.contacts t where t.id = p.contact_id)) = c.id
+       )
+     )`,
+    [workspaceId],
+  );
+}
+
+export function answerTable(object: AiFieldObject) {
+  return object === "opportunity" ? { table: "crm.ai_field_opportunity_answers", record: "opportunity_id" } : { table: "crm.ai_field_answers", record: "company_id" };
+}
+
 type Shape = Pick<StoredField, "kind" | "options" | "multiple">;
 
-type ManualRow = { company_id: string; state: string; value_options: string[] | null };
+type ManualRow = { record_id: string; state: string; value_options: string[] | null };
 
 export function fitsShape(shape: Shape, before: Pick<StoredField, "kind">, row: Pick<ManualRow, "state" | "value_options">): string[] | null | false {
   if (row.state !== "answered") return null;
@@ -305,24 +357,24 @@ export function fitsShape(shape: Shape, before: Pick<StoredField, "kind">, row: 
   return matched as string[];
 }
 
-async function reshapeAnswers(db: Db, workspaceId: string, fieldId: string, shape: Shape, previous: Pick<StoredField, "kind">) {
+async function reshapeAnswers(db: Db, workspaceId: string, fieldId: string, shape: Shape, previous: Pick<StoredField, "kind" | "object">) {
+  const { table, record } = answerTable(previous.object);
   const manual = await db.query<ManualRow>(
-    "select company_id, state, value_options from crm.ai_field_answers where field_id = $1 and workspace_id = $2 and manual for update",
+    `select ${record} as record_id, state, value_options from ${table} where field_id = $1 and workspace_id = $2 and manual for update`,
     [fieldId, workspaceId],
   );
   const dropped: string[] = [];
   for (const row of manual.rows) {
     const fit = fitsShape(shape, previous, row);
-    if (fit === false) dropped.push(row.company_id);
+    if (fit === false) dropped.push(row.record_id);
     else {
-      await db.query("update crm.ai_field_answers set web_answer = null, value_options = coalesce($3::text[], value_options) where field_id = $1 and company_id = $2", [
-        fieldId,
-        row.company_id,
-        fit,
-      ]);
+      await db.query(
+        `update ${table} set ${previous.object === "company" ? "web_answer = null, " : ""}value_options = coalesce($3::text[], value_options) where field_id = $1 and ${record} = $2`,
+        [fieldId, row.record_id, fit],
+      );
     }
   }
-  await db.query("delete from crm.ai_field_answers where field_id = $1 and workspace_id = $2 and (not manual or company_id = any($3::uuid[]))", [fieldId, workspaceId, dropped]);
+  await db.query(`delete from ${table} where field_id = $1 and workspace_id = $2 and (not manual or ${record} = any($3::uuid[]))`, [fieldId, workspaceId, dropped]);
 }
 
 export async function aiFieldEditImpact(actor: Actor, id: string) {
@@ -347,9 +399,10 @@ export async function setAiFieldPaused(actor: Actor, id: string, paused: boolean
   assertFieldAdmin(actor);
   if (!isUuid(id)) throw notFound("AI field");
   return withActor(actor, async (db) => {
-    const result = await db.query("update crm.ai_fields set paused = $3 where id = $1 and workspace_id = $2 returning id", [id, actor.workspaceId, paused]);
+    const result = await db.query<{ source: AiFieldSource }>("update crm.ai_fields set paused = $3 where id = $1 and workspace_id = $2 returning source", [id, actor.workspaceId, paused]);
     if (!result.rows[0]) throw notFound("AI field");
-    if (!paused) {
+    if (!paused && result.rows[0].source === "conversations") await queueConversations(db, actor.workspaceId);
+    else if (!paused) {
       await db.query(
         `update crm.ai_field_answers a set next_check_at = now()
          from crm.ai_fields f where f.id = a.field_id and a.field_id = $1 and a.workspace_id = $2 and not a.manual
@@ -366,6 +419,12 @@ export async function checkFieldAgain(actor: Actor, id: string) {
   return withActor(actor, async (db) => {
     const field = await readField(db, actor.workspaceId, id);
     if (!field) throw notFound("AI field");
+    if (field.source === "conversations") {
+      const { table } = answerTable(field.object);
+      await db.query(`update ${table} set basis = split_part(basis, '.', 1) || '.again' where field_id = $1 and workspace_id = $2 and not manual`, [id, actor.workspaceId]);
+      await queueConversations(db, actor.workspaceId);
+      return field;
+    }
     await db.query("update crm.ai_field_answers set next_check_at = now() where field_id = $1 and workspace_id = $2 and not manual and run_id is null", [id, actor.workspaceId]);
     return field;
   });

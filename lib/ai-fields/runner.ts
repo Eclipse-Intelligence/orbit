@@ -510,7 +510,7 @@ async function finish(actor: Actor, pass: Pass) {
 export async function runAiFields(actor: Actor, options: RunOptions): Promise<AiFieldsReport> {
   const report: AiFieldsReport = { checked: 0, answered: 0, started: 0, collected: 0, failed: 0 };
   if (!parallelKey(options.env)) return { ...report, skipped: "No PARALLEL_API_KEY." };
-  const all = await withActor(actor, (db) => readFields(db, actor.workspaceId));
+  const all = (await withActor(actor, (db) => readFields(db, actor.workspaceId))).filter((field) => field.source === "web");
   if (all.length === 0) return { ...report, skipped: "No AI fields." };
   const wanted = options.fieldIds?.filter(isUuid);
   const chosen = all.filter((field) => !field.paused && (!wanted || wanted.includes(field.id)));
