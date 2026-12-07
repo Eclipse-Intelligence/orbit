@@ -323,6 +323,18 @@ describe("page context", () => {
     assert.match(line(await focus(owner, `call:${suggestion}`)), /suggested follow-up email after a call on Wed 4 Nov 15:00 to "Peter Gibbons", subject "Next steps"/);
     assert.equal(line(await focus(second, `call:${suggestion}`)), "");
 
+    const pilot = (await createOpportunity(owner, { companyId, name: "Pilot extension", value: "12400" })).body.opportunity.id;
+    const change = (
+      await admin.query<{ id: string }>(
+        `with k as (insert into crm.call_change_checks (user_id, activity_id, source, external_id, call_at, state) values ($1, $2, 'teams', 't-1', now(), 'done') returning id)
+         insert into crm.call_changes (check_id, user_id, opportunity_id, field, from_value, to_value, currency, quote, quote_at)
+         select k.id, $1, $3, 'value', '12400.00', '4800.00', 'GBP', 'for the four thousand', 0 from k returning id`,
+        [owner.userId, activity, pilot],
+      )
+    ).rows[0].id;
+    assert.match(line(await focus(owner, `change:${change}`)), new RegExp(`suggested change from "Call with .+" to the opportunity "Pilot extension" \\[opportunity id ${pilot}\\], value from "£12,400" to "£4,800"`));
+    assert.equal(line(await focus(second, `change:${change}`)), "");
+
     const imported = (
       await admin.query<{ id: string }>(
         "insert into crm.conversation_imports (workspace_id, user_id, source, external_id, kind, title, status) values ($1, $2, 'granola', 'g-1', 'meeting', 'Pilot review', 'unfiled') returning id",
