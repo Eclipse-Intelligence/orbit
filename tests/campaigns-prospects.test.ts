@@ -541,7 +541,12 @@ describe("adding prospects", () => {
     assert.equal(emailCapacityLine(10, 200, 4), "10 mailboxes send 200 a day. At 4 steps, about 50 new prospects a day fit.");
     assert.equal(overflowLine(71, 50), "Today's workflow added 71. The extra 21 wait for tomorrow.");
     assert.equal(overflowLine(40, 50), null);
-    assert.equal(linkedinCapacityLine({ senders: 2, invites: 40, messages: 70 }, 2), "2 senders send 40 invites a day. About 35 new prospects a day fit.");
+    assert.equal(linkedinCapacityLine({ senders: 2, invites: 40, messages: 70 }, [{ step: 1, subject: "Invite" }, { step: 2, subject: "Message" }, { step: 3, subject: "Message" }]), "2 senders send 40 invites a day. About 35 new prospects a day fit.");
+    const before = ["View profile", "Like post", "Invite"].map((subject, index) => ({ step: index + 1, subject }));
+    const own = { senders: 1, invites: 25, messages: 40 };
+    assert.equal(linkedinCapacityLine(own, [...before, { step: 3, subject: "Invite" }, { step: 4, subject: "Message" }]), "1 sender sends 25 invites a day. About 25 new prospects a day fit.");
+    assert.equal(linkedinCapacityLine(own, [...before, { step: 4, subject: "Message" }, { step: 4, subject: "Message" }, { step: 5, subject: "Message" }]), "1 sender sends 25 invites a day. About 20 new prospects a day fit.");
+    assert.equal(linkedinCapacityLine(own, before), "1 sender sends 25 invites a day. About 25 new prospects a day fit.");
     assert.equal(
       addedLine({ campaign: { name: "Agency outreach" }, added: 9, already: 0, skipped: 3, missing: 0, reasons: [{ reason: "Open opportunity", count: 2 }, { reason: "Already replied", count: 1 }] }),
       "9 added to Agency outreach. 3 skipped: 2 open opportunity, 1 already replied.",

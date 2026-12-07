@@ -723,7 +723,7 @@ export default function CampaignScreen({
           <Section title="Steps">
             <Steps campaign={campaign} />
             {linkedin && campaign.capacity && (
-              <p className="ui-style text-soft">{linkedinCapacityLine(campaign.capacity, campaign.sequence.filter((step) => step.subject !== "Invite").length)}</p>
+              <p className="ui-style text-soft">{linkedinCapacityLine(campaign.capacity, campaign.sequence)}</p>
             )}
           </Section>
 

@@ -10,6 +10,7 @@ import {
   type CampaignDetail,
   type ProspectRow,
   type StatKey,
+  type SequenceStep,
 } from "@/lib/campaigns/types";
 import { relativeWhen } from "@/lib/companies";
 
@@ -358,7 +359,8 @@ export function linkedinFit(invites: number | null, messages: number | null, mes
   return Math.min(invites, Math.floor(messages / messageSteps));
 }
 
-export function linkedinCapacityLine(capacity: { senders: number; invites: number | null; messages: number | null }, messageSteps: number) {
+export function linkedinCapacityLine(capacity: { senders: number; invites: number | null; messages: number | null }, sequence: Pick<SequenceStep, "step" | "subject">[]) {
+  const messageSteps = new Set(sequence.filter((step) => step.subject === "Message").map((step) => step.step)).size;
   const senders = capacity.senders === 1 ? "1 sender" : `${count(capacity.senders)} senders`;
   if (capacity.invites === null) return `${senders}.`;
   const fit = linkedinFit(capacity.invites, capacity.messages, messageSteps) ?? capacity.invites;
