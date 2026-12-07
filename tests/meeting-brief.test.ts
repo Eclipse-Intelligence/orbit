@@ -169,6 +169,14 @@ describe("what gets a brief", () => {
     for (const id of [known, unknown, organiser]) assert.deepEqual(await offered(id), { id, ready: false, after: false });
   });
 
+  it("counts a firm's info address only when the meeting is linked to a record", async () => {
+    const attendees = JSON.stringify([{ name: "Vendor", email: "info@vendor.test" }]);
+    const webinar = await event({ attendees });
+    const known = await event({ attendees, company_ids: [company] });
+    await assert.rejects(readMeetingBrief(mark, webinar), /not found/i);
+    assert.equal((await readMeetingBrief(mark, known)).meeting.id, known);
+  });
+
   it("offers none for anything else", async () => {
     const task = (await sql<{ id: string }>("insert into crm.tasks (workspace_id, title, owner_id, created_by_user_id) values ($1, 'Block', $2, $2) returning id", [mark.workspaceId, mark.userId]))[0].id;
     const shared = (await sql<{ id: string }>("insert into crm.calendars (workspace_id, user_id, connection_id, provider_calendar_id, name, color, owner_email) values ($1, $2, $3, $4, 'Priya', '#4124fb', 'priya@partner.test') returning id", [mark.workspaceId, mark.userId, mail.connection, crypto.randomUUID()]))[0].id;
