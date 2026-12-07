@@ -154,7 +154,7 @@ async function readAttachments(
 export async function attachmentNotes(
   actor: UserActor,
   messageIds: string[],
-  options: { budget: number; deadline?: number; fetchImpl?: typeof fetch; read?: boolean; all?: boolean; unfinished?: string[] },
+  options: { budget: number; deadline?: number; fetchImpl?: typeof fetch; read?: boolean; all?: boolean; unfinished?: string[]; attachedTo?: string[] },
 ) {
   if (messageIds.length === 0) return [];
   if (options.read !== false) {
@@ -182,6 +182,7 @@ export async function attachmentNotes(
     const sender = row.from_email ? personName({ name: row.from_name, address: row.from_email }) : "someone";
     const cut = take < row.text.length || row.text.length >= TEXT_MAX ? "\n[the rest of the attachment is cut]" : "";
     notes.push(`Attachment "${row.name}", sent by ${sender} on ${mailFullWhen(row.at ? new Date(row.at).toISOString() : null)}:\n${row.text.slice(0, take)}${cut}`);
+    options.attachedTo?.push(row.message_id);
     left -= take;
   }
   return notes;

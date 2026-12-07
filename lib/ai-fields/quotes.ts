@@ -25,9 +25,9 @@ function simplified(text: string) {
   return { plain, positions };
 }
 
-export function quoteRange(text: string, quote: string) {
+export function quoteRange(text: string, quote: string, minWords = QUOTE_MIN_WORDS) {
   const wanted = simplified(quote).plain;
-  if (wanted.split(" ").length < QUOTE_MIN_WORDS) return null;
+  if (!wanted || wanted.split(" ").length < minWords) return null;
   const { plain, positions } = simplified(text);
   const at = ` ${plain} `.indexOf(` ${wanted} `);
   return at < 0 ? null : { start: positions[at], end: positions[at + wanted.length - 1] + 1 };
