@@ -854,7 +854,7 @@ async function unitState(actor: UserActor, kind: UnitKind, day: string, now: Dat
       [actor.workspaceId, kind, ownUnit(kind) ? actor.userId : null, day],
     );
     const unfinished = (row: { summary: UnitResult | null; hour: number }) =>
-      ((kind === "market" && Boolean(row.summary?.skipped)) || ((kind === "market" || kind === "reading") && row.summary?.more === true)) && row.hour < FINAL_HOUR;
+      (kind === "market" && Boolean(row.summary?.skipped || row.summary?.more) && row.hour < FINAL_HOUR) || (kind === "reading" && row.summary?.more === true && row.hour < BRIEF_WITHOUT_READING_HOUR);
     if (result.rows.some((row) => row.status === "done" && !unfinished(row))) return "done";
     if (result.rows.some((row) => row.status === "running" && now.getTime() - row.started_at.getTime() < STALE_RUN_MS)) return "running";
     const cutShort = (row: { status: string }) => kind === "reading" && row.status === "running";

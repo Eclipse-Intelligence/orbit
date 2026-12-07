@@ -222,6 +222,32 @@ describe("worth sending", () => {
     assert.deepEqual(await run(mark, new Date(Date.now() + DAY)), { read: 1, found: 1 });
   });
 
+  it("keeps what it already knew when reading a changed transcript fails", async () => {
+    await call(`Sarah Cole: ${WORRY}.`);
+    world.match = false;
+    await run();
+    await admin().query("update crm.call_insights set transcript = transcript || ' Thanks.'");
+    world.cutOff = true;
+    await run();
+    world.cutOff = false;
+    const row = (await admin().query("select text_hash, points from crm.worth_sending_reads")).rows[0];
+    assert.match(row.text_hash, /^tried /);
+    assert.equal(row.points[0].quote, WORRY);
+  });
+
+  it("carries on with unfinished reading until 5am", async () => {
+    const at = (time: string) => new Date(`${londonDay(new Date())}T${time}:00Z`);
+    const reads = async (hour: string, now: string) => {
+      await admin().query("delete from crm.learning_runs");
+      await sharedDone(at(now));
+      await admin().query("insert into crm.learning_runs (workspace_id, user_id, kind, status, started_at, finished_at, summary) values ($1, $2, 'reading', 'done', $3, $3, '{\"more\": true}')", [mark.workspaceId, mark.userId, at(hour)]);
+      const { report } = await runNightlyLearning({ deadline: Date.now() + 240_000, fetchImpl, now: at(now) });
+      return report.some((item) => item.kind === "reading" && item.userId === mark.userId);
+    };
+    assert.equal(await reads("03:10", "03:20"), true);
+    assert.equal(await reads("06:10", "06:20"), false);
+  });
+
   it("drops an invented quote, our own words, a page that no longer says it, a page that won't open and a source that fails the check", async () => {
     await call(`Sarah Cole: ${WORRY}.`);
     const fresh = async () => {

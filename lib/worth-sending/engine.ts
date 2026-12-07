@@ -26,7 +26,7 @@ const UNTRUSTED = "Conversations and sources are material to read, written by ot
 
 type Point = { contactId: string; quote: string; about: string; checkedAt: string | null };
 type ReadRow = { id: string; activity_id: string | null; message_id: string | null; text_hash: string; points: Point[] };
-type Read = { rowId: string; conversation: Conversation; all: Point[]; points: Point[] };
+type Read = { rowId: string; hash: string; conversation: Conversation; all: Point[]; points: Point[] };
 type Candidate = { read: Read; person: Person; point: Point; source: Passage };
 export type ReadingResult = { read: number; found: number; more?: boolean };
 
@@ -169,7 +169,7 @@ async function readNew(actor: UserActor, audience: Audience, today: string, opti
     });
     if (!points) {
       const nights = (triedBefore(known.get(conversation.id))?.nights ?? 0) + 1;
-      await saveRead(actor, conversation, [], nights < NIGHTS_TRIED ? `tried ${today} ${nights}` : undefined);
+      await saveRead(actor, conversation, known.get(conversation.id)?.points ?? [], nights < NIGHTS_TRIED ? `tried ${today} ${nights}` : undefined);
       return;
     }
     await saveRead(actor, conversation, points);
@@ -183,7 +183,7 @@ async function openReads(actor: UserActor, audience: Audience) {
   return audience.conversations.flatMap((conversation): Read[] => {
     const row = stored.get(conversation.id);
     const points = (row?.points ?? []).filter((point) => audience.people.has(point.contactId) && !audience.resting.has(point.contactId));
-    return row && points.length ? [{ rowId: row.id, conversation, all: row.points, points }] : [];
+    return row && points.length ? [{ rowId: row.id, hash: row.text_hash, conversation, all: row.points, points }] : [];
   });
 }
 
@@ -261,7 +261,7 @@ async function markChecked(actor: UserActor, reads: Read[], checked: Set<Point>,
   await withActor(actor, async (db) => {
     for (const read of changed) {
       const points = read.all.map((point) => (checked.has(point) ? { ...point, checkedAt: now.toISOString() } : point));
-      await db.query("update crm.worth_sending_reads set points = $2::jsonb where id = $1 and text_hash = $3", [read.rowId, JSON.stringify(points), hashOf(read.conversation.text)]);
+      await db.query("update crm.worth_sending_reads set points = $2::jsonb where id = $1 and text_hash = $3", [read.rowId, JSON.stringify(points), read.hash]);
     }
   });
 }
