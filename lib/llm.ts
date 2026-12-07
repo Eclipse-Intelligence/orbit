@@ -219,6 +219,12 @@ async function attempt<T>(
   };
 }
 
+const REFUSED = new Set([401, 402, 403, 429, 500, 502, 503, 529]);
+
+export function refusedByGateway(error: unknown) {
+  return error instanceof LlmError && error.status !== null && REFUSED.has(error.status);
+}
+
 export function failedOnTheInput(error: unknown) {
   if (!(error instanceof LlmError)) return false;
   if (error.message === UNUSABLE) return true;
