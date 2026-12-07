@@ -75,7 +75,7 @@ export function registerPrepareTool(server: McpServer, actor: UserActor) {
     "prepare_next_action",
     {
       description:
-        "Prepare one of the person's call, meeting or email tasks, as Prepare does in the app: a call brief (who they are, last contact, opportunity stage, open points from the last call, talking points) or an email draft in their voice. It is built from the task, the shared records and the person's own email, stored for them alone, and replaces their earlier preparation of that task. Nothing is sent: a draft opens in compose in the app. get_next_action then returns it as preparation. Only prepare when the person asks.",
+        "Prepare one of the person's call, meeting or email tasks, as Prepare does in the app: a call brief (who they are, last contact, opportunity stage, everything still open between them, talking points) or an email draft in their voice. It reads everything the person can see about the relationship in full, including whole call transcripts and their own email, and can take a few minutes. It is stored for them alone, and replaces their earlier preparation of that task. Nothing is sent: a draft opens in compose in the app. get_next_action then returns it as preparation. Only prepare when the person asks.",
       inputSchema: { id: z.uuid() },
     },
     async (args) =>

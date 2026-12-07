@@ -25,7 +25,7 @@ import { createCrmMcpServer } from "@/server/mcp/server";
 import { createAgent, createUser, resetDatabase } from "./helpers";
 
 type Box = { sourceId: string; inbox: string; sent: string };
-type Prompt = { url: string; system: string; user: string };
+type Prompt = { url: string; system: string; user: string; model: string; maxTokens: number };
 
 const BRIEF = {
   who: "Head of Operations at Northwind Trading — signs off supplier contracts.",
@@ -106,8 +106,8 @@ async function message(actor: UserActor, box: Box, values: { from: string; to: s
 function model(reply: (system: string) => unknown, status = 200) {
   const prompts: Prompt[] = [];
   const fetchImpl: typeof fetch = async (input, init) => {
-    const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
-    prompts.push({ url: String(input), system: body.messages[0].content, user: body.messages[1].content });
+    const body = JSON.parse(String(init?.body)) as { model: string; max_tokens: number; messages: { content: string }[] };
+    prompts.push({ url: String(input), system: body.messages[0].content, user: body.messages[1].content, model: body.model, maxTokens: body.max_tokens });
     if (status !== 200) return new Response("down", { status });
     return Response.json({ model: "test-model", choices: [{ message: { content: JSON.stringify(reply(body.messages[0].content)) }, finish_reason: "stop" }] });
   };
@@ -400,7 +400,7 @@ describe("preparing each morning", () => {
   let theo: UserActor;
   let person: string;
   const at = (hour: number, minutes = 0) => new Date(startOfDay(new Date(), "Europe/London").getTime() + hour * 3_600_000 + minutes * 60_000);
-  const soon = () => Date.now() + 120_000;
+  const soon = () => Date.now() + 285_000;
 
   async function task(owner: UserActor, title: string, day: string, contactId: string | null = person) {
     return (await createTask(olivia, { title, ownerId: owner.userId, contactId, dueDate: day, ...(contactId ? {} : { companyId: null, opportunityId: null }) })).body.task.id;
@@ -510,7 +510,7 @@ describe("a preparation follows its task", () => {
     await sql("update crm.task_preparations set checked_at = now() - interval '2 days' where task_id = $1", [id]);
     const at10 = new Date(startOfDay(new Date(), "Europe/London").getTime() + 10 * 3_600_000);
     const { fetchImpl, prompts } = model(answer);
-    const report = await prepareTasksDueToday(mark, { deadline: Date.now() + 120_000, fetchImpl, now: at10, actors: [mark, second] });
+    const report = await prepareTasksDueToday(mark, { deadline: Date.now() + 285_000, fetchImpl, now: at10, actors: [mark, second] });
     assert.equal(report.failed, 0);
     assert.ok(report.prepared >= 1);
     assert.ok(prompts.some((prompt) => prompt.user.includes("Lucy Hart")));
@@ -528,7 +528,7 @@ describe("a preparation follows its task", () => {
 });
 
 describe("guards around preparing", () => {
-  it("refuses a second Prepare of the same task while one started in the last minute", async () => {
+  it("refuses a second Prepare of the same task while one could still be running", async () => {
     const id = (await createTask(mark, { title: "Call Jane Cooper about the guard", ownerId: mark.userId, contactId: jane })).body.task.id;
     await sql(
       "insert into crm.task_preparations (task_id, user_id, workspace_id, kind, state, started_at, checked_at) values ($1, $2, $3, 'brief', 'pending', now(), '-infinity')",
@@ -537,7 +537,7 @@ describe("guards around preparing", () => {
     const { fetchImpl, prompts } = model(answer);
     await rejects(prepareTask(mark, id, { fetchImpl }), "conflict");
     assert.equal(prompts.length, 0);
-    await sql("update crm.task_preparations set started_at = now() - interval '61 seconds' where task_id = $1", [id]);
+    await sql("update crm.task_preparations set started_at = now() - interval '311 seconds' where task_id = $1", [id]);
     assert.equal((await prepareTask(mark, id, { fetchImpl })).kind, "brief");
     assert.deepEqual(await sql("select state, started_at from crm.task_preparations where task_id = $1", [id]), [{ state: "ready", started_at: null }]);
     const failing = model(answer, 500);
@@ -554,7 +554,7 @@ describe("guards around preparing", () => {
     await prepareTask(mark, first, { fetchImpl });
     await prepareTask(mark, second, { fetchImpl });
     assert.doesNotMatch(prompts[0].user, /emails with them/);
-    assert.match(prompts[1].user, /Mark has no emails with them in their mailbox\./);
+    assert.match(prompts[1].user, /Mark Ridgeon has no emails with them in their mailbox\./);
   });
 
   it("keeps a preparation fresh when the email lookup timed out", () => {
@@ -566,6 +566,7 @@ describe("guards around preparing", () => {
       company: null,
       opportunity: null,
       lastActivity: null,
+      history: { activities: 0, latest: null, calls: 0 },
       lastEmailAt: "2026-11-05T09:00:00.000Z",
       threadLatest: null,
     };
@@ -630,8 +631,8 @@ describe("the morning pass covers everyone", () => {
     assert.deepEqual(targets[0].actors.map((actor) => actor.workspaceId), [solo.workspaceId]);
     const at10 = new Date(startOfDay(new Date(), "Europe/London").getTime() + 10 * 3_600_000);
     const { fetchImpl, prompts } = model(answer);
-    const report = await prepareMorningPass({ deadline: Date.now() + 120_000, fetchImpl, now: at10, targets });
-    assert.deepEqual(report, { prepared: 1, fresh: 0, failed: 0 });
+    const report = await prepareMorningPass({ deadline: Date.now() + 285_000, fetchImpl, now: at10, targets });
+    assert.deepEqual(report, { prepared: 1, fresh: 0, failed: 0, more: false });
     assert.equal(prompts.length, 1);
     assert.equal((await taskDetail(solo, call)).preparation?.automatic, true);
   });

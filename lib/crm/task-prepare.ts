@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { brandOrEmpty, brandWriterNote } from "@/lib/crm/brand";
 import { withActor } from "@/lib/crm/context";
-import { CrmError, isPgError, notFound, notSetUp } from "@/lib/crm/errors";
+import { FULL_CONTEXT_MODEL, FULL_CONTEXT_TOKENS, fullContext, withWholeContext } from "@/lib/crm/full-context";
+import { CrmError, notFound, notSetUp } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import { aboutWriterNote, getPersonalContext } from "@/lib/crm/personal-context";
 import { assertScope, hasScope } from "@/lib/crm/scopes";
@@ -17,11 +18,11 @@ import { actorForTask, workspaceActors } from "@/lib/crm/workspaces";
 import { query, type Db } from "@/lib/db/pool";
 import { emailWritingNotes } from "@/lib/learning/memories";
 import { completeJson, LlmError } from "@/lib/llm";
-import { clean, formatThread, recipientContext, threadText, today, voiceSamples } from "@/lib/mail/ai";
-import { mailFullWhen, personName, stripQuoted } from "@/lib/mail/format";
+import { clean, today, voiceSamples } from "@/lib/mail/ai";
+import { mailFullWhen } from "@/lib/mail/format";
 import { editExamples } from "@/lib/mail/prepare";
-import type { MailAddress } from "@/lib/mail/types";
 import { dayWindow, zonedParts } from "@/lib/time";
+import { siteOrigin } from "@/lib/site-url";
 import { writingStyle } from "@/lib/writing-style";
 
 const BRIEF_SCHEMA = z.object({
@@ -33,21 +34,16 @@ const BRIEF_SCHEMA = z.object({
 });
 const DRAFT_SCHEMA = z.object({ subject: z.string(), body: z.string() });
 
-const ACTIVITIES_READ = 12;
-const ACTIVITY_CHARS = 8_000;
-const EMAILS_READ = 8;
-const EMAIL_CHARS = 8_000;
-const EMAIL_DEADLINE_MS = 3_000;
-const POINTS_KEPT = 6;
-const LINE_MAX = 600;
 const SUBJECT_MAX = 300;
 const BODY_MAX = 20_000;
-const ON_DEMAND_MS = 50_000;
-const STEP_MS = 25_000;
+const ON_DEMAND_MS = 285_000;
+const WRITE_MS = 90_000;
+const STEP_MS = 150_000;
+const START_TIMEOUT_MS = 10_000;
 const MORNING_HOUR = 6;
 const CANDIDATES_READ = 500;
 const CANDIDATES_KEPT = 50;
-const CLAIM_SECONDS = 60;
+const CLAIM_SECONDS = 310;
 const MAX_FAILURES = 3;
 const RETRY_MINUTES = 30;
 const RATE_LIMIT = 30;
@@ -60,16 +56,13 @@ export type TaskPrepareSettings = { prepareEachMorning: boolean };
 
 export type MorningReport = { prepared: number; fresh: number; failed: number };
 
+export type MorningPass = MorningReport & { more: boolean };
+
 type Material = {
   task: Task;
   kind: PreparationKind;
   detail: TaskDetail;
   current: CurrentBasis;
-  records: string[];
-  activities: string[];
-  emails: string[] | null;
-  thread: string | null;
-  people: string[];
   voice: string[];
   edits: { draft: string; sent: string }[];
   writing: string[];
@@ -107,168 +100,28 @@ export async function prepareAllowed(actor: UserActor) {
   return Boolean(result.rows[0]?.allowed);
 }
 
-function day(value: Date | string) {
-  return new Date(value).toISOString().slice(0, 10);
-}
-
-function quote(value: string | null | undefined) {
-  return (value ?? "").trim();
-}
-
-async function recordLines(db: Db, workspaceId: string, detail: TaskDetail) {
-  const lines: string[] = [];
-  if (detail.contact) {
-    const found = await db.query<{ notes: string | null; linkedin_url: string | null; location: string | null }>(
-      "select notes, linkedin_url, location from crm.contacts where id = $1 and workspace_id = $2",
-      [detail.contact.id, workspaceId],
-    );
-    const row = found.rows[0];
-    const parts = [
-      detail.contact.jobTitle ? `job title ${detail.contact.jobTitle}` : "",
-      detail.company ? `at ${detail.company.name}` : "",
-      detail.contact.email ? `email ${detail.contact.email}` : "",
-      detail.contact.phone ? `phone ${detail.contact.phone}` : "",
-      row?.location ? `based in ${row.location}` : "",
-    ].filter(Boolean);
-    lines.push(`Person: ${detail.contact.name}${parts.length ? `, ${parts.join(", ")}` : ""}`);
-    if (quote(row?.notes)) lines.push(`Notes on ${detail.contact.name}:\n${quote(row?.notes)}`);
-  }
-  if (detail.company) {
-    const found = await db.query<{ description: string | null; industry: string | null; lifecycle: string | null; size_category: string | null; domain: string | null }>(
-      "select description, industry, lifecycle, size_category, domain from crm.companies where id = $1 and workspace_id = $2",
-      [detail.company.id, workspaceId],
-    );
-    const row = found.rows[0];
-    const parts = [row?.lifecycle ? `a ${row.lifecycle}` : "", row?.industry ? `in ${row.industry}` : "", row?.size_category ? `size ${row.size_category}` : "", row?.domain ?? ""].filter(Boolean);
-    lines.push(`Company: ${detail.company.name}${parts.length ? `, ${parts.join(", ")}` : ""}${quote(row?.description) ? `\n${quote(row?.description)}` : ""}`);
-  }
-  if (detail.opportunity) {
-    const found = await db.query<{ expected_close_date: Date | string | null; probability: number | null }>(
-      "select expected_close_date, probability from crm.opportunities where id = $1 and workspace_id = $2",
-      [detail.opportunity.id, workspaceId],
-    );
-    const row = found.rows[0];
-    const deal = detail.opportunity;
-    const parts = [
-      deal.status === "open" ? `stage ${deal.stage ?? "unknown"}` : `status ${deal.status}`,
-      deal.value ? `value ${deal.value} ${deal.currency}` : "",
-      row?.probability !== null && row?.probability !== undefined ? `probability ${row.probability}%` : "",
-      row?.expected_close_date ? `expected to close ${day(row.expected_close_date)}` : "",
-    ].filter(Boolean);
-    lines.push(`${deal.linked ? "Opportunity" : "Their open opportunity (not linked to the task)"}: ${deal.name}, ${parts.join(", ")}`);
-  }
-  if (detail.people.length > 0) {
-    lines.push(
-      `People at ${detail.company?.name ?? "the company"} (no person is linked to the task):\n${detail.people
-        .map((person) => `- ${person.name}${person.jobTitle ? `, ${person.jobTitle}` : ""}`)
-        .join("\n")}`,
-    );
-  }
-  return lines;
-}
-
-async function activityLines(db: Db, workspaceId: string, task: Task) {
-  if (!task.contactId && !task.companyId && !task.opportunityId) return [];
-  const result = await db.query<{
-    type: string;
-    title: string | null;
-    body: string | null;
-    occurred_at: Date | string;
-    summary: string | null;
-    key_points: unknown;
-    action_items: unknown;
-  }>(
-    `select a.type, a.title, a.body, a.occurred_at, ci.summary, ci.key_points, ci.action_items
-     from crm.activities a
-     left join crm.call_insights ci on ci.activity_id = a.id and ci.status = 'ready'
-     where a.workspace_id = $1 and a.archived_at is null and a.occurred_at <= now()
-       and (
-         ($2::uuid is not null and exists (select 1 from crm.activity_contacts l where l.activity_id = a.id and l.contact_id = $2))
-         or ($3::uuid is not null and a.company_id = $3)
-         or ($4::uuid is not null and a.opportunity_id = $4)
-       )
-     order by a.occurred_at desc
-     limit ${ACTIVITIES_READ}`,
-    [workspaceId, task.contactId, task.companyId, task.opportunityId],
-  );
-  const list = (value: unknown) => (Array.isArray(value) ? value.map((item) => (typeof item === "string" ? item : JSON.stringify(item))).filter(Boolean) : []);
-  return result.rows.map((row) => {
-    const points = list(row.key_points);
-    const actions = list(row.action_items);
-    return [
-      `${day(row.occurred_at)} ${row.type}${row.title ? `: ${row.title}` : ""}`,
-      quote(row.body).slice(0, ACTIVITY_CHARS),
-      row.summary ? `Call summary: ${row.summary}` : "",
-      points.length ? `Key points:\n${points.map((point) => `- ${point}`).join("\n")}` : "",
-      actions.length ? `Action items:\n${actions.map((point) => `- ${point}`).join("\n")}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-  });
-}
-
-async function emailLines(db: Db, actor: UserActor, address: string | null): Promise<string[] | null> {
-  const email = address?.trim().toLowerCase();
-  if (!email) return null;
-  await db.query("savepoint task_emails");
-  try {
-    await db.query("select set_config('statement_timeout', $1, true)", [String(EMAIL_DEADLINE_MS)]);
-    const result = await db.query<{
-      subject: string | null;
-      from_email: string | null;
-      from_name: string | null;
-      to_recipients: MailAddress[] | null;
-      at: Date | string | null;
-      body_text: string | null;
-      snippet: string | null;
-    }>(
-      `select m.subject, m.from_email, m.from_name, m.to_recipients, coalesce(m.received_at, m.sent_at, m.created_at) as at, m.body_text, m.snippet
-       from crm.mail_messages m
-       join crm.mail_folders f on f.id = m.folder_id
-       where m.user_id = $1 and not m.is_draft and f.role not in ('trash', 'junk', 'outbox', 'drafts')
-         and (lower(m.from_email) = $2
-           or m.to_recipients @> jsonb_build_array(jsonb_build_object('address', $2::text))
-           or m.cc_recipients @> jsonb_build_array(jsonb_build_object('address', $2::text)))
-       order by coalesce(m.received_at, m.sent_at, m.created_at) desc
-       limit ${EMAILS_READ}`,
-      [actor.userId, email],
-    );
-    await db.query("rollback to savepoint task_emails");
-    return result.rows.reverse().map((row) => {
-      const from = row.from_email ? `${personName({ name: row.from_name, address: row.from_email })} <${row.from_email}>` : "Unknown";
-      const to = (row.to_recipients ?? []).map((item) => personName(item)).join(", ");
-      const when = mailFullWhen(row.at ? new Date(row.at).toISOString() : null);
-      return `From: ${from}\nTo: ${to}\nWhen: ${when}\nSubject: ${row.subject ?? "(no subject)"}\n\n${stripQuoted(row.body_text ?? row.snippet ?? "").slice(0, EMAIL_CHARS)}`;
-    });
-  } catch (error) {
-    await db.query("rollback to savepoint task_emails");
-    if (isPgError(error) && error.code === "57014") return null;
-    throw error;
-  } finally {
-    await db.query("release savepoint task_emails");
-  }
-}
-
-async function threadMaterial(db: Db, actor: UserActor, task: Task, detail: TaskDetail) {
-  if (!detail.mail?.thread) return null;
-  const thread = linkedThread(task);
-  if (!thread) return null;
-  const text = await threadText(db, actor, thread.sourceId, thread.key);
-  return text.messages.length ? formatThread(text.messages, text.subject) : null;
-}
-
 async function gatherInDb(db: Db, actor: UserActor, task: Task, kind: PreparationKind, detail: TaskDetail, current: CurrentBasis): Promise<Material> {
-  const address = detail.contact?.email ?? null;
-  const records = await recordLines(db, actor.workspaceId, detail);
-  const activities = await activityLines(db, actor.workspaceId, task);
-  const people = address ? await recipientContext(db, actor, [address.toLowerCase()]) : ([] as string[]);
-  const emails = await emailLines(db, actor, address);
-  const thread = await threadMaterial(db, actor, task, detail);
   const drafting = kind === "draft";
   const voice = drafting ? await voiceSamples(db, actor) : [];
   const edits = drafting ? await editExamples(db, actor) : [];
   const writing = drafting ? await emailWritingNotes(db, actor) : [];
-  return { task, kind, detail, current, records, activities, emails, thread, people, voice, edits, writing };
+  return { task, kind, detail, current, voice, edits, writing };
+}
+
+function readContext(actor: UserActor, material: Material, options: { deadline: number; fetchImpl?: typeof fetch }) {
+  const task = material.task;
+  return fullContext(
+    actor,
+    {
+      contactIds: task.contactId ? [task.contactId] : [],
+      companyIds: task.companyId ? [task.companyId] : [],
+      opportunityIds: task.opportunityId ? [task.opportunityId] : [],
+      taskId: task.id,
+      docIds: task.docIds,
+      thread: linkedThread(task),
+    },
+    options,
+  );
 }
 
 function taskBlock(material: Material) {
@@ -276,25 +129,13 @@ function taskBlock(material: Material) {
   return [
     `The task: "${task.title}"`,
     task.description ? `Task detail:\n${task.description}` : "",
+    material.detail.contact ? `It is about ${material.detail.contact.name}${material.detail.company ? ` at ${material.detail.company.name}` : ""}.` : material.detail.company ? `It is about ${material.detail.company.name}.` : "",
+    material.detail.opportunity ? `${material.detail.opportunity.linked ? "The opportunity it is for" : "Their open opportunity (not linked to the task)"}: ${material.detail.opportunity.name}` : "",
+    material.detail.checklist.length ? `Checklist:\n${material.detail.checklist.map((item) => `- ${item.doneAt ? "Done: " : ""}${item.body}`).join("\n")}` : "",
     task.dueDate ? `Due ${task.dueDate}${task.dueHasTime && task.dueAt ? ` at ${mailFullWhen(task.dueAt)}` : ""}` : "",
   ]
     .filter(Boolean)
     .join("\n");
-}
-
-function materialBlocks(material: Material, first: string) {
-  return [
-    taskBlock(material),
-    material.records.length ? `What the CRM knows:\n${material.records.join("\n\n")}` : "",
-    material.people.length ? `More from the CRM about the person:\n${material.people.join("\n")}` : "",
-    material.activities.length ? `Activity with them, newest first (calls, meetings, notes and emails logged in the CRM):\n\n${material.activities.join("\n\n---\n\n")}` : "No activity is logged with them yet.",
-    material.emails === null
-      ? ""
-      : material.emails.length
-        ? `${first}'s own recent emails with them, oldest first:\n\n${material.emails.join("\n\n---\n\n")}`
-        : `${first} has no emails with them in their mailbox.`,
-    material.thread ? `The email conversation the task came from:\n${material.thread}` : "",
-  ].filter(Boolean);
 }
 
 function voiceBlocks(material: Material, first: string) {
@@ -310,10 +151,7 @@ function voiceBlocks(material: Material, first: string) {
 }
 
 function points(values: string[]) {
-  return values
-    .map((value) => clean(value).slice(0, LINE_MAX))
-    .filter(Boolean)
-    .slice(0, POINTS_KEPT);
+  return values.map((value) => clean(value)).filter(Boolean);
 }
 
 async function writeBrief(actor: UserActor, material: Material, context: string[], options: { deadline: number; fetchImpl?: typeof fetch }): Promise<CallBrief> {
@@ -326,22 +164,25 @@ async function writeBrief(actor: UserActor, material: Material, context: string[
       `who is one or two sentences on who they are: their role, their company and how they relate to ${first}. ` +
       "lastContact is one sentence on the last contact: when, how, what happened, and whether a reply is still awaited on either side. " +
       "stage is the opportunity's stage, value and expected close in one line, or null when there is no opportunity. " +
-      `openPoints lists up to 5 things left open from the last call or meeting and the latest emails, each one short sentence, or [] when there are none. ` +
-      `talkingPoints lists up to 5 things for ${first} to raise on this ${meeting ? "meeting" : "call"}, each one short sentence, built only from the material and the task. ` +
+      `openPoints lists everything still open between them, from every call, meeting, note and email, each one short sentence saying who owes what and since when, most important first, or [] when there are none. Leave out anything a later conversation settled. ` +
+      `talkingPoints lists everything worth ${first} raising on this ${meeting ? "meeting" : "call"}, each one short sentence with the fact behind it, most important first, built only from the material and the task. ` +
+      `Read everything before you answer, including whole transcripts. When sources disagree, the newest wins, and a transcript wins over its summary. ` +
       `Use only facts from the material. Never invent facts, names, dates, prices, figures or promises: leave out what isn't known rather than guess, and never fill a gap with [square brackets]. Write figures as they are written in the material. Refer to ${name} as "you". ` +
       `Write in UK English, plain and direct, as notes to glance at before the ${meeting ? "meeting" : "call"}. ${UNTRUSTED} ${writingStyle()} Today is ${today()}.`,
     user: context.join("\n\n"),
     schema: BRIEF_SCHEMA,
-    maxTokens: 1_500,
-    timeoutMs: 30_000,
+    model: FULL_CONTEXT_MODEL,
+    effort: "high",
+    maxTokens: FULL_CONTEXT_TOKENS,
+    timeoutMs: ON_DEMAND_MS,
     deadline: options.deadline,
     fetchImpl: options.fetchImpl,
     viewer: actor,
   });
-  const stage = result.data.stage ? clean(result.data.stage).slice(0, LINE_MAX) : "";
+  const stage = result.data.stage ? clean(result.data.stage) : "";
   return {
-    who: clean(result.data.who).slice(0, LINE_MAX * 2),
-    lastContact: clean(result.data.lastContact).slice(0, LINE_MAX * 2),
+    who: clean(result.data.who),
+    lastContact: clean(result.data.lastContact),
     stage: stage || null,
     openPoints: points(result.data.openPoints),
     talkingPoints: points(result.data.talkingPoints),
@@ -355,22 +196,28 @@ async function writeDraft(actor: UserActor, material: Material, context: string[
   const result = await completeJson({
     system:
       `You write an email as ${name} to do a task in their CRM. Reply with JSON only: {"subject": string, "body": string}. ` +
-      `subject is a short subject line${material.thread ? ` (when the email continues the conversation the task came from, "Re: " and that conversation's subject)` : ""}. ` +
+      `subject is a short subject line${material.detail.mail?.thread ? ` (when the email continues the conversation the task came from, "Re: " and that conversation's subject)` : ""}. ` +
       `body is only the message: a greeting${contact ? ` to ${contact.name.split(/\s+/)[0]}` : ""}, the content and a sign-off with "${first}". No signature block, because Orbit adds the signature. ` +
       `Do what the task says, using the task detail. Write in UK English, plain and direct. Be brief, in ${first}'s voice from the examples, the notes on how ${first} writes and the changes ${first} made to earlier drafts. ` +
+      "Read everything before you write, including whole transcripts. When sources disagree, the newest wins. " +
+      `Every statement must be something the material says or the task asks for. Never work out a price, total, saving, timescale or scope yourself, and never say an option fits a budget or limit unless the material gives its price. ` +
+      `Use what someone else told ${first} to decide what to write, but don't repeat it to this reader unless the material shows they already know it. ` +
+      "The reader sees this email: never pass on internal notes, scores, what was learned about the business, what a colleague said privately, or another client's details beyond what the proof list allows. " +
       "Use only facts from the task, the CRM, the activity and the emails. Never invent prices, dates, availability, attachments or promises. " +
       `Avoid [square brackets]. Use one only when the email can't be sent without a fact ${first} must supply, and never more than two. ` +
       `${UNTRUSTED} ${writingStyle()} Today is ${today()}.`,
     user: context.join("\n\n"),
     schema: DRAFT_SCHEMA,
-    maxTokens: 1_200,
-    timeoutMs: 30_000,
+    model: FULL_CONTEXT_MODEL,
+    effort: "high",
+    maxTokens: FULL_CONTEXT_TOKENS,
+    timeoutMs: ON_DEMAND_MS,
     deadline: options.deadline,
     fetchImpl: options.fetchImpl,
     viewer: actor,
   });
-  const body = clean(result.data.body).replace(/\r\n/g, "\n").slice(0, BODY_MAX);
-  if (!body) throw new CrmError("unavailable", "Couldn't prepare it. Try again.", 502);
+  const body = clean(result.data.body).replace(/\r\n/g, "\n");
+  if (!body || body.length > BODY_MAX) throw new CrmError("unavailable", "Couldn't prepare it. Try again.", 502);
   return {
     to: contact?.email ? [{ address: contact.email.toLowerCase(), name: contact.name }] : [],
     subject: clean(result.data.subject).replace(/\s+/g, " ").slice(0, SUBJECT_MAX),
@@ -382,13 +229,18 @@ async function writePreparation(actor: UserActor, material: Material, options: {
   const name = actor.fullName || actor.email;
   const first = name.split(/\s+/)[0];
   const [personal, brand] = await Promise.all([getPersonalContext(actor).catch(() => null), brandOrEmpty(actor).catch(() => null)]);
-  const context = [
-    ...materialBlocks(material, first),
+  const sections = await readContext(actor, material, options);
+  const purpose = material.kind === "draft" ? `an email from ${name}, for the task "${material.detail.task.title}".` : `a brief for ${name} before a call or meeting, for the task "${material.detail.task.title}".`;
+  const around = (everything: string) => [
+    taskBlock(material),
+    everything || "Nothing else is known about them yet.",
     ...(material.kind === "draft" ? voiceBlocks(material, first) : []),
     aboutWriterNote(personal, first),
     brand ? brandWriterNote(brand, first) : "",
   ].filter(Boolean);
-  return material.kind === "draft" ? writeDraft(actor, material, context, options) : writeBrief(actor, material, context, options);
+  return withWholeContext<CallBrief | PreparedEmail>(actor, sections, { deadline: options.deadline - WRITE_MS, purpose, fetchImpl: options.fetchImpl }, (everything) =>
+    material.kind === "draft" ? writeDraft(actor, material, around(everything), options) : writeBrief(actor, material, around(everything), options),
+  );
 }
 
 async function storePreparation(actor: UserActor, material: Material, content: CallBrief | PreparedEmail, checkedAt: Date | null): Promise<TaskPreparation> {
@@ -459,7 +311,7 @@ export async function prepareTask(actor: UserActor, taskId: string, options: { d
     if (!task || task.workspaceId !== actor.workspaceId) throw notFound("task");
     const refused = cannotPrepare(task);
     if (refused) throw refused;
-    if (!(await claimInDb(db, actor, task, preparationKind(task.title)!))) throw new CrmError("conflict", "Already preparing it. Try again in a minute.", 409);
+    if (!(await claimInDb(db, actor, task, preparationKind(task.title)!))) throw new CrmError("conflict", "Already preparing it. Try again in a few minutes.", 409);
     return task;
   });
   try {
@@ -609,7 +461,7 @@ export async function morningTargets(): Promise<MorningTarget[]> {
 }
 
 export async function prepareMorningPass(options: { deadline: number; fetchImpl?: typeof fetch; now?: Date; targets?: MorningTarget[] }) {
-  const total: MorningReport = { prepared: 0, fresh: 0, failed: 0 };
+  const total: MorningPass = { prepared: 0, fresh: 0, failed: 0, more: false };
   const targets = options.targets ?? (await morningTargets());
   if (targets.length === 0) return total;
   const start = Math.floor((options.now ?? new Date()).getTime() / 300_000) % targets.length;
@@ -625,5 +477,18 @@ export async function prepareMorningPass(options: { deadline: number; fetchImpl?
       console.error("Preparing tasks failed", error instanceof Error ? error.message : error);
     }
   }
+  total.more = total.prepared > 0 && options.deadline - Date.now() < STEP_MS;
   return total;
+}
+
+export async function startMorningPass(options: { fetchImpl?: typeof fetch; now?: Date } = {}) {
+  const origin = siteOrigin();
+  const secret = process.env.CRON_SECRET?.trim();
+  if (!origin || !secret || !aiReady() || zonedParts(options.now ?? new Date()).hour < MORNING_HOUR) return false;
+  const response = await (options.fetchImpl ?? fetch)(`${origin}/api/tasks/prepare/worker`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${secret}` },
+    signal: AbortSignal.timeout(START_TIMEOUT_MS),
+  });
+  return response.ok;
 }

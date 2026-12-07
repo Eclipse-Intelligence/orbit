@@ -23,6 +23,14 @@ export async function currentBasisInDb(db: Db, task: Task, parts: BasisParts, em
        (select expected_close_date from crm.opportunities where id = $3) as close_date`,
     [task.contactId, task.companyId, parts.opportunity?.id ?? null],
   );
+  const history = await db.query<{ activities: number; latest: Date | null; calls: number }>(
+    `select count(*)::int as activities, max(a.occurred_at) as latest, count(ci.id)::int as calls
+     from crm.activities a left join crm.call_insights ci on ci.activity_id = a.id and ci.status = 'ready'
+     where a.workspace_id = $1 and a.archived_at is null and a.occurred_at <= now()
+       and (a.company_id = $3 or a.opportunity_id = $4 or a.id in (select l.activity_id from crm.activity_contacts l where l.contact_id = $2))`,
+    [task.workspaceId, task.contactId, task.companyId, parts.opportunity?.id ?? null],
+  );
+  const read = history.rows[0];
   const row = extras.rows[0];
   const closeDate = row?.close_date ? new Date(row.close_date).toISOString().slice(0, 10) : null;
   return {
@@ -46,6 +54,7 @@ export async function currentBasisInDb(db: Db, task: Task, parts: BasisParts, em
         ? { ...parts.opportunity, probability: row?.probability ?? null, closeDate }
         : null,
       lastActivity: parts.lastActivity,
+      history: { activities: read?.activities ?? 0, latest: iso(read?.latest ?? null), calls: read?.calls ?? 0 },
       lastEmailAt: parts.lastEmailAt,
       threadLatest: parts.threadLatest,
     },
