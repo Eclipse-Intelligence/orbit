@@ -211,6 +211,37 @@ describe("attachments as AI context", () => {
     await attachmentNotes(owner, [messageId], { budget: 8_000, fetchImpl: outlook().fetchImpl });
   });
 
+  it("reads every attachment when asked for all, tries again what it didn't reach and leaves alone one that crashed", async () => {
+    const admin = getAdminPool();
+    await admin.query("delete from crm.mail_attachment_texts where message_id = $1", [messageId]);
+    const graph = outlook();
+    const downloads: string[] = [];
+    let broken = true;
+    const many: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/attachments?")) return Response.json({ value: Array.from({ length: 12 }, (_, index) => ({ id: `t-${index}`, name: `File ${index}.txt`, contentType: "text/plain", size: 20, isInline: false })) });
+      const file = /\/attachments\/(t-\d+)\/\$value/.exec(url)?.[1];
+      if (!file) return graph.fetchImpl(input, init);
+      downloads.push(file);
+      if (file === "t-3" && broken) throw new Error("dropped");
+      return new Response(`Text of ${file}.`);
+    };
+    await admin.query(
+      "insert into crm.mail_attachment_texts (workspace_id, user_id, message_id, attachment_id, name, content_type, size, state) values ($1, $2, $3, 't-5', 'File 5.txt', 'text/plain', 20, 'failed')",
+      [owner.workspaceId, owner.userId, messageId],
+    );
+    const read = () => attachmentNotes(owner, [messageId], { budget: Number.POSITIVE_INFINITY, all: true, fetchImpl: many });
+    assert.equal((await read()).length, 0);
+    await admin.query("insert into crm.mail_attachment_texts (workspace_id, user_id, message_id, attachment_id, name, content_type, size, state, text) values ($1, $2, $3, 't-0', 'File 0.txt', 'text/plain', 20, 'failed', '')", [owner.workspaceId, owner.userId, messageId]);
+    assert.equal((await read()).length, 10);
+    broken = false;
+    downloads.length = 0;
+    assert.equal((await read()).length, 11);
+    assert.deepEqual(downloads, ["t-3"]);
+    await admin.query("delete from crm.mail_attachment_texts where message_id = $1", [messageId]);
+    await attachmentNotes(owner, [messageId], { budget: 8_000, fetchImpl: outlook().fetchImpl });
+  });
+
   it("reads one attachment for the assistant without adding it to Knowledge", async () => {
     const files = await readEmailAttachment(owner, messageId, "acme msa.pdf", { fetchImpl: outlook().fetchImpl });
     assert.equal(files.length, 1);

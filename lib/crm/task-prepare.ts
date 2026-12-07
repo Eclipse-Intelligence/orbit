@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { brandOrEmpty, brandWriterNote } from "@/lib/crm/brand";
 import { withActor } from "@/lib/crm/context";
-import { FULL_CONTEXT_MODEL, FULL_CONTEXT_TOKENS, fullContext, wholeContext } from "@/lib/crm/full-context";
+import { FULL_CONTEXT_MODEL, FULL_CONTEXT_TOKENS, fullContext, withWholeContext } from "@/lib/crm/full-context";
 import { CrmError, notFound, notSetUp } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import { aboutWriterNote, getPersonalContext } from "@/lib/crm/personal-context";
@@ -216,8 +216,8 @@ async function writeDraft(actor: UserActor, material: Material, context: string[
     fetchImpl: options.fetchImpl,
     viewer: actor,
   });
-  const body = clean(result.data.body).replace(/\r\n/g, "\n").slice(0, BODY_MAX);
-  if (!body) throw new CrmError("unavailable", "Couldn't prepare it. Try again.", 502);
+  const body = clean(result.data.body).replace(/\r\n/g, "\n");
+  if (!body || body.length > BODY_MAX) throw new CrmError("unavailable", "Couldn't prepare it. Try again.", 502);
   return {
     to: contact?.email ? [{ address: contact.email.toLowerCase(), name: contact.name }] : [],
     subject: clean(result.data.subject).replace(/\s+/g, " ").slice(0, SUBJECT_MAX),
@@ -231,15 +231,16 @@ async function writePreparation(actor: UserActor, material: Material, options: {
   const [personal, brand] = await Promise.all([getPersonalContext(actor).catch(() => null), brandOrEmpty(actor).catch(() => null)]);
   const sections = await readContext(actor, material, options);
   const purpose = material.kind === "draft" ? `an email from ${name}, for the task "${material.detail.task.title}".` : `a brief for ${name} before a call or meeting, for the task "${material.detail.task.title}".`;
-  const everything = await wholeContext(actor, sections, { deadline: options.deadline - WRITE_MS, purpose, fetchImpl: options.fetchImpl });
-  const context = [
+  const around = (everything: string) => [
     taskBlock(material),
     everything || "Nothing else is known about them yet.",
     ...(material.kind === "draft" ? voiceBlocks(material, first) : []),
     aboutWriterNote(personal, first),
     brand ? brandWriterNote(brand, first) : "",
   ].filter(Boolean);
-  return material.kind === "draft" ? writeDraft(actor, material, context, options) : writeBrief(actor, material, context, options);
+  return withWholeContext<CallBrief | PreparedEmail>(actor, sections, { deadline: options.deadline - WRITE_MS, purpose, fetchImpl: options.fetchImpl }, (everything) =>
+    material.kind === "draft" ? writeDraft(actor, material, around(everything), options) : writeBrief(actor, material, around(everything), options),
+  );
 }
 
 async function storePreparation(actor: UserActor, material: Material, content: CallBrief | PreparedEmail, checkedAt: Date | null): Promise<TaskPreparation> {
@@ -310,7 +311,7 @@ export async function prepareTask(actor: UserActor, taskId: string, options: { d
     if (!task || task.workspaceId !== actor.workspaceId) throw notFound("task");
     const refused = cannotPrepare(task);
     if (refused) throw refused;
-    if (!(await claimInDb(db, actor, task, preparationKind(task.title)!))) throw new CrmError("conflict", "Already preparing it. Try again in a minute.", 409);
+    if (!(await claimInDb(db, actor, task, preparationKind(task.title)!))) throw new CrmError("conflict", "Already preparing it. Try again in a few minutes.", 409);
     return task;
   });
   try {

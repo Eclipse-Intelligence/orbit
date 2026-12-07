@@ -11,7 +11,7 @@ import type { UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { parseDailyEntries } from "@/lib/docs/daily";
 import { visibleMemorySql } from "@/lib/learning/memories";
-import { completeJson } from "@/lib/llm";
+import { completeJson, LlmError } from "@/lib/llm";
 import { attachmentNotes } from "@/lib/mail/attachment-context";
 import { mailFullWhen, personName, visibleText } from "@/lib/mail/format";
 import type { MailAddress } from "@/lib/mail/types";
@@ -48,6 +48,7 @@ type PersonRow = {
   location: string | null;
   notes: string | null;
   source: string | null;
+  tags: string[] | null;
   company_id: string | null;
   company: string | null;
 };
@@ -86,7 +87,7 @@ async function resolveInDb(db: Db, actor: UserActor, scope: ContextScope): Promi
   const named = unique([...scope.contactIds, ...found.rows.map((row) => row.contact_id)]);
   const people = await db.query<PersonRow>(
     `select c.id, coalesce(nullif(trim(concat_ws(' ', c.first_name, c.last_name)), ''), c.email, 'Unnamed person') as name, c.email, c.phone, c.job_title,
-       c.linkedin_url, c.location, c.notes, c.source, c.company_id, co.name as company
+       c.linkedin_url, c.location, c.notes, c.source, c.tags, c.company_id, co.name as company
      from crm.contacts c left join crm.companies co on co.id = c.company_id
      where c.workspace_id = $1 and c.archived_at is null and (c.id = any($2::uuid[]) or c.company_id = any($3::uuid[]))
      order by (c.id = any($2::uuid[])) desc, c.updated_at desc, c.id`,
@@ -121,14 +122,17 @@ function personText(row: PersonRow) {
     row.location && `Based in: ${row.location}`,
     row.linkedin_url && `LinkedIn: ${row.linkedin_url}`,
     row.source && `Came from: ${row.source}`,
+    row.tags?.length ? `Tags: ${row.tags.join(", ")}` : null,
     row.notes && `Notes: ${row.notes}`,
   );
 }
 
 async function companiesInDb(db: Db, actor: UserActor, scope: Resolved) {
-  const result = await db.query<Record<"name" | "domain" | "website" | "description" | "industry" | "size_category" | "lifecycle" | "health" | "health_reason" | "address" | "source", string | null>>(
-    `select name, domain, website, description, industry, size_category, lifecycle, health, health_reason, address::text as address, source
-     from crm.companies where workspace_id = $1 and id = any($2::uuid[])`,
+  const result = await db.query<Record<"name" | "domain" | "website" | "description" | "industry" | "size_category" | "lifecycle" | "health" | "health_reason" | "address" | "source" | "phone" | "linkedin" | "tags" | "fit", string | null>>(
+    `select name, domain, website, description, industry, size_category, lifecycle, health, health_reason, address::text as address, source,
+       phone, linkedin_url as linkedin, nullif(array_to_string(tags, ', '), '') as tags,
+       (select w.icp_score::text from crm.company_web_state w where w.company_id = c.id) as fit
+     from crm.companies c where workspace_id = $1 and id = any($2::uuid[])`,
     [actor.workspaceId, scope.companyIds],
   );
   return result.rows.map((row) =>
@@ -190,19 +194,31 @@ type MailRow = {
   body_truncated: boolean;
   has_attachments: boolean;
   in_thread: boolean;
+  thread: string;
 };
 
-export function withoutRepeats(bodies: string[]) {
-  const seen = new Set<string>();
-  const key = (line: string) => line.replace(/^[>\s]+/, "").replace(/\s+/g, " ").trim().toLowerCase();
-  return bodies.map((body) => {
-    const text = visibleText(body);
+const QUOTE_HEADER = /^(On .{3,200}wrote:|(From|Sent|To|Cc|Bcc|Date|Subject|Reply-To): .*|-{3,}\s*Original Message\s*-{3,}|_{20,})$/i;
+
+function comparable(text: string) {
+  return text
+    .split("\n")
+    .map((line) => line.replace(/^[>\s]+/, "").trim())
+    .filter((line) => !QUOTE_HEADER.test(line))
+    .join("")
+    .replace(/\s+/g, "")
+    .toLowerCase();
+}
+
+export function withoutRepeats(emails: { thread: string; body: string }[]) {
+  const earlier = new Map<string, string[]>();
+  return emails.map((email) => {
+    const text = visibleText(email.body);
     const start = text.search(QUOTE_START);
-    const own = start >= 0 ? text.slice(0, start) : text;
-    const quoted = start >= 0 ? text.slice(start).split("\n") : [];
-    const fresh = quoted.filter((line) => !key(line) || !seen.has(key(line)));
-    for (const line of text.split("\n")) if (key(line)) seen.add(key(line));
-    return `${own.trim()}\n\n${fresh.join("\n").replace(/\n{3,}/g, "\n\n").trim()}`.trim();
+    const read = earlier.get(email.thread) ?? [];
+    const quoted = start > 0 ? comparable(text.slice(start)) : "";
+    const repeated = start > 0 && read.some((body) => body.includes(quoted));
+    earlier.set(email.thread, [...read, comparable(text)]);
+    return repeated ? text.slice(0, start).trim() : text;
   });
 }
 
@@ -212,7 +228,8 @@ async function emailsInDb(db: Db, actor: UserActor, scope: Resolved) {
   const result = await db.query<MailRow>(
     `select * from (
        select distinct on (coalesce(m.internet_message_id, m.id::text)) m.id, m.subject, m.from_email, m.from_name, m.to_recipients, m.cc_recipients,
-         coalesce(m.sent_at, m.received_at, m.created_at) as at, coalesce(m.body_text, m.snippet) as body, m.body_truncated, m.has_attachments, t.in_thread
+         coalesce(m.sent_at, m.received_at, m.created_at) as at, coalesce(m.body_text, m.snippet) as body, m.body_truncated, m.has_attachments, t.in_thread,
+         m.source_id::text || coalesce(m.thread_key, m.id::text) as thread
        from crm.mail_messages m
        join crm.mail_folders f on f.id = m.folder_id
        cross join lateral (select coalesce(m.source_id = $3::uuid and m.thread_key = $4::text, false) as in_thread) t
@@ -230,7 +247,7 @@ async function emailsInDb(db: Db, actor: UserActor, scope: Resolved) {
 }
 
 function emailTexts(rows: MailRow[]) {
-  const bodies = withoutRepeats(rows.map((row) => row.body ?? ""));
+  const bodies = withoutRepeats(rows.map((row) => ({ thread: row.thread, body: row.body ?? "" })));
   const names = (people: MailAddress[] | null) => (people ?? []).map((person) => `${personName(person)} <${person.address}>`).join(", ");
   return rows
     .map((row, index) =>
@@ -281,7 +298,11 @@ async function docsInDb(db: Db, actor: UserActor, scope: Resolved) {
   return result.rows.flatMap((row) => {
     if (row.kind !== "daily") return [lines(`Doc: ${row.title || "Untitled"}`, row.content)];
     const entries = parseDailyEntries(row.content).filter((entry) => records.some((id) => entry.text.includes(`:${id})`)));
-    return entries.length > 0 ? [lines(`Daily note, ${row.daily_date}`, ...entries.map((entry) => `${entry.time} ${entry.text}`))] : [];
+    const untimed = row.content
+      .split(/^(?:[01]\d|2[0-3]):[0-5]\d(?= |$)/m)[0]
+      .split(/\n{2,}/)
+      .filter((paragraph) => records.some((id) => paragraph.includes(`:${id})`)));
+    return entries.length + untimed.length > 0 ? [lines(`Daily note, ${row.daily_date}`, ...untimed, ...entries.map((entry) => `${entry.time} ${entry.text}`))] : [];
   });
 }
 
@@ -292,6 +313,15 @@ async function knowledgeInDb(db: Db, actor: UserActor, scope: Resolved) {
     [actor.workspaceId, scope.companyIds],
   );
   return result.rows.map((row) => lines(row.title, row.content || row.summary));
+}
+
+async function marketInDb(db: Db, actor: UserActor, scope: Resolved) {
+  const result = await db.query<{ headline: string; summary: string | null; url: string | null; at: Date }>(
+    `select headline, summary, url, coalesce(published_at, created_at) as at from crm.market_notes
+     where workspace_id = $1 and company_id = any($2::uuid[]) order by at desc, id`,
+    [actor.workspaceId, scope.companyIds],
+  );
+  return result.rows.map((row) => lines(`${when(row.at)}: ${row.headline}`, row.summary, row.url));
 }
 
 async function campaignsInDb(db: Db, actor: UserActor, scope: Resolved) {
@@ -336,8 +366,8 @@ async function memoriesInDb(db: Db, actor: UserActor, scope: Resolved) {
 async function opportunityTexts(actor: UserActor, scope: Resolved) {
   const rows = await withActor(actor, async (db) =>
     (
-      await db.query<{ id: string; name: string; status: string; stage: string | null; value: string | null; currency: string; probability: number | null; close: string | null }>(
-        `select o.id, o.name, o.status, s.name as stage, o.value::text as value, o.currency, o.probability, to_char(o.expected_close_date, 'YYYY-MM-DD') as close
+      await db.query<{ id: string; name: string; status: string; stage: string | null; value: string | null; currency: string; probability: number | null; close: string | null; description: string | null }>(
+        `select o.id, o.name, o.status, s.name as stage, o.value::text as value, o.currency, o.probability, to_char(o.expected_close_date, 'YYYY-MM-DD') as close, o.description
          from crm.opportunities o left join crm.pipeline_stages s on s.id = o.stage_id
          where o.id = any($1::uuid[]) order by (o.status = 'open') desc, o.updated_at desc`,
         [scope.opportunityIds],
@@ -348,6 +378,7 @@ async function opportunityTexts(actor: UserActor, scope: Resolved) {
   return data.map((row) =>
     lines(
       `${row.name}: ${row.status}, stage ${row.stage ?? "not set"}, value ${row.value ? money(row.value, row.currency) : "not set"}, probability ${row.probability === null ? "not set" : `${row.probability}%`}, expected to close ${row.close ?? "not set"}`,
+      row.description,
       ...Object.entries(row.aiFields).map(([label, answer]) => `${label}: ${answer.answer}${answer.quote ? ` ("${answer.quote}"${answer.from ? `, ${answer.from}` : ""})` : ""}`),
     ),
   );
@@ -428,6 +459,7 @@ export async function fullContext(actor: UserActor, scope: ContextScope, options
       discussion: await discussionInDb(db, resolved),
       docs: await docsInDb(db, actor, resolved),
       knowledge: await knowledgeInDb(db, actor, resolved),
+      market: await marketInDb(db, actor, resolved),
       campaigns: await campaignsInDb(db, actor, resolved),
       meetings: await meetingsInDb(db, actor, resolved),
       memories: await memoriesInDb(db, actor, resolved),
@@ -441,6 +473,7 @@ export async function fullContext(actor: UserActor, scope: ContextScope, options
   const attached = mail.filter((row) => row.has_attachments).map((row) => row.id).reverse();
   const attachments = await attachmentNotes(actor, attached, {
     budget: Number.POSITIVE_INFINITY,
+    all: true,
     deadline: Math.min(options.deadline, Date.now() + ATTACHMENT_MS),
     fetchImpl: options.fetchImpl,
   });
@@ -461,6 +494,7 @@ export async function fullContext(actor: UserActor, scope: ContextScope, options
     { title: "Campaign messages, newest first", items: read.campaigns },
     { title: "Docs and daily notes about them", items: read.docs },
     { title: "Files and links saved on the company", items: read.knowledge },
+    { title: "News about the company, newest first", items: read.market },
     { title: "What Orbit has learned about this company and the business", items: read.memories },
     { title: "Proof from other clients. Use it only when it fits, and follow each entry's naming rule", items: await proofTexts(actor) },
   ].filter((section) => section.items.length > 0);
@@ -484,6 +518,23 @@ export function inParts(text: string, size: number) {
 }
 
 const NOTES_SCHEMA = z.object({ notes: z.string().min(1) });
+
+export async function withWholeContext<T>(
+  actor: UserActor,
+  sections: ContextSection[],
+  options: { deadline: number; purpose: string; fetchImpl?: typeof fetch; limit?: number },
+  write: (context: string) => Promise<T>,
+) {
+  const limit = options.limit ?? CONTEXT_CHARS;
+  const smaller = Math.floor(limit / 2);
+  try {
+    return await write(await wholeContext(actor, sections, options));
+  } catch (error) {
+    const refused = error instanceof LlmError && (error.status === 400 || error.status === 413);
+    if (!refused || contextText(sections).length <= smaller) throw error;
+    return write(await wholeContext(actor, sections, { ...options, limit: smaller }));
+  }
+}
 
 export async function wholeContext(
   actor: UserActor,
