@@ -1,5 +1,6 @@
 import { contentDisposition, wantsDownload } from "@/lib/content-disposition";
 import { CrmError } from "@/lib/crm/errors";
+import { isLinkBot } from "@/lib/link-bots";
 import { guardPublic, signedIn } from "@/lib/proposals/guard";
 import { publicKnowledgeFile } from "@/lib/proposals/public";
 
@@ -13,7 +14,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
   const guard = await guardPublic(request, "file", 60);
   if ("error" in guard) return new Response("Too many requests. Wait a few minutes and try again.", { status: 429 });
   try {
-    const file = await publicKnowledgeFile(token, itemId, { track: !(await signedIn()), ip: guard.ip, userAgent: guard.userAgent });
+    const file = await publicKnowledgeFile(token, itemId, { track: !isLinkBot(request.headers) && !(await signedIn()), ip: guard.ip, userAgent: guard.userAgent });
     if (file.kind === "link") return Response.redirect(file.url, 302);
     const inline = INLINE.test(file.contentType) && !wantsDownload(new URL(request.url).searchParams);
     return new Response(new Uint8Array(file.data), {

@@ -1,4 +1,5 @@
 import { CrmError } from "@/lib/crm/errors";
+import { isLinkBot } from "@/lib/link-bots";
 import { guardPublic, signedIn } from "@/lib/proposals/guard";
 import { publicFile } from "@/lib/proposals/public";
 
@@ -10,7 +11,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
   if ("error" in guard) return new Response("Too many requests. Wait a few minutes and try again.", { status: 429 });
   const kind = new URL(request.url).searchParams.get("kind") === "signed" ? "executed" : "issued";
   try {
-    const file = await publicFile(token, kind, { track: !(await signedIn()) });
+    const file = await publicFile(token, kind, { track: !isLinkBot(request.headers) && !(await signedIn()) });
     return new Response(new Uint8Array(file.data), {
       headers: {
         "content-type": "application/pdf",

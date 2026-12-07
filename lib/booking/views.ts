@@ -1,11 +1,12 @@
 import { bookingIpKey, clientIp } from "@/lib/booking/book";
-import { bookingVisitorHash, isBookingViewBot, loadBookingPage, recordBookingPageView } from "@/lib/booking/pages";
+import { bookingVisitorHash, loadBookingPage, recordBookingPageView } from "@/lib/booking/pages";
 import { query } from "@/lib/db/pool";
+import { isLinkBot } from "@/lib/link-bots";
 
 const VIEWS_PER_HOUR = 60;
 
 export async function recordBookingVisit(slug: string, headerList: Headers) {
-  if (isBookingViewBot(headerList)) return false;
+  if (isLinkBot(headerList)) return false;
   const limit = await query<{ allowed: boolean }>("select private.consume_rate_limit($1, $2, $3) as allowed", [
     `booking:views:${bookingIpKey(clientIp(headerList))}`,
     VIEWS_PER_HOUR,
