@@ -435,16 +435,18 @@ async function proofTexts(actor: UserActor) {
   );
 }
 
-async function unreadAttachments(actor: UserActor, ids: string[]) {
+async function unreadAttachments(actor: UserActor, ids: string[], unfinished: string[]) {
   if (ids.length === 0) return [];
   return withActor(actor, async (db) => {
-    const result = await db.query<{ subject: string | null; at: Date; name: string | null }>(
-      `select m.subject, coalesce(m.sent_at, m.received_at, m.created_at) as at, t.name
-       from crm.mail_messages m left join crm.mail_attachment_texts t on t.message_id = m.id
-       where m.user_id = $1 and m.id = any($2::uuid[]) and (t.id is null or t.state <> 'read') order by at desc`,
-      [actor.userId, ids],
+    const result = await db.query<{ subject: string | null; at: Date; name: string | null; more: boolean }>(
+      `select m.subject, coalesce(m.sent_at, m.received_at, m.created_at) as at, t.name, false as more
+       from crm.mail_messages m join crm.mail_attachment_texts t on t.message_id = m.id
+       where m.user_id = $1 and m.id = any($2::uuid[]) and t.state <> 'read'
+       union all select m.subject, coalesce(m.sent_at, m.received_at, m.created_at), null, true from crm.mail_messages m where m.user_id = $1 and m.id = any($3::uuid[])
+       order by at desc`,
+      [actor.userId, ids, unfinished],
     );
-    return result.rows.map((row) => `${row.name ? `"${row.name}"` : "Attachments"} on "${row.subject ?? "(no subject)"}", ${when(row.at)}`);
+    return result.rows.map((row) => `${row.more ? "Possibly other attachments" : `"${row.name}"`} on "${row.subject ?? "(no subject)"}", ${when(row.at)}`);
   });
 }
 
@@ -471,9 +473,11 @@ export async function fullContext(actor: UserActor, scope: ContextScope, options
     throw error;
   });
   const attached = mail.filter((row) => row.has_attachments).map((row) => row.id).reverse();
+  const unfinished: string[] = [];
   const attachments = await attachmentNotes(actor, attached, {
     budget: Number.POSITIVE_INFINITY,
     all: true,
+    unfinished,
     deadline: Math.min(options.deadline, Date.now() + ATTACHMENT_MS),
     fetchImpl: options.fetchImpl,
   });
@@ -487,7 +491,7 @@ export async function fullContext(actor: UserActor, scope: ContextScope, options
     { title: "Calls, meetings, notes and logged emails, newest first", items: read.activities },
     { title: `${name}'s own emails with them, newest first. Text quoted from an earlier email is left out when that email is here`, items: mail.length > 0 ? emailTexts(mail) : resolved.addresses.length > 0 ? [`${name} has no emails with them in their mailbox.`] : [] },
     { title: "Email attachments, newest first", items: attachments },
-    { title: "Attachments that couldn't be read, so nothing is known about what they say", items: await unreadAttachments(actor, attached) },
+    { title: "Attachments that couldn't be read, so nothing is known about what they say", items: await unreadAttachments(actor, attached, unfinished) },
     { title: "Calendar, newest first", items: read.meetings },
     { title: `Other tasks ${name} can see about them`, items: read.tasks },
     { title: "Proposals", items: await proposalTexts(actor, resolved) },

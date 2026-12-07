@@ -231,9 +231,11 @@ describe("attachments as AI context", () => {
       [owner.workspaceId, owner.userId, messageId],
     );
     const read = () => attachmentNotes(owner, [messageId], { budget: Number.POSITIVE_INFINITY, all: true, fetchImpl: many });
-    assert.equal((await read()).length, 0);
-    await admin.query("insert into crm.mail_attachment_texts (workspace_id, user_id, message_id, attachment_id, name, content_type, size, state, text) values ($1, $2, $3, 't-0', 'File 0.txt', 'text/plain', 20, 'failed', '')", [owner.workspaceId, owner.userId, messageId]);
+    const left: string[] = [];
+    await attachmentNotes(owner, [messageId], { budget: Number.POSITIVE_INFINITY, all: true, fetchImpl: many, deadline: Date.now(), unfinished: left });
+    assert.deepEqual(left, [messageId]);
     assert.equal((await read()).length, 10);
+    assert.ok(!downloads.includes("t-5"));
     broken = false;
     downloads.length = 0;
     assert.equal((await read()).length, 11);

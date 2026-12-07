@@ -3,8 +3,7 @@ const HEADERS = { "cache-control": "private, no-store", "content-type": "applica
 
 export async function keptAlive(work: Promise<{ status: number; body: unknown }>, beatMs = BEAT_MS) {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const early = await Promise.race([work, new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), beatMs)))]);
-  clearTimeout(timer);
+  const early = await Promise.race([work, new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), beatMs)))]).finally(() => clearTimeout(timer));
   if (early) return new Response(JSON.stringify(early.body), { status: early.status, headers: HEADERS });
   const encoder = new TextEncoder();
   let beat: ReturnType<typeof setInterval> | undefined;

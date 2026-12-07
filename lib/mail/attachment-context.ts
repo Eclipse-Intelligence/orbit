@@ -10,6 +10,7 @@ const PER_MESSAGE = 10;
 const TEXT_MAX = 200_000;
 const STEP_MS = 8_000;
 const TRY_AGAIN = "";
+const MESSAGES_AT_ONCE = 4;
 
 type MessageRow = {
   id: string;
@@ -19,7 +20,6 @@ type MessageRow = {
   from_name: string | null;
   at: Date | string | null;
   read: number;
-  failed: number;
 };
 
 type TextRow = { message_id: string; name: string; text: string };
@@ -118,41 +118,47 @@ async function readMessage(actor: UserActor, message: MessageRow, deadline: numb
 async function readAttachments(
   actor: UserActor,
   messageIds: string[],
-  options: { deadline: number; fetchImpl?: typeof fetch; all?: boolean },
+  options: { deadline: number; fetchImpl?: typeof fetch; all?: boolean; unfinished?: string[] },
 ): Promise<AttachmentReport> {
   const report: AttachmentReport = { read: 0, skipped: 0 };
   if (messageIds.length === 0) return report;
   const messages = await withActor(actor, async (db) => {
     const result = await db.query<MessageRow>(
       `select m.id, m.source_id, m.provider_message_id, m.from_email, m.from_name, coalesce(m.received_at, m.sent_at, m.created_at) as at,
-         (select count(*)::int from crm.mail_attachment_texts t where t.message_id = m.id) as read,
-         (select count(*)::int from crm.mail_attachment_texts t where t.message_id = m.id and t.state = 'failed' and t.text = $3) as failed
+         (select count(*)::int from crm.mail_attachment_texts t where t.message_id = m.id) as read
        from crm.mail_messages m
        where m.user_id = $1 and m.id = any($2::uuid[]) and m.has_attachments
        order by at desc, m.id`,
-      [actor.userId, messageIds, TRY_AGAIN],
+      [actor.userId, messageIds],
     );
     return result.rows;
   });
-  for (const message of messages.filter((item) => item.read === 0 || (options.all && (item.failed > 0 || item.read >= PER_MESSAGE)))) {
-    if (options.deadline - Date.now() < STEP_MS) break;
-    try {
-      if (!(await readMessage(actor, message, options.deadline, options.fetchImpl ?? fetch, report, options.all ?? false))) break;
-    } catch (error) {
-      console.error("Listing attachments failed", error instanceof Error ? error.message : error);
+  const waiting = messages.filter((item) => options.all || item.read === 0);
+  const unfinished = new Set(waiting.map((message) => message.id));
+  const worker = async () => {
+    for (let message = waiting.shift(); message; message = waiting.shift()) {
+      if (options.deadline - Date.now() < STEP_MS) return;
+      try {
+        if (!(await readMessage(actor, message, options.deadline, options.fetchImpl ?? fetch, report, options.all ?? false))) return;
+        unfinished.delete(message.id);
+      } catch (error) {
+        console.error("Listing attachments failed", error instanceof Error ? error.message : error);
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: options.all ? MESSAGES_AT_ONCE : 1 }, worker));
+  options.unfinished?.push(...unfinished);
   return report;
 }
 
 export async function attachmentNotes(
   actor: UserActor,
   messageIds: string[],
-  options: { budget: number; deadline?: number; fetchImpl?: typeof fetch; read?: boolean; all?: boolean },
+  options: { budget: number; deadline?: number; fetchImpl?: typeof fetch; read?: boolean; all?: boolean; unfinished?: string[] },
 ) {
   if (messageIds.length === 0) return [];
   if (options.read !== false) {
-    await readAttachments(actor, messageIds, { deadline: options.deadline ?? Date.now() + 20_000, fetchImpl: options.fetchImpl, all: options.all }).catch((error) =>
+    await readAttachments(actor, messageIds, { deadline: options.deadline ?? Date.now() + 20_000, fetchImpl: options.fetchImpl, all: options.all, unfinished: options.unfinished }).catch((error) =>
       console.error("Reading attachments failed", error instanceof Error ? error.message : error),
     );
   }
