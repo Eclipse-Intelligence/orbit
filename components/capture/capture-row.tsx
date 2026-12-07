@@ -26,6 +26,7 @@ export type MenuItem = { id: string; label: string; run: () => void };
 export type RowAction = {
   id: string;
   label: string;
+  name?: string;
   variant: "primary" | "secondary" | "subtle" | "ghost";
   run?: () => void;
   key?: string;
@@ -402,6 +403,7 @@ export default function CaptureRow({
                     data-row-key={action.key}
                     data-row-open={action.opens ? "" : undefined}
                     title={action.hint ? `${action.label} (${action.hint})` : undefined}
+                    aria-label={action.name}
                     shortcut={hintFor(action)}
                     disabled={action.disabled}
                     onClick={action.run}

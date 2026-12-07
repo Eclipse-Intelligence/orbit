@@ -2,16 +2,17 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { closeFollowUpAction } from "@/app/(crm)/capture/actions";
+import { callChangeAction, closeFollowUpAction } from "@/app/(crm)/capture/actions";
 import Button, { buttonVariants } from "@/components/_ui/button";
 import { Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
 import { askOrbit } from "@/components/assistant/ask-orbit";
 import DetailSection from "@/components/companies/detail/detail-section";
+import Source from "@/components/crm/brief-source";
 import { useComposer } from "@/components/mail/compose-dock";
 import { formatMeetingWhen } from "@/lib/companies";
-import { dueDayLabel, preparedLabel, sourceLabel, type BriefContent, type BriefMeeting, type BriefSource, type FollowUpEmail, type MeetingAfter } from "@/lib/meeting-brief";
+import { changeName, dueDayLabel, preparedLabel, type BriefContent, type BriefMeeting, type CallChange, type FollowUpEmail, type MeetingAfter } from "@/lib/meeting-brief";
 import { cn } from "@/lib/utils";
-import { briefEntry, useMeetingBriefs, type OpenBrief } from "@/stores/meeting-brief-store";
+import { briefEntry, useMeetingBriefs, type ChangeMark, type OpenBrief } from "@/stores/meeting-brief-store";
 import { focusEventForAsk, usePageFocus } from "@/stores/page-context-store";
 import SparkleIcon from "@/public/assets/images/assistant/sparkle.svg";
 
@@ -28,32 +29,6 @@ export function BriefButton({ meeting }: { meeting: BriefMeeting }) {
     <Button variant="secondary" size="sm" className="hit" onClick={(event) => show({ id: meeting.id, meeting, openers: openersOf(event.currentTarget, meeting.id) })}>
       <SparkleIcon aria-hidden className="size-3.5 text-(--tag-purple-text)" />
       Brief
-    </Button>
-  );
-}
-
-function Source({ source, who = null, onFollow }: { source: BriefSource; who?: string | null; onFollow: () => void }) {
-  const label = sourceLabel(source, who);
-  if (!source.href) return <span className="caption-style text-subtle">{label}</span>;
-  const outside = /^https?:/.test(source.href);
-  const style = "caption-style text-subtle hover:text-foreground hit self-start font-normal whitespace-normal decoration-white/25";
-  if (source.href.startsWith("/open?")) {
-    return (
-      <a href={source.href} onClick={onFollow} className={cn(buttonVariants({ variant: "link", size: "none" }), style)}>
-        {label}
-      </a>
-    );
-  }
-  return (
-    <Button
-      variant="link"
-      size="none"
-      href={source.href}
-      target={outside ? "_blank" : undefined}
-      onClick={outside ? undefined : onFollow}
-      className={style}
-    >
-      {label}
     </Button>
   );
 }
@@ -142,8 +117,53 @@ function EmailField({ label, children }: { label: string; children: ReactNode })
   );
 }
 
-function AfterSections({ after, onCompose, onDismiss }: { after: MeetingAfter; onCompose: (followUp: FollowUpEmail) => void; onDismiss: (followUp: FollowUpEmail) => void }) {
+function ChangeItem({ change, mark, onAccept, onDismiss, onFollow }: { change: CallChange; mark?: ChangeMark; onAccept: () => void; onDismiss: () => void; onFollow: () => void }) {
+  return (
+    <li className="border-border flex flex-col gap-2 border-t py-3 first:border-t-0 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          {change.opportunity && <span className="caption-style text-subtle block">{change.opportunity}</span>}
+          <span className="text-subtle">{change.field}</span> {change.from} → {change.to}
+        </span>
+        {mark === "saved" ? (
+          <span role="status" className="caption-style text-subtle">
+            Saved
+          </span>
+        ) : (
+          <span className="flex items-center gap-2 [@media(pointer:coarse)]:gap-4">
+            <Button variant="secondary" size="sm" className="hit" aria-label={`Accept ${changeName(change)}`} disabled={mark === "saving"} onClick={onAccept}>
+              Accept
+            </Button>
+            <Button variant="ghost" size="sm" className="hit" aria-label={`Dismiss ${changeName(change)}`} disabled={mark === "saving"} onClick={onDismiss}>
+              Dismiss
+            </Button>
+          </span>
+        )}
+      </div>
+      <p className="text-soft max-w-[47.5em] [overflow-wrap:anywhere]">“{change.quote}”</p>
+      <Source source={change.source} who={change.who} onFollow={onFollow} />
+    </li>
+  );
+}
+
+function AfterSections({
+  after,
+  onCompose,
+  onDismiss,
+  onAcceptChange,
+  onDismissChange,
+  onFollow,
+}: {
+  after: MeetingAfter;
+  onCompose: (followUp: FollowUpEmail) => void;
+  onDismiss: (followUp: FollowUpEmail) => void;
+  onAcceptChange: (change: CallChange) => void;
+  onDismissChange: (change: CallChange) => void;
+  onFollow: () => void;
+}) {
   const followUp = after.followUp;
+  const marks = useMeetingBriefs((state) => state.changes);
+  const changes = after.changes.filter((change) => marks[change.id] !== "dismissed");
   return (
     <>
       {followUp && (
@@ -163,6 +183,15 @@ function AfterSections({ after, onCompose, onDismiss }: { after: MeetingAfter; o
               Dismiss
             </Button>
           </div>
+        </DetailSection>
+      )}
+      {changes.length > 0 && (
+        <DetailSection title="Suggested changes" className="gap-3 max-md:p-4">
+          <ul className="flex flex-col text-[14px] leading-5">
+            {changes.map((change) => (
+              <ChangeItem key={change.id} change={change} mark={marks[change.id]} onAccept={() => onAcceptChange(change)} onDismiss={() => onDismissChange(change)} onFollow={onFollow} />
+            ))}
+          </ul>
         </DetailSection>
       )}
       {after.tasks.length > 0 && (
@@ -188,6 +217,7 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
   const prepare = useMeetingBriefs((state) => state.prepare);
   const setFollowUp = useMeetingBriefs((state) => state.setFollowUp);
   const clearFollowUp = useMeetingBriefs((state) => state.clearFollowUp);
+  const markChange = useMeetingBriefs((state) => state.markChange);
   const router = useRouter();
   const [picked, setPicked] = useState<{ open: OpenBrief; side: "before" | "after" } | null>(null);
   const leaving = useRef(false);
@@ -255,6 +285,38 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
         run: () => {
           setFollowUp(id, followUp);
           void mark(followUp, "ready").then((saved) => !saved && setFollowUp(id, null));
+        },
+      },
+    });
+  }
+
+  async function changeSaved(id: string, action: "accept" | "dismiss" | "undo") {
+    const result = await callChangeAction(id, action).catch(() => ({ error: "Couldn't save. Try again." }));
+    if (result.error) composer.showToast({ message: result.error, tone: "alert" });
+    router.refresh();
+    return !result.error;
+  }
+
+  async function settleChange(change: CallChange, action: "accept" | "dismiss") {
+    if (!open) return;
+    const { id } = open;
+    markChange(change.id, action === "accept" ? "saving" : "dismissed");
+    if (!(await changeSaved(change.id, action))) {
+      markChange(change.id, null);
+      void load(id);
+      return;
+    }
+    if (action === "accept") markChange(change.id, "saved");
+    composer.showToast({
+      message: action === "accept" ? `${change.field} saved` : "Dismissed",
+      action: {
+        label: "Undo",
+        run: () => {
+          markChange(change.id, "saving");
+          void changeSaved(change.id, "undo").then((undone) => {
+            markChange(change.id, undone ? null : action === "accept" ? "saved" : "dismissed");
+            if (undone) void load(id);
+          });
         },
       },
     });
@@ -347,7 +409,7 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
             {after?.summary && <p className="max-w-[47.5em] text-[14px] leading-5 [overflow-wrap:anywhere] whitespace-pre-line">{after.summary}</p>}
             {after?.notes.href && <Source source={after.notes} onFollow={follow} />}
           </section>
-          {after && <AfterSections after={after} onCompose={compose} onDismiss={(followUp) => void dismissFollowUp(followUp)} />}
+          {after && <AfterSections after={after} onCompose={compose} onDismiss={(followUp) => void dismissFollowUp(followUp)} onAcceptChange={(change) => void settleChange(change, "accept")} onDismissChange={(change) => void settleChange(change, "dismiss")} onFollow={follow} />}
           {brief && <BriefSections brief={brief.content} onFollow={follow} />}
         </div>
       </SheetContent>

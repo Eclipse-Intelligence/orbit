@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { quoteRange } from "@/lib/ai-fields/quotes";
 
-export type SourceFocus = { activityId: string; quote: string; fieldId: string };
+export type SourceFocus = { activityId: string; quote: string; fieldId: string; at?: number };
 
 type SourceFocusValue = { focus: SourceFocus | null; open: (focus: SourceFocus) => void; has: (activityId: string) => boolean; markShown: (focus: SourceFocus) => void; wasShown: (focus: SourceFocus) => boolean };
 
@@ -35,10 +35,15 @@ export function useOnSourceFocus(run: (focus: SourceFocus) => void) {
   if (focus) run(focus);
 }
 
+function focusRange(text: string, { quote, at = 0 }: SourceFocus) {
+  const range = quoteRange(text.slice(at), quote);
+  return range ? { start: at + range.start, end: at + range.end } : quoteRange(text, quote);
+}
+
 export function QuotedText({ text, focus }: { text: string; focus: SourceFocus | null }) {
   const { markShown, wasShown } = useSourceFocus();
   const mark = useRef<HTMLElement>(null);
-  const range = useMemo(() => (focus ? quoteRange(text, focus.quote) : null), [text, focus]);
+  const range = useMemo(() => (focus ? focusRange(text, focus) : null), [text, focus]);
 
   useEffect(() => {
     if (!focus || !mark.current || wasShown(focus)) return;

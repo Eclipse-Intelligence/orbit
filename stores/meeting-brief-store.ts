@@ -7,15 +7,21 @@ type Entry = { view: MeetingBriefView | null; loading: boolean; preparing: boole
 
 export type OpenBrief = { id: string; meeting: BriefMeeting | null; openers?: HTMLElement[] };
 
+export type ChangeMark = "saving" | "saved" | "dismissed";
+
+type ChangeMarks = Record<string, ChangeMark | undefined>;
+
 type BriefState = {
   open: OpenBrief | null;
   entries: Record<string, Entry>;
+  changes: ChangeMarks;
   show: (open: OpenBrief) => void;
   close: () => void;
   load: (id: string) => Promise<void>;
   prepare: (id: string) => Promise<void>;
   setFollowUp: (id: string, followUp: FollowUpEmail | null) => void;
   clearFollowUp: (followUpId: string) => void;
+  markChange: (changeId: string, mark: ChangeMark | null) => void;
 };
 
 const EMPTY: Entry = { view: null, loading: false, preparing: false, error: null };
@@ -35,6 +41,7 @@ export const useMeetingBriefs = create<BriefState>((set, get) => {
   return {
     open: null,
     entries: {},
+    changes: {},
     show: (open) => {
       set({ open });
       void get().load(open.id);
@@ -47,6 +54,7 @@ export const useMeetingBriefs = create<BriefState>((set, get) => {
       const result = await ask(`/api/calendar/brief?event=${encodeURIComponent(id)}`, undefined, FAILED.load);
       const now = briefEntry(get().entries, id);
       patch(id, now.preparing || now.view !== entry.view ? { loading: false } : { loading: false, ...result });
+      for (const change of result.view?.after?.changes ?? []) if (get().changes[change.id] !== "saving") get().markChange(change.id, null);
     },
     prepare: async (id) => {
       if (briefEntry(get().entries, id).preparing) return;
@@ -54,6 +62,7 @@ export const useMeetingBriefs = create<BriefState>((set, get) => {
       const result = await ask("/api/calendar/brief", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ eventId: id }) }, FAILED.prepare);
       patch(id, { preparing: false, ...result });
     },
+    markChange: (changeId, mark) => set(({ changes }) => ({ changes: { ...changes, [changeId]: mark ?? undefined } })),
     setFollowUp: (id, followUp) => {
       const view = briefEntry(get().entries, id).view;
       if (view?.after) patch(id, { view: { ...view, after: { ...view.after, followUp } } });

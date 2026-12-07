@@ -7,6 +7,7 @@ import { redirect } from "next/navigation";
 import { getHomeActor, getUserActor } from "@/lib/auth/user";
 import { discardAttachments, prepareAttachment, type PreparedAttachment } from "@/lib/crm/email-attachments";
 import { syncCalls } from "@/lib/crm/calls";
+import { acceptCallChange, dismissCallChange, undoCallChange } from "@/lib/crm/call-changes";
 import { captureActor } from "@/lib/crm/capture-actions";
 import { listDismissedImports, type DismissedPage } from "@/lib/crm/conversations";
 import { closeFollowUp, reopenFollowUp } from "@/lib/crm/follow-ups";
@@ -127,6 +128,19 @@ export async function closeFollowUpAction(id: string, state: "used" | "dismissed
     return actionError(error);
   }
   revalidatePath("/capture");
+  return { ok: true };
+}
+
+export async function callChangeAction(id: string, action: "accept" | "dismiss" | "undo"): Promise<ConversationActionState> {
+  const user = await getUserActor();
+  if (!user) return { error: "Sign in again." };
+  try {
+    await { accept: acceptCallChange, dismiss: dismissCallChange, undo: undoCallChange }[action](user, id);
+  } catch (error) {
+    return actionError(error);
+  } finally {
+    revalidatePath("/", "layout");
+  }
   return { ok: true };
 }
 

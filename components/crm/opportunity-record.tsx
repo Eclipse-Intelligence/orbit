@@ -16,6 +16,7 @@ import InlineField from "@/components/crm/inline-field";
 import RecordLayout from "@/components/crm/record-layout";
 import { DetailList } from "@/components/crm/record-form";
 import SectionHeader from "@/components/crm/section-header";
+import type { SourceFocus } from "@/components/crm/source-focus";
 import type { Viewer } from "@/components/crm/viewer";
 import { patchOpportunityAction, type OpportunityPatch } from "@/app/(crm)/records";
 import { formatMoney } from "@/lib/companies";
@@ -53,6 +54,7 @@ export default function OpportunityRecord({
   mailboxConnected,
   aiFields = [],
   aiAnswers = [],
+  said = null,
 }: {
   viewer: Viewer;
   opportunity: Opportunity;
@@ -64,6 +66,7 @@ export default function OpportunityRecord({
   mailboxConnected: boolean;
   aiFields?: AiField[];
   aiAnswers?: AiAnswer[];
+  said?: SourceFocus | null;
 }) {
   const router = useRouter();
   const [local, setLocal] = useState<Opportunity | null>(null);
@@ -124,7 +127,7 @@ export default function OpportunityRecord({
           )
         }
       />
-      <AnswerFocusProvider answers={aiAnswers} timeline={context.timeline}>
+      <AnswerFocusProvider answers={aiAnswers} said={said} timeline={context.timeline}>
         <RecordLayout
           activityCount={context.timeline.length}
           summary={

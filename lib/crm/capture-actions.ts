@@ -1,3 +1,4 @@
+import { acceptCallChange, dismissCallChange } from "@/lib/crm/call-changes";
 import { createContactFromMeeting, hideAttendee } from "@/lib/crm/calendar";
 import { moveImport } from "@/lib/crm/call-routing";
 import { createContactAndFile, fileImport, ignoreImport, restoreImport } from "@/lib/crm/conversations";
@@ -19,6 +20,8 @@ export type CaptureAction =
   | { kind: "reject"; runId: string; note: string | null }
   | { kind: "nudge-dismiss"; id: string }
   | { kind: "call-dismiss"; id: string }
+  | { kind: "change-accept"; id: string }
+  | { kind: "change-dismiss"; id: string }
   | { kind: "reminder-done"; id: string }
   | { kind: "reply-done"; thread: string }
   | { kind: "reply-snooze"; thread: string; until: string }
@@ -69,6 +72,8 @@ export function readCaptureAction(body: unknown): CaptureAction {
       return { kind: "reject", runId: id(input.runId), note: text(input.note, 1000) || null };
     case "nudge-dismiss":
     case "call-dismiss":
+    case "change-accept":
+    case "change-dismiss":
     case "reminder-done":
     case "import-ignore":
     case "import-restore":
@@ -133,6 +138,12 @@ export async function runCaptureAction(actor: UserActor, action: CaptureAction, 
       return { ok: true };
     case "call-dismiss":
       await closeFollowUp(actor, action.id, "dismissed");
+      return { ok: true };
+    case "change-accept":
+      await acceptCallChange(actor, action.id);
+      return { ok: true };
+    case "change-dismiss":
+      await dismissCallChange(actor, action.id);
       return { ok: true };
     case "reminder-done":
       await finishReminder(actor, action.id);

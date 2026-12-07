@@ -10,21 +10,25 @@ import { Textarea } from "@/components/_ui/textarea";
 import { Monogram, tagBase } from "@/components/beautifui/record-marks";
 import CaptureRow, { type MenuItem, type RowAction } from "@/components/capture/capture-row";
 import { FilePicker } from "@/components/capture/file-picker";
+import Source from "@/components/crm/brief-source";
 import { useComposer } from "@/components/mail/compose-dock";
 import WorkspaceTile from "@/components/workspaces/workspace-tile";
 import { formatMeetingWhen } from "@/lib/companies";
 import type { WaitingApproval } from "@/lib/crm/action-needed";
+import type { CallChangeItem } from "@/lib/crm/call-changes";
 import type { MetPerson } from "@/lib/crm/calendar";
 import { agoLabel, dayLabel, REPLY_AMBER_WORKING_DAYS, sinceLabel } from "@/lib/crm/capture-format";
 import type { CaptureAction } from "@/lib/crm/capture-actions";
 import type { ContactSuggestion } from "@/lib/crm/call-names";
 import type { UnfiledImport } from "@/lib/crm/conversations";
 import type { FollowUpSuggestion } from "@/lib/crm/follow-ups";
+import { dealHref } from "@/lib/crm/hrefs";
 import { type SnoozeChoice } from "@/lib/crm/task-snooze";
 import type { UnknownEmail } from "@/lib/mail/filing";
 import { laterDetail, laterOptions } from "@/lib/mail/later";
 import { threadHref, type WorkspaceChoiceRef } from "@/lib/mail/view";
 import type { WaitingNudge, WaitingReminder, WaitingReply } from "@/lib/mail/waiting";
+import { changeLabel, changeName } from "@/lib/meeting-brief";
 import { cn } from "@/lib/utils";
 import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 import MicIcon from "@/public/assets/images/_common/mic.svg";
@@ -285,6 +289,40 @@ export function CallItem({ item, now, clearId, onSent }: { item: FollowUpSuggest
           hint: "E",
           run: dismiss,
         },
+      ]}
+      swipe={{ left: { label: "Dismiss", run: dismiss } }}
+    />
+  );
+}
+
+export function ChangeItem({ item, now, clearId }: { item: CallChangeItem; now: number; clearId: string }) {
+  const onClear = useClear(clearId);
+  const dismiss = () => onClear("Dismissed", { kind: "change-dismiss", id: item.id });
+  return (
+    <CaptureRow
+      rowId={clearId}
+      mark={<IconMark icon={item.type === "call" ? PhoneIcon : MicIcon} />}
+      title={changeLabel(item)}
+      titleHref={dealHref(item.opportunityId)}
+      when={dayLabel(item.callAt, now)}
+      meta={[item.title, item.opportunity].filter(Boolean).join(" · ")}
+      detail={
+        <>
+          <p className="ui-style text-soft [overflow-wrap:anywhere]">“{item.quote}”</p>
+          <Source source={item.source} who={item.who} />
+        </>
+      }
+      actions={[
+        {
+          id: "accept",
+          label: "Accept",
+          name: `Accept ${changeName(item)}`,
+          variant: "secondary",
+          key: "a",
+          hint: "A",
+          run: () => onClear(`${item.field} saved`, { kind: "change-accept", id: item.id }),
+        },
+        { id: "dismiss", label: "Dismiss", name: `Dismiss ${changeName(item)}`, variant: "ghost", key: "e", hint: "E", run: dismiss },
       ]}
       swipe={{ left: { label: "Dismiss", run: dismiss } }}
     />

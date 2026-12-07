@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { EMPTY_WAITING, waitingIn, waitingOnce, type Waiting } from "@/lib/crm/action-needed";
+import { callChangeCountsInDb } from "@/lib/crm/call-changes";
 import { withActor } from "@/lib/crm/context";
 import type { CaptureSection, CaptureSectionCounts } from "@/lib/crm/capture-format";
 import { listPeopleMet, type CalendarStatus, type MetPerson } from "@/lib/crm/calendar";
@@ -232,19 +233,20 @@ export async function captureStatus(actor: UserActor, now = Date.now(), known?: 
     const followUps = (
       await db.query<{ waiting: number; fresh: number; newest: Date | null }>(FOLLOW_UP_COUNTS, [actor.userId, actor.workspaceId, seenAt, CALL_FOLLOW_UP_LIMIT])
     ).rows[0];
+    const changes = await callChangeCountsInDb(db, actor, seenAt);
     const freshEmails = emails.filter((item) => !seenAt || item.at > seenAt).length;
     const newestEmail = emails.reduce<string | null>((latest, item) => (!latest || item.at > latest ? item.at : latest), null);
     const waiting = arrivals([...here.approvals, ...here.nudges, ...here.reminders, ...here.replies], now, seenAt);
     const sections: CaptureSectionCounts = {
       approvals: here.approvals.length,
-      followUps: followUps.waiting + here.nudges.length + here.reminders.length,
+      followUps: followUps.waiting + changes.waiting + here.nudges.length + here.reminders.length,
       replies: here.replies.length,
       toFile: unfiled.waiting + people.waiting + emails.length,
     };
     return {
       waiting: sections.approvals + sections.followUps + sections.replies + sections.toFile,
-      fresh: unfiled.fresh + people.fresh + followUps.fresh + freshEmails + waiting.fresh,
-      newestAt: later(later(later(later(iso(unfiled.newest), iso(people.newest)), iso(followUps.newest)), newestEmail), waiting.newest),
+      fresh: unfiled.fresh + people.fresh + followUps.fresh + changes.fresh + freshEmails + waiting.fresh,
+      newestAt: [people.newest, followUps.newest, changes.newest].map(iso).concat(newestEmail, waiting.newest).reduce(later, iso(unfiled.newest)),
       seenAt,
       sections,
       failed: context.failed,
