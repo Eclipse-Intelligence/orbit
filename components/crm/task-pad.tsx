@@ -227,6 +227,9 @@ export function SearchChip({
             aria-activedescendant={active >= 0 ? `${id}-option-${active}` : undefined}
             aria-autocomplete="list"
             autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             value={query}
             placeholder={`Search ${noun}`}
             onChange={(event) => {

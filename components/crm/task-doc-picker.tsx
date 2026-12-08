@@ -243,6 +243,9 @@ export function DocPickPopover({
             aria-activedescendant={active >= 0 ? `${id}-option-${active}` : undefined}
             aria-autocomplete="list"
             autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             value={query}
             placeholder="Search docs"
             onChange={(event) => {

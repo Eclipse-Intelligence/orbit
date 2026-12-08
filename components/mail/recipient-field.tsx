@@ -212,6 +212,9 @@ export default function RecipientField({
           aria-activedescendant={open ? optionId(current) : undefined}
           aria-invalid={invalid || undefined}
           autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           className={cn(
             "text-foreground placeholder:text-subtle h-7 min-w-[8em] flex-1 bg-transparent text-[14px] outline-none",
             invalid && "text-danger",

@@ -458,6 +458,8 @@ function InviteForm({
                 aria-invalid={errors.attendees ? true : undefined}
                 value={query}
                 autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
                 spellCheck={false}
                 placeholder={guests.length === 0 ? "Name or email" : "Add another"}
                 className="placeholder:text-subtle h-7 min-w-[10em] flex-1 bg-transparent px-1.5 text-[14px] outline-none"
