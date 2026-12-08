@@ -309,7 +309,9 @@ export function ChangeItem({ item, now, clearId }: { item: CallChangeItem; now: 
       detail={
         <>
           <p className="ui-style text-soft [overflow-wrap:anywhere]">“{item.quote}”</p>
-          <Source source={item.source} who={item.who} />
+          <span className="flex [@media(pointer:coarse)]:py-2.5">
+            <Source source={item.source} who={item.who} />
+          </span>
         </>
       }
       actions={[

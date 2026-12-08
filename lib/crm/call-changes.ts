@@ -36,7 +36,7 @@ const WAITING = `from crm.call_changes c
   where c.user_id = $1 and o.workspace_id = $2 and c.state = 'waiting' and coalesce(a.company_id, ct.company_id) = co.id
     and ${HOLDS} and (c.field <> 'stage' or next.id is not null)
     and (o.status = 'open' or (o.status = 'won' and exists (
-      select 1 from crm.call_changes d where d.check_id = c.check_id and d.opportunity_id = c.opportunity_id and d.field = 'stage' and d.state = 'accepted'
+      select 1 from crm.call_changes d where d.check_id = c.check_id and d.opportunity_id = c.opportunity_id and d.field = 'stage' and d.state = 'accepted' and d.to_value = o.stage_id::text
     )))`;
 
 const ORDER = "c.created_at desc, lower(o.name), o.id, array_position(array['value', 'close_date', 'stage'], c.field)";
@@ -63,6 +63,16 @@ function shown(row: Row, value: string | null, stage: string | null) {
   if (row.field === "stage") return stage ?? "Blank";
   if (value === null) return "Blank";
   return row.field === "value" ? formatMoneyWhole(Number(value), row.currency!) : closeDayLabel(value);
+}
+
+export async function closeOvertakenChanges(actor: UserActor) {
+  await withActor(actor, (db) =>
+    db.query(
+      `update crm.call_changes c set state = 'closed', updated_at = now() from crm.opportunities o
+       where o.id = c.opportunity_id and o.workspace_id = $2 and c.user_id = $1 and c.state = 'waiting' and not ${HOLDS}`,
+      [actor.userId, actor.workspaceId],
+    ),
+  );
 }
 
 export async function callChangesInDb(db: Db, actor: UserActor, only: { activityId?: string; id?: string } = {}, limit = CALL_FOLLOW_UP_LIMIT): Promise<CallChangeItem[]> {

@@ -416,6 +416,17 @@ describe("every answer is checked", () => {
   it("takes the label off a quote, and needs a few words", async () => {
     assert.equal((await kept([value("4800", `Daniel Price: ${VALUE}`)]))[0].quote, VALUE);
     assert.deepEqual(await kept([value("4800", "eight hundred")]), []);
+    const colon = "What we agreed is this: four thousand eight hundred for Leeds.";
+    assert.equal((await kept([value("4800", colon)], { transcript: `Mark Ridgeon: Go on.\nDaniel Price: ${colon}` }))[0].quote, colon);
+    assert.deepEqual(await kept([value("4800", "Mark Ridgeon: Four thousand.")], { transcript: "Daniel Price: How much is it?\nMark Ridgeon: Four thousand.\nDaniel Price: Right." }), [], "our short turn isn't the previous speaker's");
+  });
+
+  it("drops a figure said in another currency", async () => {
+    const said = (words: string) => ({ transcript: `Mark Ridgeon: And the price?\nDaniel Price: ${words}` });
+    const dollars = "Four thousand eight hundred dollars for all of it.";
+    const pounds = "Four thousand eight hundred pounds for all of it.";
+    assert.deepEqual(await kept([value("4800", dollars)], said(dollars)), []);
+    assert.equal((await kept([value("4800", pounds)], said(pounds))).length, 1);
   });
 
   it("keeps a quote from a transcript with one label or none, without a name", async () => {
@@ -496,6 +507,23 @@ describe("accepting", () => {
     await assert.rejects(acceptCallChange(owner, items[2].id), /The stage has changed since\./);
     await assert.rejects(acceptCallChange(owner, items[0].id), /That suggestion has gone\./);
     await assert.rejects(acceptCallChange(owner, "nope"), /That suggestion has gone\./);
+  });
+
+  it("never comes back when the field returns to its old value", async () => {
+    const { call, items } = await suggested([value()]);
+    await updateOpportunity(owner, call.opportunity, { value: "9000" });
+    await run();
+    await updateOpportunity(owner, call.opportunity, { value: "12400" });
+    assert.deepEqual(await fields(), []);
+    assert.equal(await stateOf(items[0].id), "closed");
+  });
+
+  it("goes when the opportunity is won by hand after another stage was accepted", async () => {
+    const { call, items } = await suggested([value(), stage()]);
+    await acceptCallChange(owner, items[1].id);
+    assert.deepEqual(await fields(), ["Value"]);
+    await updateOpportunity(owner, call.opportunity, { status: "won" });
+    assert.deepEqual(await fields(), []);
   });
 
   it("lets only one of an edit and an accept at the same moment win", async () => {

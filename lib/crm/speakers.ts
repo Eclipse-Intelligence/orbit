@@ -39,7 +39,9 @@ const LEADING_LABEL = /^["“]?[^:\n]{1,80}:\s+/;
 const LABEL_INSIDE = /\n(?:\[[^\]\n]*\]\s*)?[^:\n]{1,80}:\s/;
 
 export function theirWords(transcript: string, quote: string, voices: { names: string[]; own: string[] }) {
-  const unlabelled = quoteRange(transcript, quote.trim().replace(LEADING_LABEL, "")) ? quote.trim().replace(LEADING_LABEL, "") : quote;
+  const label = LEADING_LABEL.exec(quote.trim())?.[0] ?? "";
+  const spoken = label && [...voices.names, ...voices.own].some((name) => sameName(name, label.replace(/^["“]|:\s+$/g, ""))) ? quote.trim().slice(label.length) : quote;
+  const unlabelled = quoteRange(transcript, spoken) ? spoken : quote.trim().replace(LEADING_LABEL, "");
   const untold = oneMicrophone(transcript);
   for (let from = 0, range = quoteRange(transcript, unlabelled); range; range = quoteRange(transcript.slice(from), unlabelled)) {
     const start = from + range.start;
@@ -47,7 +49,7 @@ export function theirWords(transcript: string, quote: string, voices: { names: s
     from = end;
     const said = transcript.slice(start, end + (/^[.?!…]+/.exec(transcript.slice(end))?.[0].length ?? 0)).replace(/\s+/g, " ");
     if (untold) return { quote: said, at: start, who: null };
-    const speaker = speakerAt(transcript, start);
+    const speaker = speakerAt(transcript, end);
     if (LABEL_INSIDE.test(transcript.slice(start, end)) || (speaker && mayBeOurs(speaker, voices))) continue;
     const name = speaker && voices.names.find((item) => sameName(item, speaker));
     return { quote: said, at: start, who: name ? firstWord(name) : null };

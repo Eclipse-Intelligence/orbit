@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { alertAboutCall, dueCallInDb, followUpAlertKey, FOLLOW_UPS, draftFollowUpsPass, lockCalls, participantsOf, refusedTryInDb, workThroughCalls, type Call, type CallWork, type RunOptions } from "@/lib/crm/call-follow-ups";
-import { callChangesInDb, type ChangeField } from "@/lib/crm/call-changes";
+import { callChangesInDb, closeOvertakenChanges, type ChangeField } from "@/lib/crm/call-changes";
 import { withActor } from "@/lib/crm/context";
 import { internalAddresses } from "@/lib/crm/conversations";
 import { UNTRUSTED } from "@/lib/crm/email-draft";
@@ -149,6 +149,12 @@ function amount(value: string | number) {
   return /^\d{1,12}(\.\d{1,2})?$/.test(text) && Number(text) > 0 ? Number(text).toFixed(2) : null;
 }
 
+const CURRENCY_WORDS: Record<string, RegExp> = { GBP: /£|\b(pounds?|quid|sterling|gbp)\b/i, USD: /\$|\b(dollars?|bucks|usd)\b/i, EUR: /€|\b(euros?|eur)\b/i };
+
+function anotherCurrency(quote: string, currency: string) {
+  return !CURRENCY_WORDS[currency]?.test(quote) && Object.entries(CURRENCY_WORDS).some(([code, words]) => code !== currency && words.test(quote));
+}
+
 function newValue(entry: z.infer<typeof ENTRY>, item: Offered, stages: Map<string, string>, callDay: string) {
   if (entry.field === "value") {
     const to = amount(entry.to);
@@ -170,7 +176,7 @@ function checked(entries: unknown[], taken: Taken): Suggestion[] {
     if (!entry || !item || kept.has(`${item.id}:${entry.field}`)) continue;
     const change = newValue(entry, item, stages, callDay);
     const said = change && theirWords(taken.transcript, entry.quote, taken.voices);
-    if (!change || !said || said.quote.length > QUOTE_MAX) continue;
+    if (!change || !said || said.quote.length > QUOTE_MAX || (entry.field === "value" && anotherCurrency(said.quote, item.currency))) continue;
     kept.set(`${item.id}:${entry.field}`, { opportunityId: item.id, field: entry.field, ...change, currency: entry.field === "value" ? item.currency : null, ...said });
   }
   return [...kept.values()];
@@ -225,6 +231,7 @@ async function store(actor: UserActor, taken: Taken, suggestions: Suggestion[], 
 
 export async function suggestCallChanges(actors: UserActor[], options: RunOptions): Promise<MorningReport> {
   const able = actors.filter((actor) => hasScope(actor.scopes, "crm:read") && hasScope(actor.scopes, "opportunities:write"));
+  for (const actor of able) await closeOvertakenChanges(actor);
   return workThroughCalls(able, options, CHANGES, {
     failed: "Reading a call for opportunity changes failed",
     claim,
