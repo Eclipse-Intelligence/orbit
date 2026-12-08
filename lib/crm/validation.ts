@@ -509,6 +509,7 @@ export function opportunityQueryFromSearchParams(params: URLSearchParams): Oppor
   const tag = tagParam(params);
   if (tag) query.tag = tag;
   if (params.get("closing") === "true") query.closing = true;
+  if (params.get("needs_details") === "true") query.needsDetails = true;
   const sort = params.get("sort");
   const aiSort = aiSortField(sort);
   if (aiSort) query.aiSort = aiSort;

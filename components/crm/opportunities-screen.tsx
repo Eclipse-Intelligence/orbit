@@ -93,7 +93,7 @@ export default function OpportunitiesScreen({
   taskCounts = {},
   lastActivities = {},
   tags = [],
-  filters = { mine: false, tag: "", closing: false },
+  filters = { mine: false, tag: "", closing: false, needsDetails: false },
 }: {
   viewer: Viewer;
   proposals?: Record<string, DealProposal>;
@@ -448,6 +448,17 @@ export default function OpportunitiesScreen({
               Closing
             </FilterChip>
           )}
+          {!board && (
+            <FilterChip
+              className="hit"
+              active={filters.needsDetails}
+              aria-pressed={filters.needsDetails}
+              title="Open, with no value, no close date or a close date that has passed"
+              onClick={() => replaceParams({ needs_details: filters.needsDetails ? null : "true" })}
+            >
+              Needs details
+            </FilterChip>
+          )}
         </div>
         {tagOptions.length > 1 && (
           <FilterMenu
@@ -634,7 +645,7 @@ export default function OpportunitiesScreen({
           proposals={proposals}
           table={table}
           canManage={viewer.role === "owner" || viewer.role === "admin"}
-          filtered={Boolean(query || filters.mine || filters.tag || filters.closing)}
+          filtered={Boolean(query || filters.mine || filters.tag || filters.closing || filters.needsDetails)}
           today={today}
           adder={<OpportunityComposer id="list-add" board={null} stages={ordered} layout="row" />}
         />
@@ -891,7 +902,7 @@ function useBoardLive(pipelineId: string | null, paused: { current: boolean }) {
   }, [pipelineId, router, paused]);
 }
 
-type BoardFilters = { mine: boolean; tag: string; closing: boolean };
+type BoardFilters = { mine: boolean; tag: string; closing: boolean; needsDetails: boolean };
 
 type StageFigure = { count: number; amounts: StageAmount[] };
 
@@ -994,6 +1005,7 @@ function BoardCard({
     : [opportunity.companyName ?? "No company", value].filter(Boolean).join(" · ");
   const close = opportunity.expectedCloseDate;
   const tone: DueTone = close && opportunity.status === "open" ? dueTone(close, today) : "later";
+  const needsDetails = !board && opportunity.status === "open";
   const shownTags = opportunity.companyTags.slice(0, 3);
   const hiddenTags = opportunity.companyTags.length - shownTags.length;
   return (
@@ -1037,6 +1049,8 @@ function BoardCard({
             {dueLabel(close, today)}
           </span>
         )}
+        {needsDetails && opportunity.value === null && <span className="text-warning whitespace-nowrap">No value</span>}
+        {needsDetails && !close && <span className="text-warning whitespace-nowrap">No close date</span>}
         {taskCount > 0 && (
           <span className="inline-flex items-center gap-1" title="Your open tasks">
             <TaskIcon aria-hidden className="size-3" />

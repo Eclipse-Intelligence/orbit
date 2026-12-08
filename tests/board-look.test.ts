@@ -9,7 +9,7 @@ import { lastCompanyActivities, myOpenTaskCounts, opportunityStageTotals } from 
 import { activityAgo, amountsLabel, dueLabel, dueTone, mergeAmounts, shortMoney, wholeMoney } from "@/lib/crm/board-format";
 import { createBoard, getBoard } from "@/lib/crm/boards";
 import { createCompany } from "@/lib/crm/companies";
-import { createOpportunity, listOpportunities, listPipeline } from "@/lib/crm/opportunities";
+import { archiveOpportunity, createOpportunity, listOpportunities, listPipeline } from "@/lib/crm/opportunities";
 import { SCOPES, scopesForRole } from "@/lib/crm/scopes";
 import { addTaskParticipants, archiveTask, completeTask, createTask } from "@/lib/crm/tasks";
 import type { AgentActor, Opportunity, PipelineStage, UserActor, WorkspaceRole } from "@/lib/crm/types";
@@ -172,6 +172,28 @@ describe("board filters", () => {
     assert.deepEqual(names(closing.data), ["Local SEO", "Paid social", "Website rebuild"]);
     assert.equal(closing.total, 3);
     assert.deepEqual(names((await listOpportunities(mark, { pipelineId, closing: true, mine: true, tag: "ecommerce" })).data), ["Website rebuild"]);
+  });
+
+  it("finds open opportunities with no value, no close date or a close date that has passed", async () => {
+    assert.equal(opportunityQueryFromSearchParams(new URLSearchParams("needs_details=true")).needsDetails, true);
+    assert.equal(opportunityQueryFromSearchParams(new URLSearchParams("needs_details=yes")).needsDetails, undefined);
+    const added = [
+      await deal({ companyId: northwind, name: "No value", stage: "New", close: shiftDays(10) }),
+      await deal({ companyId: northwind, name: "No date", stage: "New", value: "500" }),
+      await deal({ companyId: northwind, name: "Free today", stage: "New", value: "0", close: shiftDays(0) }),
+      await deal({ companyId: northwind, name: "Lost bare", stage: "Lost" }),
+    ];
+    const board = await createBoard(mark, { name: "Needs details board" });
+    const card = (await createOpportunity(mark, { companyId: northwind, pipelineId: board.id, name: "Board card" })).body.opportunity;
+    try {
+      const expected = ["Halcyon pilot", "No date", "No value", "Paid social"];
+      assert.deepEqual(names((await listOpportunities(mark, { pipelineId, needsDetails: true })).data), expected);
+      assert.deepEqual(names((await listOpportunities(mark, { needsDetails: true })).data), expected);
+      const totals = await opportunityStageTotals(mark, { pipelineId, needsDetails: true });
+      assert.equal(totals.reduce((sum, total) => sum + total.count, 0), expected.length);
+    } finally {
+      for (const item of [...added, card]) await archiveOpportunity(mark, item.id);
+    }
   });
 
   it("gives an agent token nothing for Mine and the same filters over REST", async () => {

@@ -47,6 +47,7 @@ export default async function BoardPage({
   }
   const filters = opportunityQueryFromSearchParams(query);
   filters.closing = undefined;
+  filters.needsDetails = undefined;
   filters.ai = undefined;
   filters.sort = undefined;
   filters.aiSort = undefined;
@@ -81,7 +82,7 @@ export default async function BoardPage({
       taskCounts={taskCounts}
       lastActivities={lastActivities}
       tags={tags}
-      filters={{ mine: Boolean(filters.mine), tag: filters.tag ?? "", closing: false }}
+      filters={{ mine: Boolean(filters.mine), tag: filters.tag ?? "", closing: false, needsDetails: false }}
       total={listed.total}
       page={page}
       query={filters.query ?? ""}

@@ -53,6 +53,10 @@ const AFTER_FIELDS: { key: string; label: string; sort?: OpportunitySort }[] = [
 
 const STATUS_TONE = { open: "blue", won: "green", lost: "red" } as const;
 
+function Missing({ label, open }: { label: string; open: boolean }) {
+  return open ? <span className="text-warning">{label}</span> : <Nothing />;
+}
+
 function Nothing() {
   return (
     <span className="text-faint">
@@ -126,10 +130,10 @@ function OpportunityTableRow({
         )}
       </TableCell>
       <TableCell role="cell" className={cn(CELL, "text-[13px] tabular-nums")}>
-        {opportunity.value === null ? <Nothing /> : formatMoney(opportunity.value, opportunity.currency)}
+        {opportunity.value === null ? <Missing label="No value" open={opportunity.status === "open"} /> : formatMoney(opportunity.value, opportunity.currency)}
       </TableCell>
       <TableCell role="cell" className={cn(CELL, "text-[13px]", overdue ? "text-danger" : "text-subtle")}>
-        {close ? formatDateLabel(close) : <Nothing />}
+        {close ? formatDateLabel(close) : <Missing label="No close date" open={opportunity.status === "open"} />}
         {overdue && <span className="sr-only">, overdue</span>}
       </TableCell>
       <TableCell role="cell" className={CELL}>
@@ -208,7 +212,7 @@ export default function OpportunitiesTable({
           {message.text}
         </p>
       )}
-      <ScrollArea orientation="both" className="min-h-0 flex-1">
+      <ScrollArea orientation="both" className="@container min-h-0 flex-1">
         <KeyboardList sequence>
           <Table role="table" className={cn(TABLE_GRID_CLASS, "w-full pb-24")} style={gridTemplate(2 + fields.length + AFTER_FIELDS.length + (addColumn ? 1 : 0))}>
             <TableHeader role="rowgroup" className="contents">
@@ -268,7 +272,7 @@ export default function OpportunitiesTable({
               )}
               <TableRow role="row" className={TABLE_ROW_CLASS}>
                 <td role="cell" className="col-span-full">
-                  <div className="sticky left-0 w-fit max-w-[100vw] max-md:w-screen">{adder}</div>
+                  <div className="sticky left-0 w-fit max-w-[100cqw] max-md:w-[100cqw]">{adder}</div>
                 </td>
               </TableRow>
             </TableBody>

@@ -647,6 +647,12 @@ export function opportunityFilterSql(actor: Actor, query: OpportunityListQuery, 
     where.push(`(o.status = 'open' and o.expected_close_date is not null
       and o.expected_close_date <= $${values.length - 1}::date + $${values.length}::int)`);
   }
+  if (query.needsDetails) {
+    values.push(today);
+    where.push(`(o.status = 'open'
+      and (o.value is null or o.expected_close_date is null or o.expected_close_date < $${values.length}::date)
+      and not exists (select 1 from crm.pipelines b where b.id = o.pipeline_id and b.kind = 'board'))`);
+  }
   const text = query.query?.trim();
   if (text) {
     values.push(likePattern(text.slice(0, 200)));
