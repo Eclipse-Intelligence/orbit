@@ -307,6 +307,28 @@ async function checkAddLine(page, scope, device, press, shotName) {
     const asText = await findReminder(kept);
     if (asText) ids.push(asText.id);
     check(`${device} Enter saves the words with no date`, Boolean(asText) && asText.due_on === null && asText.due_at === null, JSON.stringify(asText));
+    if (await page.evaluate(() => window.matchMedia("(pointer: coarse)").matches)) {
+      const field = scope.getByPlaceholder("Add a reminder");
+      const button = scope.getByRole("button", { name: "Add", exact: true });
+      const tapped = `Sweep tapped ${stamp}`;
+      await page.keyboard.type(tapped);
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: path.join(out, `${shotName}-reminder-add-button.png`) });
+      await press(button);
+      const byButton = await findReminder(tapped);
+      if (byButton) ids.push(byButton.id);
+      check(`${device} the Add button saves the reminder`, Boolean(byButton));
+      await page.waitForTimeout(500);
+      check(`${device} the Add button keeps the add line focused and clears it`, (await field.evaluate((node) => document.activeElement === node && node.value === "")) && !(await button.isVisible()));
+      const unnamed = `Sweep keyboard ${stamp}`;
+      await page.keyboard.type(unnamed);
+      await page.waitForTimeout(200);
+      await page.evaluate(() => window.addEventListener("keydown", (event) => event.stopImmediatePropagation(), { capture: true, once: true }));
+      await page.keyboard.press("Enter");
+      const byLineBreak = await findReminder(unnamed);
+      if (byLineBreak) ids.push(byLineBreak.id);
+      check(`${device} a keyboard that only sends a line break saves the reminder`, Boolean(byLineBreak));
+    }
   } finally {
     await page.unroute("**/api/tasks/read", fakeRead);
     await dropReminders(ids);
