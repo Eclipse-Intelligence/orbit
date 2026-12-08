@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 
 export type BuilderOptions = {
   boards: { id: string; name: string; stages: { id: string; name: string }[] }[];
+  salesPipelineId: string;
   salesStages: { id: string; name: string }[];
   members: { id: string; name: string }[];
   lifecycles: { value: string; label: string }[];
@@ -567,12 +568,13 @@ export default function StepConfig({
       );
     }
     case "board": {
-      const board = options.boards.find((item) => item.id === str(c.boardId));
+      const boards = [{ id: options.salesPipelineId, name: "Opportunities", stages: options.salesStages }, ...options.boards];
+      const board = boards.find((item) => item.id === str(c.boardId));
       return (
         <div className="grid gap-3 sm:grid-cols-2">
           <Select id={`${step.id}-board`} label="Board" value={str(c.boardId)} onChange={(value) => update({ ...c, boardId: value, stageId: "" })}>
             <option value="">Choose a board</option>
-            {options.boards.map((item) => (
+            {boards.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}
               </option>
@@ -586,6 +588,7 @@ export default function StepConfig({
               </option>
             ))}
           </Select>
+          {board?.id === options.salesPipelineId && <div className="sm:col-span-2">{field("name", "Opportunity name", { placeholder: "{{company.name}}" })}</div>}
         </div>
       );
     }

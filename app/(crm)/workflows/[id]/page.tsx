@@ -78,6 +78,7 @@ export default async function WorkflowPage({
       runs={runs}
       options={{
         boards: fullBoards.map((board) => ({ id: board.id, name: board.name, stages: board.stages.map((stage) => ({ id: stage.id, name: stage.name })) })),
+        salesPipelineId: pipeline.id,
         salesStages: pipeline.stages.map((stage) => ({ id: stage.id, name: stage.name })),
         members: members.filter((member) => member.id !== user.userId).map((member) => ({ id: member.id, name: member.name })),
         lifecycles: lifecycles.map((item) => ({ value: item.value, label: item.label })),
