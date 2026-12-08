@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { quoteRange } from "@/lib/ai-fields/quotes";
 import { brandOrEmpty, brandWriterNote } from "@/lib/crm/brand";
+import { callChangesInDb } from "@/lib/crm/call-changes";
 import { withActor } from "@/lib/crm/context";
 import { UNTRUSTED } from "@/lib/crm/email-draft";
 import { CrmError, notFound, notSetUp } from "@/lib/crm/errors";
@@ -12,6 +13,7 @@ import { callsOfMeetingsInDb } from "@/lib/crm/meeting-calls";
 import { normalizeCompanyName } from "@/lib/crm/normalize";
 import { aboutWriterNote, getPersonalContext } from "@/lib/crm/personal-context";
 import { assertScope, hasScope } from "@/lib/crm/scopes";
+import { firstWord, mayBeOurs, nameKey, oneMicrophone, sameName, speakerAt } from "@/lib/crm/speakers";
 import {
   aiReady,
   CLAIM_SECONDS,
@@ -87,15 +89,6 @@ type GuestFacts = Guest & { id: string; shown: string; record: GuestRecord | nul
 
 function capitalised(text: string) {
   return text && `${text[0].toUpperCase()}${text.slice(1)}`;
-}
-
-function firstWord(name: string) {
-  return name.trim().split(/\s+/)[0];
-}
-
-function nameKey(name: string) {
-  const plain = name.replace(/\([^)]*\)/g, " ").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f'’]/g, "");
-  return (plain.match(/[\p{L}\p{N}-]+/gu) ?? []).sort().join(" ");
 }
 
 function sameFullName(left: string, right: string) {
@@ -278,26 +271,6 @@ function quotedBy(text: string, range: { start: number; end: number }) {
   return /["“]\s*$/.test(text.slice(0, range.start)) && /^[.,!?…]*\s*["”]/.test(text.slice(range.end));
 }
 
-function speakerAt(text: string, at: number) {
-  const before = text.slice(0, at).split("\n");
-  for (let index = before.length - 1; index >= 0; index -= 1) {
-    const label = /^(?:\[[^\]\n]*\]\s*)?([^:\n]{1,80}):(?:\s|$)/.exec(before[index])?.[1].trim();
-    if (label) return label;
-  }
-  return null;
-}
-
-function oneMicrophone(text: string) {
-  const labels = [...text.matchAll(/^(?:\[[^\]\n]*\]\s*)?([^:\n]{1,80}):(?:\s|$)/gm)].map((match) => match[1].trim().toLowerCase());
-  return new Set(labels).size <= 1;
-}
-
-function sameName(left: string, right: string) {
-  const a = left.trim().toLowerCase();
-  const b = right.trim().toLowerCase();
-  return a === b || firstWord(a) === b || a === firstWord(b);
-}
-
 const EARLIER_EMAIL = [
   /\bOn\s[\s\S]{3,300}?\bwrote:/,
   /\bFrom:[*\s][\s\S]{1,300}?\b(?:Sent|Date|To|Subject):/,
@@ -316,12 +289,6 @@ function ownWords(text: string) {
 }
 
 type Voices = { nameOf: (source: CitedSource) => string | null; names: string[]; own: string[]; written: Map<CitedSource, string>; isOurs: (source: CitedSource) => boolean };
-
-function mayBeOurs(label: string, voices: Voices) {
-  const key = nameKey(label);
-  if (/^(me|you)$/i.test(label.trim()) || voices.own.some((name) => nameKey(name) === key)) return true;
-  return !voices.names.some((name) => nameKey(name) === key) && voices.own.some((name) => key.split(" ").includes(nameKey(firstWord(name))));
-}
 
 function saidByAnother(source: CitedSource, quote: string, voices: Voices) {
   return [...voices.written].some(([other, words]) => {
@@ -542,6 +509,7 @@ async function readAfter(viewer: UserActor, meeting: BriefableMeeting): Promise<
       summary: call.summary,
       notes: linkFor(viewer, meeting, { label: "Open call notes", at: null, href: page && `${page}#activity-${activityId}` }),
       followUp: await followUpForCallInDb(db, actor, activityId),
+      changes: (await callChangesInDb(db, actor, { activityId })).map(({ id, field, from, to, quote, who, source, opportunity }) => ({ id, field, from, to, quote, who, source: linkFor(viewer, meeting, source), opportunity })),
       tasks: tasks.rows.map((task) => ({ id: task.id, title: task.title, dueAt: task.due_at?.toISOString() ?? null })),
     };
   });

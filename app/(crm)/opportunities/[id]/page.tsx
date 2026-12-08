@@ -5,6 +5,7 @@ import OpportunityRecord from "@/components/crm/opportunity-record";
 import { getOpportunityAnswers } from "@/lib/ai-fields/answers";
 import { publicField } from "@/lib/ai-fields/fields";
 import { getUserActor } from "@/lib/auth/user";
+import { callChangeFocus } from "@/lib/crm/call-changes";
 import { listMembers } from "@/lib/crm/companies";
 import { CrmError } from "@/lib/crm/errors";
 import { opportunityHref } from "@/lib/crm/hrefs";
@@ -33,14 +34,15 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   return { title: opportunity?.name ?? "Opportunity not found" };
 }
 
-export default async function OpportunityPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function OpportunityPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ said?: string | string[] }> }) {
   const { id } = await params;
+  const { said: asked } = await searchParams;
   const { user, opportunity } = await loadOpportunity(id);
   if (!user) redirect("/login");
   if (!opportunity || opportunity.archivedAt) notFound();
   if (opportunity.pipelineKind === "board") redirect(opportunityHref(opportunity));
 
-  const [pipeline, { context, reads }, members, mailbox, history, ai] = await Promise.all([
+  const [pipeline, { context, reads }, members, mailbox, history, ai, said] = await Promise.all([
     listPipeline(user, opportunity.pipelineId),
     getCompanyContext(user, opportunity.companyId).then(async (context) => ({ context, reads: await timelineReads(user, context.timeline) })),
     listMembers(user),
@@ -50,6 +52,7 @@ export default async function OpportunityPage({ params }: { params: Promise<{ id
       console.error("AI fields failed to load", error);
       return { fields: [], answers: [] };
     }),
+    typeof asked === "string" ? callChangeFocus(user, asked).catch(() => null) : null,
   ]);
 
   return (
@@ -64,6 +67,7 @@ export default async function OpportunityPage({ params }: { params: Promise<{ id
       mailboxConnected={mailbox?.status === "connected"}
       aiFields={ai.fields.map(publicField)}
       aiAnswers={ai.answers}
+      said={said}
     />
   );
 }

@@ -1,10 +1,10 @@
-import { draftFollowUpsPass } from "@/lib/crm/call-follow-ups";
 import { prepareBriefsPass } from "@/lib/crm/meeting-brief";
+import { afterCallsPass } from "@/lib/crm/suggest-call-changes";
 import { prepareMorningPass, startMorningPass, STEP_MS, type PrepareFrom } from "@/lib/crm/task-prepare";
 
-type Steps = { briefs: typeof prepareBriefsPass; followUps: typeof draftFollowUpsPass; tasks: typeof prepareMorningPass; start: typeof startMorningPass };
+type Steps = { briefs: typeof prepareBriefsPass; followUps: typeof afterCallsPass; tasks: typeof prepareMorningPass; start: typeof startMorningPass };
 
-const STEPS: Steps = { briefs: prepareBriefsPass, followUps: draftFollowUpsPass, tasks: prepareMorningPass, start: startMorningPass };
+const STEPS: Steps = { briefs: prepareBriefsPass, followUps: afterCallsPass, tasks: prepareMorningPass, start: startMorningPass };
 
 async function attempt<T>(what: string, work: () => Promise<T>) {
   try {
@@ -25,7 +25,7 @@ export async function runPrepareWorker(options: { deadline: number; from?: Prepa
     if (full()) return next({ from: "follow-ups" });
   }
   if (from !== "tasks") {
-    const followUps = await attempt("Drafting call follow-ups", () => steps.followUps({ deadline }));
+    const followUps = await attempt("Working through calls", () => steps.followUps({ deadline }));
     if (followUps?.more) return next({ from: "follow-ups" });
     if (full()) return next({ from: "tasks" });
   }

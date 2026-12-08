@@ -4,6 +4,7 @@ import { after } from "next/server";
 import CaptureScreen from "@/components/capture/capture-screen";
 import { getUserActor } from "@/lib/auth/user";
 import { getCalendarStatus } from "@/lib/crm/calendar";
+import { listCallChanges } from "@/lib/crm/call-changes";
 import { getCallSync } from "@/lib/crm/calls";
 import { captureContext, captureStatus, connectionAlert, listToFile, markCaptureSeen, waitingHere } from "@/lib/crm/capture";
 import { listDismissedImports } from "@/lib/crm/conversations";
@@ -35,7 +36,7 @@ export default async function CapturePage() {
   const failed = new Set<CaptureSection>();
   const mailboxLoad = getMailbox(user);
   const contextLoad = captureContext(user, openedAt.getTime(), { inline: true });
-  const [mailbox, context, items, calls, granola, transcripts, calendar, followUps, status, unknown, dismissed, refusals, rules] = await Promise.all([
+  const [mailbox, context, items, calls, granola, transcripts, calendar, followUps, changes, status, unknown, dismissed, refusals, rules] = await Promise.all([
     mailboxLoad,
     contextLoad,
     listToFile(user, openedAt.getTime()).catch((error) => {
@@ -49,6 +50,10 @@ export default async function CapturePage() {
     listFollowUps(user).catch((error) => {
       failed.add("followUps");
       return logged("Reading call follow-ups failed", [])(error);
+    }),
+    listCallChanges(user).catch((error) => {
+      failed.add("followUps");
+      return logged("Reading suggested changes failed", [])(error);
     }),
     contextLoad.then((context) => captureStatus(user, openedAt.getTime(), context).catch(logged("Counting Capture failed", null))),
     contextLoad.then((context) =>
@@ -101,6 +106,7 @@ export default async function CapturePage() {
         nudges: here.nudges,
         reminders: here.reminders,
         calls: followUps,
+        changes,
         replies: here.replies,
         emails: unknown.emails,
         notShown: unknown.notShown,

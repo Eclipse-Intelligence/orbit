@@ -7,6 +7,7 @@ import ChipStrip from "@/components/_ui/chip-strip";
 import {
   ApprovalItem,
   CallItem,
+  ChangeItem,
   EmailItem,
   ImportItem,
   NudgeItem,
@@ -28,6 +29,7 @@ import KeyboardList, { activateRow } from "@/components/shortcuts/keyboard-list"
 import { useShortcut } from "@/components/shortcuts/shortcuts-provider";
 import { closeFollowUpAction } from "@/app/(crm)/capture/actions";
 import type { WaitingApproval } from "@/lib/crm/action-needed";
+import type { CallChangeItem } from "@/lib/crm/call-changes";
 import type { MetPerson } from "@/lib/crm/calendar";
 import type { CaptureAction, CaptureOutcome } from "@/lib/crm/capture-actions";
 import type { DismissedImport, UnfiledImport } from "@/lib/crm/conversations";
@@ -62,6 +64,7 @@ export type CaptureData = {
   nudges: WaitingNudge[];
   reminders: WaitingReminder[];
   calls: FollowUpSuggestion[];
+  changes: CallChangeItem[];
   replies: WaitingReply[];
   emails: UnknownEmail[];
   notShown: SkippedEmail[];
@@ -133,6 +136,7 @@ export default function CaptureScreen({
   const { showToast, dismissToast } = useComposer();
   const setCaptureCleared = useCompaniesStore((state) => state.setCaptureCleared);
   const clearFollowUp = useMeetingBriefs((state) => state.clearFollowUp);
+  const markChange = useMeetingBriefs((state) => state.markChange);
   const setCaptureLive = useCompaniesStore((state) => state.setCaptureLive);
   const [filter, setFilter] = useState<Filter>("all");
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
@@ -184,6 +188,11 @@ export default function CaptureScreen({
           }}
         />
       ),
+    })),
+    ...data.changes.map((item) => ({
+      id: `change:${item.id}`,
+      section: "followUps" as const,
+      node: <ChangeItem key={item.id} item={item} now={now} clearId={`change:${item.id}`} />,
     })),
     ...data.replies.map((item) => ({
       id: `reply:${item.key}`,
@@ -334,6 +343,7 @@ export default function CaptureScreen({
         if (filing !== null) dismissToast(filing);
         filed(outcome, item.action);
         if (item.action.kind === "call-dismiss") clearFollowUp(item.action.id);
+        if (item.action.kind === "change-accept" || item.action.kind === "change-dismiss") markChange(item.action.id, item.action.kind === "change-accept" ? "saved" : "dismissed");
         acted(item.id, false);
         router.refresh();
       })
@@ -345,6 +355,7 @@ export default function CaptureScreen({
           return;
         }
         show(item.id);
+        if (item.action.kind === "change-accept") router.refresh();
         showToast({ message: error.message, tone: "alert" });
       });
   }

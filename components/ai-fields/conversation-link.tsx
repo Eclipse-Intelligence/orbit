@@ -20,10 +20,10 @@ function focusOf(answer: AiAnswer | undefined): SourceFocus | null {
   return answer && activityId && answer.reason ? { activityId, quote: answer.reason, fieldId: answer.fieldId } : null;
 }
 
-export function AnswerFocusProvider({ answers, timeline, children }: { answers: AiAnswer[]; timeline: { id: string }[]; children: ReactNode }) {
+export function AnswerFocusProvider({ answers, said = null, timeline, children }: { answers: AiAnswer[]; said?: SourceFocus | null; timeline: { id: string }[]; children: ReactNode }) {
   const asked = useSearchParams().get("answer");
   const [initial] = useState(() => {
-    const focus = focusOf(answers.find((answer) => answer.fieldId === asked));
+    const focus = said ?? focusOf(answers.find((answer) => answer.fieldId === asked));
     return focus && timeline.some((activity) => activity.id === focus.activityId) ? focus : null;
   });
   return (

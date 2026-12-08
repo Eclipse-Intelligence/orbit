@@ -865,17 +865,19 @@ export async function undoTaskEvents(actor: Actor, taskId: string, eventIds: str
   return withActor(actor, (db) => undoTaskEventsInDb(db, actor, taskId, eventIds, provenance));
 }
 
+export async function undoAuditEventInDb(db: Db, actor: Actor, auditEventId: string, provenance: Provenance) {
+  const target = isUuid(auditEventId) ? await readEvent(db, actor.workspaceId, auditEventId) : null;
+  await lockUndo(db, actor, target && isEntity(target.entity_type) ? target.entity_type : null, target?.entity_id ?? null, [auditEventId]);
+  const { event, described, ids } = await describeAction(db, actor, auditEventId, provenance);
+  if (!described.plan.ok) throw new CrmError("cannot_undo", described.plan.reason, 409);
+  await described.plan.run();
+  if (ids.length > 1) return { undone: event.id, entityType: event.entity_type, entityId: event.entity_id, summary: described.summary, restored: described.plan.restores };
+  await recordAudit(db, actor, `${event.entity_type}.undone`, event.entity_type, event.entity_id, provenance, { undoes: event.id, undoneEventType: event.event_type, restored: described.plan.restores });
+  return { undone: event.id, entityType: event.entity_type, entityId: event.entity_id, summary: described.summary, restored: described.plan.restores };
+}
+
 export async function undoAuditEvent(actor: Actor, auditEventId: string, provenance: Provenance) {
-  return withActor(actor, async (db) => {
-    const target = isUuid(auditEventId) ? await readEvent(db, actor.workspaceId, auditEventId) : null;
-    await lockUndo(db, actor, target && isEntity(target.entity_type) ? target.entity_type : null, target?.entity_id ?? null, [auditEventId]);
-    const { event, described, ids } = await describeAction(db, actor, auditEventId, provenance);
-    if (!described.plan.ok) throw new CrmError("cannot_undo", described.plan.reason, 409);
-    await described.plan.run();
-    if (ids.length > 1) return { undone: event.id, entityType: event.entity_type, entityId: event.entity_id, summary: described.summary, restored: described.plan.restores };
-    await recordAudit(db, actor, `${event.entity_type}.undone`, event.entity_type, event.entity_id, provenance, { undoes: event.id, undoneEventType: event.event_type, restored: described.plan.restores });
-    return { undone: event.id, entityType: event.entity_type, entityId: event.entity_id, summary: described.summary, restored: described.plan.restores };
-  });
+  return withActor(actor, (db) => undoAuditEventInDb(db, actor, auditEventId, provenance));
 }
 
 export async function listRecentChanges(actor: Actor, options: { limit?: number; entityType?: string } = {}): Promise<RecentChange[]> {

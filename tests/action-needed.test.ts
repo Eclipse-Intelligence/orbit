@@ -984,7 +984,7 @@ describe("Capture after review", () => {
         .sort(),
       ["approvals", "followUps", "replies", "toFile", "unreadSections"],
     );
-    assert.deepEqual(Object.keys(result.followUps).sort(), ["calls", "emails", "noReplyYet"]);
+    assert.deepEqual(Object.keys(result.followUps).sort(), ["calls", "changes", "emails", "noReplyYet"]);
     assert.deepEqual(Object.keys(result.toFile).sort(), ["conversations", "emails", "notShown", "peopleMet", "personalOrCollectionsEmails"]);
     assert.deepEqual(result.unreadSections, []);
     assert.ok(Array.isArray(result.replies));

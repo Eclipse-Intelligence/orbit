@@ -1,3 +1,4 @@
+import { callChangesInDb } from "@/lib/crm/call-changes";
 import { listThread } from "@/lib/crm/chat";
 import { isChatKind } from "@/lib/chat/types";
 import { CrmError } from "@/lib/crm/errors";
@@ -447,6 +448,12 @@ async function captureItem(db: Db, actor: UserActor, value: string) {
     if (!row) return null;
     const when = londonWhen(row.call_at);
     return `suggested follow-up email after a call${when ? ` on ${when}` : ""} to ${quoted(row.to, "someone")}, subject ${quoted(row.subject, "(no subject)")}`;
+  }
+  if (kind === "change" && isUuid(id)) {
+    const change = (await callChangesInDb(db, actor, { id }))[0];
+    return change
+      ? `suggested change from ${quoted(change.title, "a call")} to the opportunity ${quoted(change.opportunityName, "Untitled")} [opportunity id ${change.opportunityId}], ${change.field.toLowerCase()} from ${quoted(change.from, "Blank")} to ${quoted(change.to, "Blank")}`
+      : null;
   }
   if (kind === "import" && isUuid(id)) {
     const result = await db.query<{ title: string | null; source: string; occurred_at: Date | null }>(
