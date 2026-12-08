@@ -34,6 +34,8 @@ import {
 import { eclipseAvailable } from "@/lib/assistant/eclipse-scope";
 import { ownText } from "@/lib/assistant/web-gate";
 import { linearHere } from "@/lib/crm/linear-connection";
+import { clickupHere } from "@/lib/crm/clickup-projects";
+import type { CardPlan } from "@/lib/assistant/clickup-tools";
 import { listMcpServers } from "@/lib/mcp/servers";
 import { brandOrEmpty } from "@/lib/crm/brand";
 import type { DocApproval } from "@/lib/assistant/docs";
@@ -107,6 +109,8 @@ export type AssistantAction = {
   chose?: "send";
   startedAt?: string;
   diff?: DocDiffLine[];
+  plan?: CardPlan;
+  link?: { label: string; href: string };
   docId?: string;
   unattended?: boolean;
   approval?: DocApproval;
@@ -708,6 +712,8 @@ const CROSS_BRAND_NOUNS: Record<string, string> = {
   remember: "note",
   eclipse_action: "Eclipse action",
   linear_create_issue: "issue",
+  create_clickup_project: "project",
+  update_clickup_project: "project",
   team_chat: "message",
   post_task_discussion: "message",
 };
@@ -814,7 +820,7 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
     steady = false;
     return value;
   };
-  const [links, about, colleagues, brief, briefChat, focus, brand, workspaces, eclipse, linear, mcpServers] = await Promise.all([
+  const [links, about, colleagues, brief, briefChat, focus, brand, workspaces, eclipse, linear, clickup, mcpServers] = await Promise.all([
     userLinks(actor).catch(fallback(null)),
     getPersonalContext(actor).catch(fallback(null)),
     getColleagues(actor).catch(fallback([])),
@@ -841,6 +847,7 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
       },
     }),
     linearHere(actor).catch(fallback(false)),
+    clickupHere(actor).catch(fallback(false)),
     listMcpServers(actor)
       .then((list) => list.map((server) => server.name))
       .catch(fallback<string[]>([])),
@@ -849,10 +856,10 @@ export async function promptFor(actor: UserActor, conversation: ConversationRow,
   const learned = await memoryBriefing(actor, { focus }).catch(() => "");
   const shown = options.headless ? [] : workspaces;
   return {
-    system: systemPrompt(actor, { links, about: aboutYouSection(about, colleagues), brand, workspaces: shown, sections: { eclipse, linear, mcpServers } }),
+    system: systemPrompt(actor, { links, about: aboutYouSection(about, colleagues), brand, workspaces: shown, sections: { eclipse, linear, clickup, mcpServers } }),
     learned,
     briefReady: Boolean(brief) && !briefChat,
-    tools: { multiWorkspace: shown.length > 1, eclipse, linear, mcp: mcpServers.length > 0 } satisfies ToolOptions,
+    tools: { multiWorkspace: shown.length > 1, eclipse, linear, clickup, mcp: mcpServers.length > 0 } satisfies ToolOptions,
     steady,
   };
 }
@@ -912,7 +919,7 @@ async function runCompanionTurn(
     },
     {
       agentMailId: headless?.agentMailId ?? null,
-      switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, mcp: prompt.tools.mcp === true },
+      switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, clickup: prompt.tools.clickup === true, mcp: prompt.tools.mcp === true },
     },
   ).catch((error) => {
     if (error instanceof StoppedConversation) return null;
@@ -1011,7 +1018,7 @@ export async function taskRunJob(actor: UserActor, conversation: ConversationRow
     },
     options: {
       taskRun: true,
-      switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, mcp: prompt.tools.mcp === true },
+      switches: { multiWorkspace: prompt.tools.multiWorkspace === true, eclipse: prompt.tools.eclipse === true, linear: prompt.tools.linear === true, clickup: prompt.tools.clickup === true, mcp: prompt.tools.mcp === true },
     },
   };
 }

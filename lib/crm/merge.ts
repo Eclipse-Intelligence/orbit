@@ -37,6 +37,7 @@ const COMPANY_FILLS: Fill<Company>[] = [
   { field: "source", columns: ["source"] },
   { field: "sourceReference", columns: ["source_reference"] },
   { field: "health", columns: ["health", "health_reason", "health_at", "health_activity_id"] },
+  { field: "clickupFolderId", columns: ["clickup_folder_id", "clickup_folder_name"] },
 ];
 
 const CONTACT_FILLS: Fill<Contact>[] = [

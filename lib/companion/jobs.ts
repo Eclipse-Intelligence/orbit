@@ -207,9 +207,9 @@ export async function expireStaleConversationJobs(actor: UserActor, conversation
   if (stale) await expireStaleJobs(actor);
 }
 
-export type JobSwitches = { multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; mcp?: boolean };
+export type JobSwitches = { multiWorkspace?: boolean; eclipse?: boolean; linear?: boolean; clickup?: boolean; mcp?: boolean };
 
-const NO_SWITCHES: JobSwitches = { multiWorkspace: false, eclipse: false, linear: false, mcp: false };
+const NO_SWITCHES: JobSwitches = { multiWorkspace: false, eclipse: false, linear: false, clickup: false, mcp: false };
 
 export async function cancelConversationJobs(db: Db, conversationId: string) {
   await lockConversation(db, conversationId);
@@ -592,6 +592,7 @@ export async function runCompanionTool(auth: AuthenticatedCompanion, jobId: stri
     multiWorkspace: switches.multiWorkspace === true,
     eclipse: switches.eclipse === true,
     linear: switches.linear === true,
+    clickup: switches.clickup === true,
     mcp: switches.mcp === true,
   })) as Record<string, unknown> | null;
   return { content: toolJson(output), isError: Boolean(output && typeof output === "object" && "error" in output) };

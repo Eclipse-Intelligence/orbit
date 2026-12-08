@@ -71,6 +71,8 @@ export const EMAIL_POLICY: Record<string, EmailRule> = {
   decide_workflow_approval: CONTACTS_SOMEONE,
   linear_create_issue: CONTACTS_SOMEONE,
   linear_update_issue: CONTACTS_SOMEONE,
+  create_clickup_project: ACTS_ELSEWHERE,
+  update_clickup_project: ACTS_ELSEWHERE,
   mail_action: (args) => strings(args.senders).length > 0 || !MAIL_ACTIONS_WITHOUT_CONFIRM.has(text(args.action)),
   update_proposal: (args) => blockLinks(args.blocks).length > 0,
 

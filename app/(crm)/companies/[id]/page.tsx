@@ -8,6 +8,7 @@ import { getCompanyFit } from "@/lib/enrichment/web-checks";
 import { getMeetings } from "@/lib/crm/calendar";
 import { withMeetingBriefs } from "@/lib/crm/meeting-brief-store";
 import { getClickUpPicker } from "@/lib/crm/clickup";
+import { projectTeamId } from "@/lib/crm/clickup-projects";
 import { listMembers } from "@/lib/crm/companies";
 import { CrmError } from "@/lib/crm/errors";
 import { getMailbox } from "@/lib/crm/inbox";
@@ -54,7 +55,7 @@ export default async function CompanyPage({
   if (!user) redirect("/login");
   if (!context) notFound();
 
-  const [members, mailbox, clickup, meetings, tags, workflows, proposals, knowledge, fit, ai, moveTargets, reads] = await Promise.all([
+  const [members, mailbox, clickup, meetings, tags, workflows, proposals, knowledge, fit, ai, moveTargets, reads, clickupTeamId] = await Promise.all([
     listMembers(user),
     getMailbox(user),
     getClickUpPicker(user),
@@ -73,6 +74,7 @@ export default async function CompanyPage({
     }),
     getMoveTargets(user),
     timelineReads(user, context.timeline),
+    projectTeamId(user),
   ]);
   resumeStale(user, knowledge);
   scheduleCallBackfill(user, context.company.id);
@@ -91,6 +93,7 @@ export default async function CompanyPage({
       members={members}
       mailboxConnected={mailbox?.status === "connected"}
       clickup={clickup}
+      clickupTeamId={clickupTeamId}
       meetings={meetings}
       workflows={workflows}
       proposals={proposals}

@@ -32,6 +32,7 @@ import {
   type MessageRow,
 } from "@/lib/assistant/chat";
 import { approvalFor, docRefusalForCard, editsWithoutApproval } from "@/lib/assistant/docs";
+import { clickupCardLink } from "@/lib/assistant/clickup-tools";
 import { needsEmailConfirm, docIdsIn } from "@/lib/assistant/email-policy";
 import { chatFileNote, companionFiles, visibleDiscussionFiles } from "@/lib/assistant/files";
 import type { ToolCall } from "@/lib/assistant/types";
@@ -645,6 +646,7 @@ async function runOrbitWrite(actor: UserActor, input: { call: ToolCall; card: As
     fence: input.fence,
   })) as Record<string, unknown> | null;
   const failed = Boolean(output && typeof output === "object" && "error" in output);
+  const link = clickupCardLink(chosen?.tool ?? call.function.name, withoutMarkers(output));
   const content = toolJson({
     ...(input.unattended || input.automatic ? {} : { approved: approvalNote(new Date()) }),
     ...(output && typeof output === "object" && !Array.isArray(output) ? output : { result: output }),
@@ -656,6 +658,7 @@ async function runOrbitWrite(actor: UserActor, input: { call: ToolCall; card: As
     patch: {
       status: (failed ? "failed" : "done") as AssistantAction["status"],
       result: failed ? docRefusalForCard(String((output as { error: unknown }).error)) : null,
+      ...(link ? { link } : {}),
       ...(chosen && !failed ? { chose: chosen.key, title: chosen.title(card.title), lines: chosen.lines(card.lines) } : {}),
     },
   };
@@ -831,7 +834,7 @@ async function orbitPermission(
   if (!findTool(name)) return { decision: { behavior: "deny", message: toolJson({ error: `There is no tool called ${name}.` }) } };
   const call: ToolCall = { id: permission.toolUseId, type: "function", function: { name, arguments: JSON.stringify(permission.input) } };
   if (!isWriteCall(name, permission.input)) return { decision: { behavior: "allow" } };
-  const switches = { multiWorkspace: job.switches?.multiWorkspace === true, eclipse: job.switches?.eclipse === true, linear: job.switches?.linear === true, mcp: job.switches?.mcp === true };
+  const switches = { multiWorkspace: job.switches?.multiWorkspace === true, eclipse: job.switches?.eclipse === true, linear: job.switches?.linear === true, clickup: job.switches?.clickup === true, mcp: job.switches?.mcp === true };
   const refused = (await refusedWrites(actor, [call], switches)).get(call.id);
   if (refused) return { decision: { behavior: "deny", message: toolJson(refused) } };
   const runTask = job.task_run ? await runTaskOf(actor, conversationId) : null;

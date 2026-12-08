@@ -37,6 +37,7 @@ import { unarchiveCompaniesAction } from "@/app/(crm)/bulk";
 import InlineField from "@/components/crm/inline-field";
 import ExternalIcon from "@/public/assets/images/booking/external.svg";
 import { formatDate, lifecycleLabel } from "@/lib/companies";
+import ClickUpProjectField from "@/components/companies/detail/clickup-project-field";
 import CompanyHealth from "@/components/companies/detail/company-health";
 import LifecyclePicker from "@/components/companies/lifecycle-picker";
 import type { MeetingsSummary } from "@/lib/crm/calendar";
@@ -48,6 +49,7 @@ import type { CompanyFit } from "@/lib/enrichment/web-checks";
 import RecordAiFields from "@/components/ai-fields/record-ai-fields";
 import { AnswerFocusProvider } from "@/components/ai-fields/conversation-link";
 import type { AiAnswer, AiField } from "@/lib/ai-fields/types";
+import { clickupFolderUrl } from "@/lib/clickup-url";
 import { cn } from "@/lib/utils";
 
 function OpenLink({ href, label }: { href: string; label: string }) {
@@ -80,6 +82,7 @@ export default function CompanyRecord({
   members,
   mailboxConnected,
   clickup,
+  clickupTeamId = null,
   meetings,
   tags,
   enrichment,
@@ -97,6 +100,7 @@ export default function CompanyRecord({
   members: Member[];
   mailboxConnected: boolean;
   clickup: ClickUpPicker | null;
+  clickupTeamId?: string | null;
   meetings: MeetingsSummary | null;
   tags: TagCount[];
   enrichment: EnrichmentAvailability;
@@ -395,6 +399,13 @@ export default function CompanyRecord({
                       onSave={(value) => patch({ ownerId: value || null })}
                     />
                     <InlineField label="Source" value={company.source ?? ""} onSave={(value) => patch({ source: value || null })} />
+                    {clickupTeamId && !archived && (
+                      <ClickUpProjectField
+                        company={company}
+                        url={company.clickupFolderId ? clickupFolderUrl(clickupTeamId, company.clickupFolderId) : null}
+                        onSaved={saved}
+                      />
+                    )}
                   </DetailList>
                   {enrichment.company && (company.domain || company.website) && !company.archivedAt && (
                     <CompanyEnrichButton companyId={company.id} enrichedAt={company.enrichedAt} />
