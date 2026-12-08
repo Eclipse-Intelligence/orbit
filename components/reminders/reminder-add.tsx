@@ -83,6 +83,23 @@ const ReminderAdd = forwardRef<ReminderAddHandle, AddProps>(function ReminderAdd
     field.current?.focus({ preventScroll: true });
   }
 
+  const latestSubmit = useRef(submit);
+  useEffect(() => {
+    latestSubmit.current = submit;
+  });
+  useEffect(() => {
+    const node = field.current;
+    if (!node) return;
+    const onBeforeInput = (event: InputEvent) => {
+      const lineBreak = event.inputType === "insertLineBreak" || event.inputType === "insertParagraph" || (event.inputType === "insertText" && event.data === "\n");
+      if (!lineBreak || !window.matchMedia("(pointer: coarse)").matches) return;
+      event.preventDefault();
+      void latestSubmit.current();
+    };
+    node.addEventListener("beforeinput", onBeforeInput);
+    return () => node.removeEventListener("beforeinput", onBeforeInput);
+  }, []);
+
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Backspace" && !event.metaKey && !event.altKey && !event.ctrlKey && reading.phrase) {
@@ -206,6 +223,18 @@ const ReminderAdd = forwardRef<ReminderAddHandle, AddProps>(function ReminderAdd
             </>
           )}
           {text.trim() && <span className="caption-style text-faint ml-auto [@media(pointer:coarse)]:hidden">Enter to add</span>}
+          {text.trim() && (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy || !reading.title.trim()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void submit()}
+              className="hit ml-auto hidden [@media(pointer:coarse)]:inline-flex"
+            >
+              Add
+            </Button>
+          )}
         </div>
       )}
       {error && (
