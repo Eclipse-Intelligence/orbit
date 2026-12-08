@@ -241,6 +241,9 @@ function SharePanel({ share, threadKey, viewer, phone }: { share: ThreadShare; t
           aria-autocomplete="list"
           aria-activedescendant={activeId}
           autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           placeholder={candidates === null ? "Loading people…" : nobodyLeft ? "Everyone here is in" : "Add people…"}
           disabled={nobodyLeft}
           onChange={(event) => {

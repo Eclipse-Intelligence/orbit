@@ -99,6 +99,9 @@ export default function AssigneePicker({
             aria-autocomplete="list"
             value={search}
             autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             placeholder="Assign to…"
             onChange={(event) => {
               setSearch(event.target.value);

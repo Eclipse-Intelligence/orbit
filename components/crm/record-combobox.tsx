@@ -182,6 +182,8 @@ export default function RecordCombobox({
             aria-autocomplete="list"
             aria-activedescendant={active ? `${listId}-${active.key}` : undefined}
             autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
             autoFocus={autoFocus}
             value={text}
             disabled={creating}

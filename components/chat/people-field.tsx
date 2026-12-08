@@ -119,6 +119,9 @@ export default function PeopleField({
           aria-autocomplete="list"
           aria-activedescendant={activeId}
           autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           autoFocus={autoFocus}
           readOnly={full}
           placeholder={selected.length ? "" : "Add people…"}

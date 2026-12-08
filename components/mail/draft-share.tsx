@@ -149,6 +149,9 @@ export default function DraftShare({
                 aria-autocomplete="list"
                 aria-activedescendant={options[active] ? `${listId}-${options[active].id}` : undefined}
                 autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 disabled={busy}
                 placeholder={candidates === null ? "Loading people…" : "Add people…"}
                 onChange={(event) => {
