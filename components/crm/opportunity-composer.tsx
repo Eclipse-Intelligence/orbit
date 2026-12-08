@@ -155,7 +155,7 @@ export default function OpportunityComposer({
         inputRef={contactInput}
         onSubmit={submit}
         onCancel={cancel}
-        className={layout === "row" ? "min-w-0 md:w-[12em] md:flex-none" : "min-w-0"}
+        className={cn("min-w-0", layout === "row" && (board ? "md:w-[16em] md:flex-none" : "md:w-[12em] md:flex-none"))}
       />
       {!board && (
         <>
@@ -203,7 +203,7 @@ export default function OpportunityComposer({
           aria-label="Stage"
           value={chosenStage}
           onChange={(event) => setChosenStage(event.target.value)}
-          className={cn(selectClass, "md:w-[10em] md:flex-none")}
+          className={cn(selectClass, "md:flex-none", board ? "md:w-[11em]" : "md:w-[10em]")}
         >
           {stages.map((stage) => (
             <option key={stage.id} value={stage.id}>
@@ -223,7 +223,7 @@ export default function OpportunityComposer({
         layout === "card" ? "border-line-strong bg-card shrink-0 rounded-lg border p-2" : "px-2.5 py-2.5",
       )}
     >
-      <div className={cn("flex gap-2", layout === "row" ? "flex-col md:flex-row md:flex-wrap md:items-start" : "flex-col")}>
+      <div className={cn("flex gap-2", layout === "row" ? "flex-col md:flex-row md:items-start" : "flex-col", !board && layout === "row" && "md:flex-wrap")}>
         {layout === "row" && (
           <span aria-hidden className="text-subtle hidden h-9 w-5 shrink-0 items-center justify-center md:flex">
             <PlusIcon className="size-3.5" />
