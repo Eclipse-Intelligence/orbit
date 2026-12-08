@@ -152,7 +152,8 @@ function amount(value: string | number) {
 const CURRENCY_WORDS: Record<string, RegExp> = { GBP: /£|\b(pounds?|quid|sterling|gbp)\b/i, USD: /\$|\b(dollars?|bucks|usd)\b/i, EUR: /€|\b(euros?|eur)\b/i };
 
 function anotherCurrency(quote: string, currency: string) {
-  return !CURRENCY_WORDS[currency]?.test(quote) && Object.entries(CURRENCY_WORDS).some(([code, words]) => code !== currency && words.test(quote));
+  const own = CURRENCY_WORDS[currency];
+  return own !== undefined && !own.test(quote) && Object.entries(CURRENCY_WORDS).some(([code, words]) => code !== currency && words.test(quote));
 }
 
 function newValue(entry: z.infer<typeof ENTRY>, item: Offered, stages: Map<string, string>, callDay: string) {

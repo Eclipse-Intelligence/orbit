@@ -416,6 +416,12 @@ describe("every answer is checked", () => {
   it("takes the label off a quote, and needs a few words", async () => {
     assert.equal((await kept([value("4800", `Daniel Price: ${VALUE}`)]))[0].quote, VALUE);
     assert.deepEqual(await kept([value("4800", "eight hundred")]), []);
+    for (const label of ["Speaker 2", "Dan Price", "[00:09] Daniel Price"]) {
+      const spoken = { transcript: `Mark Ridgeon: And the price?\n${label}: ${VALUE}` };
+      assert.equal((await kept([value("4800", `${label}: ${VALUE}`)], spoken))[0].quote, VALUE, label);
+    }
+    const plain = "Four thousand eight hundred for Leeds";
+    assert.equal((await kept([value("4800", plain)], { transcript: `So how much is it?\n${plain}, and one more thing: the start date.` }))[0].quote, plain);
     const colon = "What we agreed is this: four thousand eight hundred for Leeds.";
     assert.equal((await kept([value("4800", colon)], { transcript: `Mark Ridgeon: Go on.\nDaniel Price: ${colon}` }))[0].quote, colon);
     assert.deepEqual(await kept([value("4800", "Mark Ridgeon: Four thousand.")], { transcript: "Daniel Price: How much is it?\nMark Ridgeon: Four thousand.\nDaniel Price: Right." }), [], "our short turn isn't the previous speaker's");

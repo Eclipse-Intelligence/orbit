@@ -36,6 +36,7 @@ export function mayBeOurs(label: string, voices: { names: string[]; own: string[
 }
 
 const LEADING_LABEL = /^["“]?[^:\n]{1,80}:\s+/;
+const LINE_LABEL = /^(?:\[[^\]\n]*\]\s*)?[^:\n]{1,80}:[^\S\n]+/;
 const LABEL_INSIDE = /\n(?:\[[^\]\n]*\]\s*)?[^:\n]{1,80}:\s/;
 
 export function theirWords(transcript: string, quote: string, voices: { names: string[]; own: string[] }) {
@@ -44,8 +45,11 @@ export function theirWords(transcript: string, quote: string, voices: { names: s
   const unlabelled = quoteRange(transcript, spoken) ? spoken : quote.trim().replace(LEADING_LABEL, "");
   const untold = oneMicrophone(transcript);
   for (let from = 0, range = quoteRange(transcript, unlabelled); range; range = quoteRange(transcript.slice(from), unlabelled)) {
-    const start = from + range.start;
+    const found = from + range.start;
+    const line = transcript.lastIndexOf("\n", found - 1) + 1;
     const end = from + range.end;
+    const spokenFrom = untold ? found : line + (LINE_LABEL.exec(transcript.slice(line))?.[0].length ?? 0);
+    const start = spokenFrom < end ? Math.max(found, spokenFrom) : found;
     from = end;
     const said = transcript.slice(start, end + (/^[.?!…]+/.exec(transcript.slice(end))?.[0].length ?? 0)).replace(/\s+/g, " ");
     if (untold) return { quote: said, at: start, who: null };
