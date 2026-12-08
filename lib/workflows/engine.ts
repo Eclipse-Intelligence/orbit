@@ -21,7 +21,7 @@ import { companyHref, contactHref, opportunityHref } from "@/lib/crm/hrefs";
 import { listSenders, sendContactEmail } from "@/lib/crm/inbox";
 import { isSuppressedRefusal } from "@/lib/crm/suppressions";
 import { isUuid } from "@/lib/crm/mutate";
-import { createOpportunity, getOpportunity, listOpportunities, updateOpportunity } from "@/lib/crm/opportunities";
+import { createOpportunity, getOpportunity, listOpportunities, listPipeline, updateOpportunity } from "@/lib/crm/opportunities";
 import { scopesForRole } from "@/lib/crm/scopes";
 import { getTask } from "@/lib/crm/tasks";
 import { listProducts } from "@/lib/proposals/catalogue";
@@ -520,6 +520,15 @@ async function buildContext(actor: UserActor, trigger: Trigger, event: RunEvent)
 
 function ownTask(task: { ownerId: string | null; createdByUserId: string | null }, userId: string) {
   return task.ownerId === userId || (task.ownerId === null && task.createdByUserId === userId);
+}
+
+async function cardToMove(actor: UserActor, board: Awaited<ReturnType<typeof listPipeline>>, companyId: string, stageId: string | null) {
+  const query = { pipelineId: board.id, companyId, limit: 1 };
+  if (board.kind === "board") return (await listOpportunities(actor, query)).data[0];
+  const open = (await listOpportunities(actor, { ...query, status: "open" })).data[0];
+  const target = board.stages.find((stage) => stage.id === stageId);
+  if (open || !(target?.isWon || target?.isLost)) return open;
+  return (await listOpportunities(actor, query)).data[0];
 }
 
 async function openTasksBeside(actor: UserActor, task: { id: string; companyId: string | null; contactId: string | null; opportunityId: string | null }) {
@@ -1585,7 +1594,8 @@ async function runStepAction(ctx: Ctx, step: Step): Promise<StepResult> {
       const boardId = str(config.boardId);
       const stageId = str(config.stageId) || null;
       if (!isUuid(boardId)) throw new CrmError("invalid_input", "Choose a board.", 400);
-      const existing = (await listOpportunities(ctx.actor, { pipelineId: boardId, companyId, limit: 1 })).data[0];
+      const board = await listPipeline(ctx.actor, boardId);
+      const existing = await cardToMove(ctx.actor, board, companyId, stageId);
       if (existing) {
         if (stageId && existing.stageId !== stageId) {
           const moved = await updateOpportunity(ctx.actor, existing.id, { stageId }, { provenance: provenance(ctx, step) });
@@ -1594,10 +1604,12 @@ async function runStepAction(ctx: Ctx, step: Step): Promise<StepResult> {
         return { kind: "next", output: { cardId: existing.id, stage: existing.stageName, moved: false } };
       }
       const contact = ctx.vars.contact as { id?: string; companyId?: string | null } | undefined;
+      const name = [config.name, "{{company.name}}"].map((template) => render(template, ctx.vars).replace(/\s+/g, " ").trim().slice(0, 200)).find(Boolean);
       const created = await createOpportunity(
         ctx.actor,
         {
           companyId,
+          ...(board.kind === "board" ? {} : { name }),
           pipelineId: boardId,
           ...(stageId ? { stageId } : {}),
           primaryContactId: contact?.id && contact.companyId === companyId ? contact.id : null,
