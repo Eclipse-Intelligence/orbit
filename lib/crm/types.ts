@@ -360,6 +360,7 @@ export type OpportunityListQuery = {
   mine?: boolean;
   tag?: string;
   closing?: boolean;
+  needsDetails?: boolean;
   includeArchived?: boolean;
   order?: "recent" | "board";
   sort?: OpportunitySort;

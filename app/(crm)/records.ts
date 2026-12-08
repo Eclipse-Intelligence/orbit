@@ -225,6 +225,7 @@ export async function addOpportunityInlineAction(input: {
   primaryContactId: string | null;
   name?: string;
   value?: string;
+  expectedCloseDate?: string;
 }): Promise<{ opportunity?: Opportunity; error?: string }> {
   const user = await requireUser();
   try {
@@ -237,6 +238,7 @@ export async function addOpportunityInlineAction(input: {
         primaryContactId: input.primaryContactId,
         ...(input.name?.trim() ? { name: input.name.trim() } : {}),
         ...(input.value?.trim() ? { value: input.value.trim() } : {}),
+        ...(input.expectedCloseDate ? { expectedCloseDate: input.expectedCloseDate } : {}),
       },
       { provenance: { operation: "create_opportunity", source: "web" } },
     );

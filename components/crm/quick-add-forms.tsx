@@ -10,6 +10,7 @@ import {
 } from "react";
 import Link from "next/link";
 import Button from "@/components/_ui/button";
+import { DatePicker } from "@/components/_ui/date-picker";
 import { DialogClose, DialogFooter, DialogHeader, DialogTitle } from "@/components/_ui/dialog";
 import Field from "@/components/_ui/field";
 import { Input } from "@/components/_ui/input";
@@ -339,7 +340,7 @@ export function QuickCompanyForm({ setup, viewerId, onDone }: FormProps) {
   );
 }
 
-const OPPORTUNITY_FIELDS = ["name", "companyId", "stageId", "value", "currency", "primaryContactId"];
+const OPPORTUNITY_FIELDS = ["name", "companyId", "stageId", "value", "currency", "expectedCloseDate", "primaryContactId"];
 
 export function QuickOpportunityForm({ prefill, setup, onDone }: FormProps) {
   const [state, action, pending] = useActionState(saveOpportunityAction, {} as RecordActionState);
@@ -424,6 +425,9 @@ export function QuickOpportunityForm({ prefill, setup, onDone }: FormProps) {
           />
         </Field>
       </div>
+      <Field label="Close date" htmlFor="quick-opportunity-close-date" error={error("expectedCloseDate")}>
+        <DatePicker id="quick-opportunity-close-date" name="expectedCloseDate" />
+      </Field>
       <LinkField
         id="quick-opportunity-contact"
         label="Contact"

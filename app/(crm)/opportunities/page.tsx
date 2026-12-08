@@ -66,7 +66,12 @@ export default async function OpportunitiesPage({
       totals={totals}
       taskCounts={taskCounts}
       tags={tags}
-      filters={{ mine: Boolean(filters.mine), tag: filters.tag ?? "", closing: Boolean(filters.closing) }}
+      filters={{
+        mine: Boolean(filters.mine),
+        tag: filters.tag ?? "",
+        closing: Boolean(filters.closing),
+        needsDetails: Boolean(filters.needsDetails),
+      }}
       total={listed.total}
       page={page}
       query={filters.query ?? ""}

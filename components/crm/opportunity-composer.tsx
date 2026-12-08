@@ -3,10 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import { DatePicker } from "@/components/_ui/date-picker";
 import RecordCombobox from "@/components/crm/record-combobox";
 import type { PickedRecord } from "@/components/crm/record-picker";
 import { addOpportunityInlineAction } from "@/app/(crm)/records";
 import type { Board, PipelineStage } from "@/lib/crm/types";
+import { formatDateLabel } from "@/lib/date-input";
 import { cn } from "@/lib/utils";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
 import { selectClass } from "@/components/_ui/field-styles";
@@ -37,6 +39,7 @@ export default function OpportunityComposer({
   const [contact, setContact] = useState<PickedRecord | null>(null);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
+  const [closeDate, setCloseDate] = useState("");
   const [chosenStage, setChosenStage] = useState(stageId ?? openStages[0]?.id ?? stages[0]?.id ?? "");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -44,7 +47,7 @@ export default function OpportunityComposer({
   const root = useRef<HTMLDivElement>(null);
   const companyInput = useRef<HTMLInputElement>(null);
   const contactInput = useRef<HTMLInputElement>(null);
-  const empty = !company && !contact && !name && !value;
+  const empty = !company && !contact && !name && !value && !closeDate;
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -93,7 +96,7 @@ export default function OpportunityComposer({
       pipelineId: board?.id ?? null,
       stageId: chosenStage || null,
       primaryContactId: contact?.id ?? null,
-      ...(board ? {} : { name: name.trim() || company.name, value }),
+      ...(board ? {} : { name: name.trim() || company.name, value, expectedCloseDate: closeDate }),
     });
     setPending(false);
     if (result.error) {
@@ -105,6 +108,7 @@ export default function OpportunityComposer({
     setContact(null);
     setName("");
     setValue("");
+    setCloseDate("");
     router.refresh();
     window.requestAnimationFrame(() => companyInput.current?.focus({ preventScroll: true }));
   }
@@ -114,6 +118,7 @@ export default function OpportunityComposer({
     setContact(null);
     setName("");
     setValue("");
+    setCloseDate("");
     setError(null);
     if (onClose) onClose();
     else companyInput.current?.blur();
@@ -150,7 +155,7 @@ export default function OpportunityComposer({
         inputRef={contactInput}
         onSubmit={submit}
         onCancel={cancel}
-        className={layout === "row" ? "min-w-0 md:w-[16em] md:flex-none" : "min-w-0"}
+        className={cn("min-w-0", layout === "row" && (board ? "md:w-[16em] md:flex-none" : "md:w-[12em] md:flex-none"))}
       />
       {!board && (
         <>
@@ -166,7 +171,7 @@ export default function OpportunityComposer({
               }
               if (event.key === "Escape") cancel();
             }}
-            className={cn(FIELD_CLASS, layout === "row" && "md:w-[12em] md:flex-none")}
+            className={cn(FIELD_CLASS, layout === "row" && "md:w-[11em] md:flex-none")}
           />
           <input
             aria-label="Value"
@@ -183,6 +188,14 @@ export default function OpportunityComposer({
             }}
             className={cn(FIELD_CLASS, layout === "row" && "md:w-[7em] md:flex-none")}
           />
+          <DatePicker
+            id={`${id}-close-date`}
+            aria-label={closeDate ? `Close date, ${formatDateLabel(closeDate)}` : "Close date"}
+            placeholder="Close date"
+            value={closeDate}
+            onChange={setCloseDate}
+            className={cn("border-line-strong bg-secondary", layout === "row" && "md:w-[11em] md:flex-none")}
+          />
         </>
       )}
       {layout === "row" && (
@@ -190,7 +203,7 @@ export default function OpportunityComposer({
           aria-label="Stage"
           value={chosenStage}
           onChange={(event) => setChosenStage(event.target.value)}
-          className={cn(selectClass, "md:w-[11em] md:flex-none")}
+          className={cn(selectClass, "md:flex-none", board ? "md:w-[11em]" : "md:w-[10em]")}
         >
           {stages.map((stage) => (
             <option key={stage.id} value={stage.id}>
@@ -210,7 +223,7 @@ export default function OpportunityComposer({
         layout === "card" ? "border-line-strong bg-card shrink-0 rounded-lg border p-2" : "px-2.5 py-2.5",
       )}
     >
-      <div className={cn("flex gap-2", layout === "row" ? "flex-col md:flex-row md:items-start" : "flex-col")}>
+      <div className={cn("flex gap-2", layout === "row" ? "flex-col md:flex-row md:items-start" : "flex-col", !board && layout === "row" && "md:flex-wrap")}>
         {layout === "row" && (
           <span aria-hidden className="text-subtle hidden h-9 w-5 shrink-0 items-center justify-center md:flex">
             <PlusIcon className="size-3.5" />
