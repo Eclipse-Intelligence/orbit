@@ -14,7 +14,7 @@ import { hasScope } from "@/lib/crm/scopes";
 import { aiReady, everyoneInTurn, ON_DEMAND_MS, STEP_MS, taskPrepareSettings, WRITE_MS, type MorningReport, type PassOptions } from "@/lib/crm/task-prepare";
 import type { UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
-import { LlmError } from "@/lib/llm";
+import { LlmError, refusedByGateway } from "@/lib/llm";
 import { mailFullWhen } from "@/lib/mail/format";
 import { mailNotifyLevel } from "@/lib/mail/notify";
 import { isMeetingGuest } from "@/lib/mail/senders";
@@ -74,7 +74,7 @@ async function callsToFollowUpInDb(db: Db, actor: UserActor, now: Date, activity
        and a.occurred_at > $3 and a.occurred_at <= $4 and ($5::uuid is null or a.id = $5)
        and not exists (
          select 1 from crm.follow_up_suggestions s
-         where s.user_id = $1 and (s.activity_id = a.id or (s.source = imp.source and s.external_id = imp.external_id)
+         where s.user_id = $1 and not (s.state = 'failed' and s.attempts = 0) and (s.activity_id = a.id or (s.source = imp.source and s.external_id = imp.external_id)
            or (s.source <> imp.source and s.company_id = co.id and s.call_at between a.occurred_at - ${SAME_CALL} and a.occurred_at + ${SAME_CALL}))
        )
        and exists (select 1 ${SALES})
@@ -145,10 +145,16 @@ async function claim(actor: UserActor, activityId: string, now: Date): Promise<{
     ]);
     if (emailed.rows[0].emailed) return null;
     const voice = await emailVoiceInDb(db, actor);
+    const refused = await db.query<{ id: string }>(
+      "select id from crm.follow_up_suggestions where user_id = $1 and state = 'failed' and attempts = 0 and (activity_id = $2 or (source = $3 and external_id = $4)) limit 1",
+      [actor.userId, activityId, call.source, call.external_id],
+    );
     const inserted = await db.query<{ id: string }>(
-      `insert into crm.follow_up_suggestions (workspace_id, user_id, activity_id, company_id, contact_id, source, external_id, call_at, person_name, person_email, recipients, state, attempts, error)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, 'failed', 1, $12)
-       on conflict do nothing returning id`,
+      `insert into crm.follow_up_suggestions (id, workspace_id, user_id, activity_id, company_id, contact_id, source, external_id, call_at, person_name, person_email, recipients, state, attempts, error)
+       values (coalesce($13::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, 'failed', 1, $12)
+       on conflict (id) do update set workspace_id = excluded.workspace_id, activity_id = excluded.activity_id, company_id = excluded.company_id, contact_id = excluded.contact_id,
+         call_at = excluded.call_at, person_name = excluded.person_name, person_email = excluded.person_email, recipients = excluded.recipients, attempts = 1, error = excluded.error, updated_at = now()
+       returning id`,
       [
         actor.workspaceId,
         actor.userId,
@@ -162,6 +168,7 @@ async function claim(actor: UserActor, activityId: string, now: Date): Promise<{
         to[0].address,
         JSON.stringify(to.map(({ name, address }) => ({ name, address }))),
         UNFINISHED,
+        refused.rows[0]?.id ?? null,
       ],
     );
     return inserted.rows[0] ? { call, claimed: { id: inserted.rows[0].id, to, linked, voice } } : null;
@@ -236,7 +243,7 @@ async function store(actor: UserActor, id: string, draft: { subject: string; bod
 
 async function noteFailure(actor: UserActor, id: string, error: unknown) {
   const message = (error instanceof Error ? error.message : "The draft failed.").slice(0, 500);
-  await withActor(actor, (db) => db.query("update crm.follow_up_suggestions set error = $2, updated_at = now() where id = $1 and state = 'failed'", [id, message])).catch(() => undefined);
+  await withActor(actor, (db) => db.query("update crm.follow_up_suggestions set error = $2, attempts = $3, updated_at = now() where id = $1 and state = 'failed'", [id, message, refusedByGateway(error) ? 0 : 1])).catch(() => undefined);
 }
 
 async function announce(actor: UserActor, call: Call, claimed: Claimed, send?: PushSender) {

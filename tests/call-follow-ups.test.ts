@@ -233,7 +233,7 @@ describe("which calls get a follow-up", () => {
 describe("one model call for each call", () => {
   it("never drafts again after a failure, a crash or a dismissal", async () => {
     const failed = await seedCall();
-    const first = await run([owner], model(DRAFT, { status: 500 }));
+    const first = await run([owner], model(DRAFT, { status: 400 }));
     assert.deepEqual([first.failed, first.prompts.length], [1, 1]);
     assert.equal((await row(failed.activity)).attempts, 1);
     assert.equal((await run()).prompts.length, 0);
@@ -287,8 +287,21 @@ describe("one model call for each call", () => {
   it("stops after the provider fails, so an outage doesn't use up every call", async () => {
     await seedCall();
     await seedCall();
-    assert.equal((await run([owner], model(DRAFT, { status: 500 }))).prompts.length, 1);
+    assert.equal((await run([owner], model(DRAFT, { status: 504 }))).prompts.length, 1);
     assert.equal((await run()).prepared, 1);
+  });
+
+  it("tries again only when the provider refused the request, then drafts once", async () => {
+    const call = await seedCall();
+    for (const status of [503, 429, 401]) {
+      assert.equal((await run([owner], model(DRAFT, { status }))).prompts.length, 1, String(status));
+      assert.deepEqual([(await row(call.activity)).state, (await row(call.activity)).attempts], ["failed", 0]);
+      assert.equal((await listFollowUps(owner)).length, 0);
+    }
+    await Promise.all([run(), run()]);
+    assert.ok(await drafted(call));
+    assert.equal((await sql("select 1 from crm.follow_up_suggestions where user_id = $1", [owner.userId])).length, 1);
+    assert.equal((await run()).prompts.length, 0);
   });
 
   it("follows the switch and stops without time", async () => {

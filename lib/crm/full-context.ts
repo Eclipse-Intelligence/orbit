@@ -14,7 +14,7 @@ import type { Db } from "@/lib/db/pool";
 import { parseDailyEntries } from "@/lib/docs/daily";
 import { dailyHref, docHref } from "@/lib/docs/types";
 import { visibleMemorySql } from "@/lib/learning/memories";
-import { completeJson, LlmError } from "@/lib/llm";
+import { completeJson, LlmError, refusedByGateway } from "@/lib/llm";
 import { attachmentNotes } from "@/lib/mail/attachment-context";
 import { mailFullWhen, personName, visibleText } from "@/lib/mail/format";
 import type { MailAddress } from "@/lib/mail/types";
@@ -645,6 +645,10 @@ type WholeOptions = { deadline: number; purpose: string; fetchImpl?: typeof fetc
 
 const NOTES_SCHEMA = z.object({ notes: z.string().min(1) });
 
+function partsPaidFor(error: unknown) {
+  return refusedByGateway(error) ? new LlmError((error as LlmError).message, false, (error as LlmError).actionable) : error;
+}
+
 export async function withWholeContext<T>(
   actor: UserActor,
   sections: ContextSection[],
@@ -657,8 +661,13 @@ export async function withWholeContext<T>(
     return await write(await wholeContext(actor, sections, options));
   } catch (error) {
     const refused = error instanceof LlmError && (error.status === 400 || error.status === 413);
-    if (!refused || contextText(sections).length <= smaller) throw error;
-    return write(await wholeContext(actor, sections, { ...options, limit: smaller }));
+    const length = contextText(sections).length;
+    if (!refused || length <= smaller) throw length > limit ? partsPaidFor(error) : error;
+    try {
+      return await write(await wholeContext(actor, sections, { ...options, limit: smaller }));
+    } catch (failure) {
+      throw partsPaidFor(failure);
+    }
   }
 }
 

@@ -26,7 +26,7 @@ import {
 } from "@/lib/crm/task-prepare";
 import type { UserActor } from "@/lib/crm/types";
 import { actorForWorkspace } from "@/lib/crm/workspaces";
-import { completeJson, LlmError } from "@/lib/llm";
+import { completeJson, LlmError, refusedByGateway } from "@/lib/llm";
 import { clean, today } from "@/lib/mail/ai";
 import { mailFullWhen, visibleText } from "@/lib/mail/format";
 import type { BriefContent, BriefPerson, BriefSource, MeetingAfter, MeetingBriefView } from "@/lib/meeting-brief";
@@ -495,8 +495,10 @@ async function store(actor: UserActor, meeting: BriefableMeeting, current: Curre
   return stored.rows[0].prepared_at;
 }
 
-async function release(actor: UserActor, meeting: BriefableMeeting) {
-  await withActor(actor, (db) => db.query("update crm.meeting_briefs set started_at = null where event_id = $1", [meeting.briefId])).catch(() => undefined);
+async function release(actor: UserActor, meeting: BriefableMeeting, untried = false) {
+  await withActor(actor, (db) =>
+    db.query("update crm.meeting_briefs set started_at = null, checked_at = case when $2 then '-infinity' else checked_at end where event_id = $1", [meeting.briefId, untried]),
+  ).catch(() => undefined);
 }
 
 function linkFor(viewer: UserActor, meeting: BriefableMeeting, source: BriefSource): BriefSource {
@@ -633,7 +635,9 @@ export async function prepareUpcomingBriefs(actors: UserActor[], options: RunOpt
     } catch (error) {
       report.failed += 1;
       console.error("Preparing a meeting brief failed", error instanceof Error ? error.message : error);
-      await release(actor, meeting);
+      const refused = refusedByGateway(error);
+      await release(actor, meeting, refused);
+      if (refused) break;
     }
   }
   return report;

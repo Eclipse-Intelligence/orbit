@@ -705,12 +705,20 @@ describe("the automatic run", () => {
   it("tries once, carries on with the next meeting, and leaves Prepare to the person", async () => {
     const id = await event({}, at(14));
     await event({}, at(14, 5));
-    const first = await run(at(13, 30), { status: 500 });
+    const first = await run(at(13, 30), { status: 504 });
     assert.deepEqual([first.failed, first.calls], [2, 2]);
     assert.equal((await run(at(13, 45))).calls, 0);
     const view = await readMeetingBrief(mark, id);
     assert.equal(view.brief, null);
     assert.ok(await prepared(id));
+  });
+
+  it("tries again at the next run when the provider refused the request", async () => {
+    await event({}, at(14));
+    await event({}, at(14, 5));
+    assert.equal((await run(at(13, 25), { status: 503 })).calls, 1);
+    assert.equal((await run(at(13, 40))).prepared, 2);
+    assert.equal((await run(at(13, 50))).calls, 0);
   });
 
   it("still runs when the person's own try failed", async () => {

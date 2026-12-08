@@ -11,7 +11,7 @@ import { taskDetail } from "@/lib/crm/task-detail";
 import { createTask } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
-import { LlmError } from "@/lib/llm";
+import { LlmError, refusedByGateway } from "@/lib/llm";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
 const saved = { key: process.env.LLM_API_KEY, secret: process.env.CRON_SECRET, site: process.env.SITE_URL };
@@ -196,6 +196,21 @@ describe("a context the model refuses", () => {
     assert.equal(result, "written");
     const seen = tried[1] + calls.map((call) => call.messages[1].content).join("\n");
     for (let index = 0; index < 40; index += 1) assert.ok(seen.includes(`Fact ${index}.`));
+  });
+});
+
+describe("a refused request", () => {
+  it("counts as refused only when no part was paid for", async () => {
+    const sections = [{ title: "Calls", items: Array.from({ length: 40 }, (_, index) => `Fact ${index}.`) }];
+    const { fetchImpl } = model(() => ({ notes: "Kept." }));
+    const refusal = (limit: number, status = 503, part = fetchImpl) =>
+      withWholeContext(mark, sections, { deadline: Date.now() + 60_000, purpose: "a brief.", limit, fetchImpl: part }, async () => {
+        throw new LlmError("Refused", true, false, status);
+      }).then(() => assert.fail("it should fail"), (error) => refusedByGateway(error));
+    assert.equal(await refusal(10_000), true);
+    assert.equal(await refusal(200), false);
+    assert.equal(await refusal(200, 503, async () => new Response("busy", { status: 429 })), false);
+    for (const status of [500, 502, 504, 400]) assert.equal(await refusal(10_000, status), false, String(status));
   });
 });
 
