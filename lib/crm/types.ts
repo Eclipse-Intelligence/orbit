@@ -100,6 +100,8 @@ export type Company = {
   healthReason: string | null;
   healthAt: string | null;
   healthActivityId: string | null;
+  clickupFolderId: string | null;
+  clickupFolderName: string | null;
 };
 
 export type CompanyWrite = {

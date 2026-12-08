@@ -580,11 +580,11 @@ export async function moveRecordsToWorkspace(actor: Actor, request: MoveRequest,
       const fromSource = done.copy ? { fromWorkspaceId: source.workspaceId } : {};
       for (const company of done.companies) {
         if (!company.merged || !company.targetId) continue;
-        fills.set(company.id, await fillCompanyGaps(db, target.workspaceId, company.targetId, company.id, { ...fromSource, skip: done.copy ? ["health"] : [] }));
+        fills.set(company.id, await fillCompanyGaps(db, target.workspaceId, company.targetId, company.id, { ...fromSource, skip: done.copy ? ["health", "clickupFolderId"] : [] }));
       }
       for (const link of done.links) {
         if (!link.merged || !link.targetId) continue;
-        fills.set(link.id, await fillCompanyGaps(db, target.workspaceId, link.targetId, link.id, { fromWorkspaceId: source.workspaceId, skip: ["health"] }));
+        fills.set(link.id, await fillCompanyGaps(db, target.workspaceId, link.targetId, link.id, { fromWorkspaceId: source.workspaceId, skip: ["health", "clickupFolderId"] }));
       }
       for (const contact of done.contacts) {
         if (!contact.merged || !contact.targetId) continue;

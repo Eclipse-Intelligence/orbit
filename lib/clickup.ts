@@ -49,10 +49,13 @@ export type ClickUpTask = {
   due_date_time?: boolean | null;
   archived?: boolean;
   url: string;
-  list: { id: string } | null;
+  list: { id: string; name?: string } | null;
   space?: { id: string } | null;
   custom_fields?: ClickUpCustomFieldValue[];
   assignees?: { id: number; username?: string | null; email?: string | null }[];
+  tags?: { name: string }[];
+  parent?: string | null;
+  orderindex?: string | number | null;
 };
 
 type ClickUpWebhook = {
@@ -74,9 +77,13 @@ export type ClickUpListChoice = {
   folderName: string | null;
 };
 
+export type ClickUpFolder = { id: string; name: string; spaceId: string; spaceName: string };
+
 export type ClickUpTaskWrite = {
   name?: string;
   description?: string;
+  markdown_content?: string;
+  tags?: string[];
   assignees?: number[];
   due_date?: number | null;
   due_date_time?: boolean;
@@ -225,6 +232,53 @@ export function clickupClient(options: ClickUpClientOptions) {
       hidden: Boolean(folder.hidden),
       lists: Array.isArray(folder.lists) ? folder.lists : null,
     }));
+  }
+
+  async function teamFolders(teamId: string): Promise<{ spaces: { id: string; name: string }[]; folders: ClickUpFolder[] }> {
+    const spaces = await getSpaces(teamId);
+    const found = await Promise.all(spaces.map((space) => getFolders(space.id)));
+    return {
+      spaces,
+      folders: spaces.flatMap((space, index) =>
+        found[index].filter((folder) => !folder.hidden).map((folder) => ({ id: folder.id, name: folder.name, spaceId: space.id, spaceName: space.name })),
+      ),
+    };
+  }
+
+  async function getFolder(folderId: string): Promise<ClickUpFolder | null> {
+    const response = await request(`/folder/${idPart(folderId)}`);
+    if (response.status === 404) return null;
+    if (!response.ok) throw new ClickUpError(await errorMessage(response), response.status);
+    const body = (await response.json()) as { id: string | number; name: string; archived?: boolean; space?: { id: string | number; name?: string } | null };
+    if (body.archived) return null;
+    return { id: String(body.id), name: body.name, spaceId: body.space ? String(body.space.id) : "", spaceName: body.space?.name ?? "" };
+  }
+
+  async function createFolder(spaceId: string, name: string) {
+    const body = await json<{ id: string | number; name: string }>(`/space/${idPart(spaceId)}/folder`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    return { id: String(body.id), name: body.name };
+  }
+
+  async function createFolderList(folderId: string, input: { name: string; markdown_content?: string }) {
+    const body = await json<{ id: string | number; name: string }>(`/folder/${idPart(folderId)}/list`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return { id: String(body.id), name: body.name };
+  }
+
+  async function ensureSpaceTag(spaceId: string, name: string) {
+    const path = `/space/${idPart(spaceId)}/tag`;
+    const body = await json<{ tags?: { name: string }[] }>(path);
+    if ((body.tags ?? []).some((tag) => tag.name.toLowerCase() === name.toLowerCase())) return;
+    await json<unknown>(path, { method: "POST", body: JSON.stringify({ tag: { name, tag_fg: "#ffffff", tag_bg: "#f59e0b" } }) });
+  }
+
+  async function setTaskTag(taskId: string, name: string, on: boolean) {
+    await json<unknown>(`/task/${idPart(taskId)}/tag/${idPart(name)}`, { method: on ? "POST" : "DELETE" });
   }
 
   async function getFolderLists(folderId: string) {
@@ -383,6 +437,12 @@ export function clickupClient(options: ClickUpClientOptions) {
     getTeamMembers,
     getSpaces,
     getFolders,
+    teamFolders,
+    getFolder,
+    createFolder,
+    createFolderList,
+    ensureSpaceTag,
+    setTaskTag,
     getFolderLists,
     getFolderlessLists,
     hierarchy,

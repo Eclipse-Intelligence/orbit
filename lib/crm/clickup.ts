@@ -312,11 +312,11 @@ function cached<T>(map: Map<string, Promise<T>>, key: string, load: () => Promis
   return value;
 }
 
-function isDoneStatus(type: string | null | undefined) {
+export function isDoneStatus(type: string | null | undefined) {
   return type === "done" || type === "closed";
 }
 
-function statusFor(list: ClickUpListInfo, done: boolean) {
+export function statusFor(list: ClickUpListInfo, done: boolean) {
   const ordered = [...list.statuses].sort((a, b) => a.orderindex - b.orderindex);
   if (done) return ordered.find((status) => isDoneStatus(status.type))?.status ?? null;
   return (

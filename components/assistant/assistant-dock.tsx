@@ -203,7 +203,7 @@ function DiffBlock({ lines }: { lines: DocDiffLine[] }) {
   return (
     <div className="flex flex-col">
       <ol
-        aria-label={`Changes to the doc: ${summary}`}
+        aria-label={`Changes: ${summary}`}
         tabIndex={0}
         className="focus-visible:ring-ring/60 max-h-64 overflow-y-auto rounded-xl bg-black/25 py-1.5 text-[13px] leading-[1.55] outline-none focus-visible:ring-2"
       >
@@ -233,6 +233,30 @@ function DiffBlock({ lines }: { lines: DocDiffLine[] }) {
   );
 }
 
+function PlanBlock({ plan }: { plan: NonNullable<AssistantAction["plan"]> }) {
+  return (
+    <div className="@container flex flex-col gap-3.5 rounded-xl bg-black/25 p-3 text-[13px] leading-5">
+      {plan.map((stage, index) => (
+        <section key={index} aria-label={stage.name} className="flex flex-col gap-1">
+          <span className="caption-style text-subtle break-words">{stage.name}</span>
+          <ul className="flex flex-col gap-2 @md:gap-1">
+            {stage.tasks.map((task, position) => (
+              <li key={position} className="flex flex-col gap-0.5">
+                <div className="flex flex-wrap gap-x-2.5 @md:flex-nowrap">
+                  <span className="min-w-0 basis-full break-words @md:flex-1 @md:basis-0">{task.title}</span>
+                  <span className="text-soft shrink-0 whitespace-nowrap @md:order-last @md:min-w-[6.6em] @md:text-right">{task.due}</span>
+                  {task.client && <span className="shrink-0 text-(--tag-orange-text)">Client</span>}
+                </div>
+                {task.notes && <span className="caption-style text-subtle break-words">{task.notes}</span>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 function ActionLines({ action }: { action: AssistantAction }) {
   return (
     <>
@@ -246,6 +270,7 @@ function ActionLines({ action }: { action: AssistantAction }) {
           ))}
         </ul>
       )}
+      {action.plan && action.plan.length > 0 && <PlanBlock plan={action.plan} />}
       {action.status === "failed" && action.result && <p className="caption-style text-danger">{action.result}</p>}
     </>
   );
@@ -486,6 +511,13 @@ export function AgentCard({ action, onAnswer, reasons = false }: { action: Assis
         <div className="flex pt-1">
           <Button variant="secondary" size="sm" href={pageHref(action.docId)} className="hit">
             Open in Docs
+          </Button>
+        </div>
+      )}
+      {action.link && (
+        <div className="flex pt-1">
+          <Button variant="secondary" size="sm" href={action.link.href} target="_blank" className="hit">
+            {action.link.label}
           </Button>
         </div>
       )}

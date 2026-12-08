@@ -1,4 +1,4 @@
-export const GUIDE_TOPICS = ["changes", "tasks", "cold_email", "proposals", "eclipse", "linear", "docs", "reader", "recall", "workflows"] as const;
+export const GUIDE_TOPICS = ["changes", "tasks", "cold_email", "proposals", "eclipse", "linear", "clickup", "docs", "reader", "recall", "workflows"] as const;
 
 export type GuideTopic = (typeof GUIDE_TOPICS)[number];
 
@@ -9,6 +9,7 @@ export const GUIDE_SUMMARIES: Record<GuideTopic, string> = {
   proposals: "before creating, tailoring, sending, revising or withdrawing a proposal or NDA, or building a proposal template",
   eclipse: "once before your first Eclipse call in a conversation, and when outreach should use this brand's Eclipse articles",
   linear: "before creating, commenting on or updating Linear issues",
+  clickup: "before creating or changing a client's ClickUp project, or answering how projects are going",
   docs: "before changing a doc or the user's daily note",
   reader: "before reading the user's Readwise Reader",
   recall: "before reading the user's Recall (recall.it)",
@@ -73,6 +74,15 @@ The Eclipse product documentation is at https://docs.geteclipse.co. When you nee
 
 export const LINEAR_GUIDE = `# Linear
 Linear is where product and delivery work is tracked. Read Linear freely when it helps, but only create, comment on or update Linear issues when the user asks for that in this conversation. Never file issues on your own initiative, for example while logging a call or creating tasks. When asked to create issues from a conversation or call, turn each distinct piece of work into its own issue with a clear title and enough context in the description to act on, and propose them together. Link each created issue using its url.`;
+
+export const CLICKUP_GUIDE = `# ClickUp projects
+Orbit holds the clients, calls, emails, proposals, docs and the user's day to day tasks. ClickUp holds the work of each client project: a folder linked to the company, a list per stage, and the tag client on what the project is waiting on the client for. Reading is free. Create or change a project only when the user asks.
+
+To set one up, find the company, then read its proposals with their next steps (list_proposals, get_proposal), the docs about it (search_knowledge, read_knowledge) and recent calls. Use clickup_projects for the spaces. Turn the plan into stages in the order the work happens and tasks someone can finish. Keep the source's wording and dates. Never invent a date, a task or a deliverable: leave the date out when there isn't one. Mark what the client has to send, decide or sign off as client. Leave out what is already done, such as signing the proposal. Where sources disagree, use the newest and say so in one line. Propose the whole project as one create_clickup_project card. If the user wants changes before confirming, propose a new card.
+
+To say how a project is going, read it live every time, never from earlier in the chat. Lead with whether the next date holds, then what is late and who it is waiting on, then what is next for the user. Check recent emails and calls when they could explain a delay, and say when they disagree with ClickUp. Use the totals it returns and say if the list was cut short (truncated).
+
+Project tasks stay in ClickUp. Add one to the user's Orbit tasks only when they ask, with create_task, sendToClickUp false and the ClickUp link in its detail. Ticking off the Orbit task doesn't change ClickUp, so offer to mark it done there too. Link the project and tasks with the url returned.`;
 
 export const DOCS_GUIDE = `# Docs
 Docs are Markdown notes people write in Orbit, in nested folders. Each doc is private to its owner unless it, or a folder it sits in, is shared with the workspace, and then every member can read and edit it. Daily notes are one private doc per person per day, written as entries that start with the time, for example "09:15 Call with Priya". Docs link to each other with [[Doc title]] (also [[Doc title#Heading]]), carry inline #tags that nest with / (#clients/acme), and mention records with the same @[Name](company:id) tokens as chat. search_knowledge also returns matching docs with their docId, and read_knowledge with docId reads one. To change a doc, propose save_doc: read it first, then prefer edit (exact find and replace) or append over replacing the whole text. To jot something in the user's daily note, use save_doc with append_daily. Your edits to a shared doc are visible to everyone in the workspace, so say so when it matters, and never move a doc into or out of a shared folder unless the user asked. Some docs let you edit them without asking; your change then happens at once, and Orbit keeps a version so it can be undone. A doc can also have a public read-only link, off by default: save_doc with publish or unpublish turns it on or off (publish can take expiresAt, and set_timer changes or removes it later, so the link turns itself off at the end of that day in UK time), allow_download or block_download controls a PDF download on the public page, allow_comments or block_comments controls whether readers can comment and reply on it (everyone on the link sees the comments), and set_public_ending (with slug) or clear_public_ending gives the link a readable ending, which forwards from the random link and earlier endings. read_knowledge with a doc that has comments also returns them as threads (id, quote, status open or resolved, orphaned when the quoted text has changed, author and replies), and the doc's openComments says how many are open; reply_comment, resolve_comment, reopen_comment and delete_comment (with commentId) act on them, and a reply shows on the public link under the user's name, so write it as them and only when asked. Only the doc's owner can change the link, daily notes can't be public, and anyone with the link reads the doc's current text, so only offer it when the user asks.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { answerCard, companionTools, getConversation } from "@/lib/assistant/chat";
-import { eclipseGuideText, GUIDE_TOPICS, GUIDE_SUMMARIES, LINEAR_GUIDE } from "@/lib/assistant/guides";
+import { CLICKUP_GUIDE, eclipseGuideText, GUIDE_TOPICS, GUIDE_SUMMARIES, LINEAR_GUIDE } from "@/lib/assistant/guides";
 import { stablePrompt, systemPrompt, turnContext, UNBRANDED } from "@/lib/assistant/prompt";
 import { describeAction, findTool, guideTopics, runTool, TOOL_DOMAINS, toolLabel } from "@/lib/assistant/tools";
 import { fenceText, fenceUntrusted, untrustedToken, withoutMarkers } from "@/lib/assistant/untrusted";
@@ -23,6 +23,7 @@ const MANUAL_LINES: [string, RegExp][] = [
   ["proposals", /They stay drafts until send_proposal, which locks the version and emails the client a private link/],
   ["eclipse", /Read eclipse_guide once before your first Eclipse call in a conversation/],
   ["linear", /Never file issues on your own initiative, for example while logging a call or creating tasks/],
+  ["clickup", /Never invent a date, a task or a deliverable/],
   ["reader", /never answer about the whole document from part 1 alone/],
   ["recall", /keep calling with offset: nextOffset until nextOffset is null before answering/],
   ["docs", /To jot something in the user's daily note, use save_doc with append_daily/],
@@ -50,8 +51,8 @@ describe("assistant guides and the system prompt", () => {
   it("returns every manual from the guide tool, and the old guide names still work", async () => {
     assert.deepEqual([...GUIDE_TOPICS].sort(), MANUAL_LINES.map(([topic]) => topic).sort());
     for (const [topic, line] of MANUAL_LINES) {
-      if (topic === "eclipse" || topic === "linear") {
-        const text = topic === "eclipse" ? eclipseGuideText(owner.workspaceName) : LINEAR_GUIDE;
+      if (topic === "eclipse" || topic === "linear" || topic === "clickup") {
+        const text = topic === "eclipse" ? eclipseGuideText(owner.workspaceName) : topic === "linear" ? LINEAR_GUIDE : CLICKUP_GUIDE;
         assert.match(text, line, topic);
         assert.doesNotMatch(text, /[\u2013\u2014]/, topic);
         continue;
@@ -96,12 +97,13 @@ describe("assistant guides and the system prompt", () => {
   it("never tells the model to load tools, in the prompt or a guide", async () => {
     const prompt = systemPrompt(owner, { brand: { ...UNBRANDED, workspaceName: "Eclipse" }, sections: { eclipse: true, linear: true, mcpServers: ["Notion"] } });
     assert.doesNotMatch(prompt, /find_tools|always loaded|load (an|that|the) area/i);
-    for (const topic of GUIDE_TOPICS.filter((entry) => entry !== "eclipse" && entry !== "linear")) {
+    for (const topic of GUIDE_TOPICS.filter((entry) => entry !== "eclipse" && entry !== "linear" && entry !== "clickup")) {
       const result = (await runTool(owner, "guide", { topic })) as { guide: string };
       assert.doesNotMatch(result.guide, /find_tools|always loaded/, topic);
     }
     assert.doesNotMatch(eclipseGuideText("Eclipse"), /find_tools/);
     assert.doesNotMatch(LINEAR_GUIDE, /find_tools/);
+    assert.doesNotMatch(CLICKUP_GUIDE, /find_tools/);
     assert.ok(companionTools({ multiWorkspace: true, eclipse: true, linear: true, mcp: true }).every((tool) => !/find_tools/.test(tool.description)));
   });
 

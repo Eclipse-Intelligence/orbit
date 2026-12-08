@@ -219,6 +219,12 @@ function clip(text: string, max: number) {
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
+function projectLines(action: AssistantAction) {
+  const plan = (action.plan ?? []).flatMap((stage) => stage.tasks.map((task) => `${stage.name}: ${task.title}, ${task.due}${task.client ? ", Client" : ""}${task.notes ? `. Notes: ${task.notes}` : ""}`));
+  const changes = action.name === "update_clickup_project" ? (action.diff ?? []).map((line) => `${line.kind === "remove" ? "-" : "+"} ${line.text}`) : [];
+  return [...plan, ...changes];
+}
+
 export function replyText(input: { final: string; done: AssistantAction[]; pending: AssistantAction[]; link: string | null; note?: string | null }) {
   const lead = input.final.trim() || (input.pending.length ? "" : NO_ANSWER);
   const parts = lead ? [lead] : [];
@@ -228,7 +234,7 @@ export function replyText(input: { final: string; done: AssistantAction[]; pendi
   if (input.note) parts.push(input.note);
   if (input.pending.length) {
     parts.push(
-      ["Needs your OK:", ...input.pending.flatMap((action) => [`- ${action.title}`, ...action.lines.slice(0, LINES_PER_ACTION).map((line) => `  - ${clip(line.replace(/\s+/g, " "), 400)}`)])].join("\n"),
+      ["Needs your OK:", ...input.pending.flatMap((action) => [`- ${action.title}`, ...action.lines.slice(0, LINES_PER_ACTION).map((line) => `  - ${clip(line.replace(/\s+/g, " "), 400)}`), ...projectLines(action).map((line) => `  - ${line}`)])].join("\n"),
     );
     parts.push(CONFIRM_PROMPT);
   }

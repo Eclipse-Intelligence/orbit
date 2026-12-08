@@ -66,6 +66,8 @@ const COMPANY_SQL = `
     c.health_reason,
     c.health_at,
     c.health_activity_id,
+    c.clickup_folder_id,
+    c.clickup_folder_name,
     c.owner_id,
     p.full_name as owner_name,
     p.email as owner_email,
@@ -118,6 +120,8 @@ type CompanyRow = {
   health_reason: string | null;
   health_at: Date | string | null;
   health_activity_id: string | null;
+  clickup_folder_id: string | null;
+  clickup_folder_name: string | null;
   owner_id: string | null;
   owner_name: string | null;
   owner_email: string | null;
@@ -184,6 +188,8 @@ function mapCompany(row: CompanyRow): Company {
     healthReason: row.health_reason,
     healthAt: iso(row.health_at),
     healthActivityId: row.health_activity_id,
+    clickupFolderId: row.clickup_folder_id,
+    clickupFolderName: row.clickup_folder_name,
   };
 }
 
