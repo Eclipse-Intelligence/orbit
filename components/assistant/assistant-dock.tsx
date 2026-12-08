@@ -241,11 +241,14 @@ function PlanBlock({ plan }: { plan: NonNullable<AssistantAction["plan"]> }) {
           <span className="caption-style text-subtle break-words">{stage.name}</span>
           <ul className="flex flex-col gap-2 @md:gap-1">
             {stage.tasks.map((task, position) => (
-              <li key={position} className="flex flex-wrap gap-x-2.5 @md:flex-nowrap">
+              <li key={position} className="flex flex-col gap-0.5">
+                  <div className="flex flex-wrap gap-x-2.5 @md:flex-nowrap">
                 <span className="min-w-0 basis-full break-words @md:flex-1 @md:basis-0">{task.title}</span>
                 <span className="text-soft shrink-0 whitespace-nowrap @md:order-last @md:min-w-[6.6em] @md:text-right">{task.due}</span>
                 {task.client && <span className="shrink-0 text-(--tag-orange-text)">Client</span>}
-              </li>
+                  </div>
+                  {task.notes && <span className="caption-style text-subtle break-words">{task.notes}</span>}
+                </li>
             ))}
           </ul>
         </section>

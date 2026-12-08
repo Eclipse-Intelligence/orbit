@@ -220,8 +220,8 @@ function clip(text: string, max: number) {
 }
 
 function projectLines(action: AssistantAction) {
-  const plan = (action.plan ?? []).flatMap((stage) => stage.tasks.map((task) => `${stage.name}: ${task.title}, ${task.due}${task.client ? ", Client" : ""}`));
-  const changes = action.name === "update_clickup_project" ? (action.diff ?? []).map((line) => (line.text.startsWith("Delete ") ? line.text : `${line.kind === "remove" ? "Was" : "Now"}: ${line.text}`)) : [];
+  const plan = (action.plan ?? []).flatMap((stage) => stage.tasks.map((task) => `${stage.name}: ${task.title}, ${task.due}${task.client ? ", Client" : ""}${task.notes ? `. Notes: ${task.notes}` : ""}`));
+  const changes = action.name === "update_clickup_project" ? (action.diff ?? []).map((line) => `${line.kind === "remove" ? "-" : "+"} ${line.text}`) : [];
   return [...plan, ...changes];
 }
 

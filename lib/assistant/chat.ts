@@ -35,7 +35,7 @@ import { eclipseAvailable } from "@/lib/assistant/eclipse-scope";
 import { ownText } from "@/lib/assistant/web-gate";
 import { linearHere } from "@/lib/crm/linear-connection";
 import { clickupHere } from "@/lib/crm/clickup-projects";
-import type { CardPlan } from "@/lib/assistant/clickup-tools";
+import { clickupProposalRefusal, type CardPlan } from "@/lib/assistant/clickup-tools";
 import { listMcpServers } from "@/lib/mcp/servers";
 import { brandOrEmpty } from "@/lib/crm/brand";
 import type { DocApproval } from "@/lib/assistant/docs";
@@ -681,6 +681,11 @@ export async function refusedWrites(actor: UserActor, writes: ToolCall[], switch
     const repeatRefusal = timing ? await taskRepeatRefusalFor(actor, timing.name, timing.args) : null;
     if (repeatRefusal) {
       refused.set(call.id, repeatRefusal);
+      continue;
+    }
+    const projectRefusal = timing ? await clickupProposalRefusal(actor, timing.name, timing.args) : null;
+    if (projectRefusal) {
+      refused.set(call.id, projectRefusal);
       continue;
     }
     const unusable = toolRefusal(call.function.name, args);

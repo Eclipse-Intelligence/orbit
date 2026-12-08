@@ -1,16 +1,22 @@
 import type { AssistantTool, Names } from "@/lib/assistant/tools";
 import { toolSource } from "@/lib/assistant/source";
-import { createProject, listProjects, readCompanyProject, readProjectChanges, readStages, updateProject } from "@/lib/crm/clickup-projects";
+import { createProject, listProjects, readCompanyProject, readProjectChanges, readStages, updateProject, type ProjectView } from "@/lib/crm/clickup-projects";
+import { CrmError } from "@/lib/crm/errors";
+import type { UserActor } from "@/lib/crm/types";
 import type { DocDiffLine } from "@/lib/docs/types";
 import { formatDateLabel } from "@/lib/date-input";
 
 type Args = Record<string, unknown>;
 
-export type CardPlan = { name: string; tasks: { title: string; client: boolean; due: string }[] }[];
+export type CardPlan = { name: string; tasks: { title: string; client: boolean; due: string; notes?: string }[] }[];
 
 export const CLICKUP_TOOL_NAMES = ["clickup_projects", "create_clickup_project", "update_clickup_project"];
 
 const NO_DATE = "No date";
+const NOTES_SHOWN = 280;
+const PROPOSAL_READ_MS = 60_000;
+
+const proposalReads = new Map<string, { at: number; project: ProjectView }>();
 
 function text(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -25,13 +31,45 @@ function known(name: Names, key: string) {
   return value === key ? "" : value;
 }
 
+function notes(value: string) {
+  const plain = value.replace(/\s+/g, " ");
+  return plain.length > NOTES_SHOWN ? `${plain.slice(0, NOTES_SHOWN)}…` : plain;
+}
+
+function readKey(actor: UserActor, companyId: string) {
+  return `${actor.workspaceId}:${actor.userId}:${companyId}`;
+}
+
+async function readForProposal(actor: UserActor, companyId: string) {
+  const project = await readCompanyProject(actor, companyId, { deadline: Date.now() + 20_000 });
+  for (const [key, entry] of proposalReads) if (Date.now() - entry.at > PROPOSAL_READ_MS) proposalReads.delete(key);
+  proposalReads.set(readKey(actor, companyId), { at: Date.now(), project });
+  return project;
+}
+
+export async function clickupProposalRefusal(actor: UserActor, name: string, args: Args) {
+  try {
+    if (name === "create_clickup_project") readStages(args.stages);
+    if (name === "update_clickup_project") {
+      const { change, remove } = readProjectChanges(args);
+      const project = await readForProposal(actor, text(args.companyId));
+      const ids = new Set(project.tasks.map((task) => task.id));
+      const missing = [...change.map((item) => item.taskId), ...remove].filter((id) => !ids.has(id));
+      if (missing.length) return { error: `These tasks aren't in this project: ${missing.join(", ")}. Read it again with clickup_projects.`, field: "taskId" };
+    }
+    return null;
+  } catch (error) {
+    return { error: error instanceof CrmError ? error.message : "Couldn't read the project from ClickUp. Try again.", field: null };
+  }
+}
+
 function plural(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 function describeCreate(args: Args, name: Names) {
   const stages = readStages(args.stages);
-  const plan: CardPlan = stages.map((stage) => ({ name: stage.name, tasks: stage.tasks.map((task) => ({ title: task.title, client: task.client, due: due(task.dueDate) })) }));
+  const plan: CardPlan = stages.map((stage) => ({ name: stage.name, tasks: stage.tasks.map((task) => ({ title: task.title, client: task.client, due: due(task.dueDate), ...(task.description ? { notes: notes(task.description) } : {}) })) }));
   return {
     title: `Create ClickUp project: ${text(args.name)}`,
     lines: [
@@ -52,11 +90,12 @@ function describeUpdate(args: Args, name: Names) {
   const diff: DocDiffLine[] = [];
   const put = (kind: "add" | "remove", line: string) => diff.push({ kind, text: line });
   for (const item of add) {
-    if (stages.length && !existing.has(item.stage.toLowerCase())) {
+    if (project && !existing.has(item.stage.toLowerCase())) {
       existing.add(item.stage.toLowerCase());
       put("add", `New stage: ${item.stage}`);
     }
     put("add", `${item.stage}: ${item.title}, ${due(item.dueDate)}${item.client ? ", Client" : ""}`);
+    if (item.description) put("add", `Notes: ${notes(item.description)}`);
   }
   for (const item of change) {
     const before = known(name, `${item.taskId}:title`) || "Unknown task";
@@ -163,7 +202,8 @@ export const CLICKUP_PROJECT_TOOLS: AssistantTool[] = [
     },
     details: async (actor, args) => {
       const companyId = text(args.companyId);
-      const project = await readCompanyProject(actor, companyId, { deadline: Date.now() + 20_000 });
+      const recent = proposalReads.get(readKey(actor, companyId));
+      const project = recent && Date.now() - recent.at < PROPOSAL_READ_MS ? recent.project : await readForProposal(actor, companyId);
       return {
         [`${companyId}:project`]: project.name,
         [`${companyId}:stages`]: project.stages.join("\n"),

@@ -28,6 +28,11 @@ export default function ClickUpProjectField({ company, url, onSaved }: { company
     if (folders) select.current?.focus();
   }, [folders]);
 
+  function close() {
+    setFolders(null);
+    requestAnimationFrame(() => trigger.current?.focus());
+  }
+
   async function open() {
     if (busy) return;
     setError(null);
@@ -35,11 +40,12 @@ export default function ClickUpProjectField({ company, url, onSaved }: { company
     const result = await projectFoldersAction().catch(() => ({ error: "Couldn't load ClickUp folders. Try again." }));
     setBusy(null);
     if ("error" in result) setError(result.error);
+    else if (result.folders.length === 0 && !linked) setError("No folders in ClickUp.");
     else setFolders(result.folders);
   }
 
   async function choose(folderId: string) {
-    setFolders(null);
+    close();
     if (folderId === linked) return;
     setBusy("saving");
     const result = await linkCompanyProjectAction(company.id, folderId || null).catch(() => ({ error: "Couldn't save. Try again." }));
@@ -58,13 +64,12 @@ export default function ClickUpProjectField({ company, url, onSaved }: { company
           <select
             ref={select}
             id={id}
+            aria-label="ClickUp project"
             defaultValue={linked}
             onChange={(event) => void choose(event.target.value)}
             onBlur={() => setFolders(null)}
             onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
-              setFolders(null);
-              requestAnimationFrame(() => trigger.current?.focus());
+              if (event.key === "Escape") close();
             }}
             className={cn(selectClass, "h-8")}
           >
@@ -95,7 +100,7 @@ export default function ClickUpProjectField({ company, url, onSaved }: { company
               )}
             >
               {busy ? (
-                <span className="text-subtle">{busy === "loading" ? "Loading…" : "Saving…"}</span>
+                <span role="status" className="text-subtle">{busy === "loading" ? "Loading…" : "Saving…"}</span>
               ) : company.clickupFolderName ? (
                 <span className="min-w-0 break-words">{company.clickupFolderName}</span>
               ) : (

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { CLICKUP_PROJECT_TOOLS, clickupCardLink } from "@/lib/assistant/clickup-tools";
-import { companionTools } from "@/lib/assistant/chat";
+import { companionTools, refusedWrites } from "@/lib/assistant/chat";
 import { needsEmailConfirm } from "@/lib/assistant/email-policy";
 import { TOOL_BY_NAME, describeAction, hiddenToolRefusal, recordNames, runTool } from "@/lib/assistant/tools";
 import { replyText } from "@/lib/agent-mail/jobs";
@@ -272,7 +272,7 @@ describe("ClickUp projects", () => {
     [...fake.state.tasks.values()][0].status = STATUSES[2];
     const { projects, spaces } = await listProjects(owner, { now: NOW });
     assert.deepEqual(projects.map((project) => project.companyName), ["Ambient", "Climateworks"]);
-    assert.match("problem" in projects[0] ? projects[0].problem : "", /no longer exists/);
+    assert.match("problem" in projects[0] ? projects[0].problem : "", /isn't in this workspace's ClickUp any more/);
     const second = projects[1];
     assert.ok("tasks" in second);
     assert.deepEqual([second.total, second.done, second.tasks.length], [4, 1, 3]);
@@ -287,6 +287,33 @@ describe("ClickUp projects", () => {
     await mergeCompanies(owner, keep, companyId, MADE);
     assert.equal((await getCompany(owner, keep)).clickupFolderId, "f-old");
     assert.equal((await linkCompanyProject(owner, keep, null, MADE)).clickupFolderId, null);
+  });
+
+  it("never reads or writes a folder outside the workspace's ClickUp team", async () => {
+    fake.state.folders.push({ id: "f-foreign", name: "Someone else", space: "space-9" });
+    await getAdminPool().query("update crm.companies set clickup_folder_id = 'f-foreign', clickup_folder_name = 'Someone else' where id = $1", [companyId]);
+    await assert.rejects(readCompanyProject(owner, companyId), /isn't in this workspace's ClickUp/);
+    await assert.rejects(updateProject(owner, { companyId, add: [{ stage: "Design", title: "Leak" }] }), /isn't in this workspace's ClickUp/);
+    assert.deepEqual(fake.state.writes, []);
+  });
+
+  it("refuses to place an update card when the project can't be read or a task isn't in it", async () => {
+    await create();
+    const id = (await readCompanyProject(owner, companyId)).tasks[0].id;
+    const call = (args: Record<string, unknown>) => ({ id: "c1", type: "function" as const, function: { name: "update_clickup_project", arguments: JSON.stringify({ companyId, ...args }) } });
+    assert.equal((await refusedWrites(owner, [call({ change: [{ taskId: id, title: null, done: true }] })])).size, 0);
+    assert.match((await refusedWrites(owner, [call({ remove: ["t999"] })])).get("c1")?.error ?? "", /aren't in this project: t999/);
+    globalThis.fetch = async () => new Response("{}", { status: 500 });
+    assert.ok((await refusedWrites(owner, [call({ remove: [id] })])).get("c1")?.error);
+  });
+
+  it("says which changes are left when an update fails part way", async () => {
+    await create();
+    const [first, second] = (await readCompanyProject(owner, companyId)).tasks;
+    fake.state.failAfter = fake.state.writes.length + 1;
+    const result = (await updateProject(owner, { companyId, change: [{ taskId: first.id, done: true }, { taskId: second.id, done: true }] })) as { error: string; left: string[] };
+    assert.match(result.error, /^Only 1 of 2 changes were made\./);
+    assert.deepEqual(result.left, ["Change Clickable designs"]);
   });
 
   it("keeps projects to people in the company's workspace", async () => {
@@ -321,6 +348,7 @@ describe("ClickUp projects", () => {
     assert.deepEqual(card.lines, ["Space: Consultancy", "Company: Climateworks", "2 stages, 4 tasks"]);
     assert.equal(card.plan?.[1].tasks[1].due, "No date");
     assert.match(card.plan?.[0].tasks[0].due ?? "", /^Wed 9 Dec/);
+    assert.equal(card.plan?.[0].tasks[1].notes, "From the [agenda](https://orbit.test/docs/1)");
     const email = replyText({ final: "", done: [], pending: [{ id: "1", name: "create_clickup_project", status: "pending", ...card }], link: null });
     assert.match(email, /Launch: DNS access, No date, Client/);
     const output = (await runTool(owner, "create_clickup_project", args)) as Record<string, unknown>;

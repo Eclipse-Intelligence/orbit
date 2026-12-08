@@ -249,7 +249,8 @@ export function clickupClient(options: ClickUpClientOptions) {
     const response = await request(`/folder/${idPart(folderId)}`);
     if (response.status === 404) return null;
     if (!response.ok) throw new ClickUpError(await errorMessage(response), response.status);
-    const body = (await response.json()) as { id: string | number; name: string; space?: { id: string | number; name?: string } | null };
+    const body = (await response.json()) as { id: string | number; name: string; archived?: boolean; space?: { id: string | number; name?: string } | null };
+    if (body.archived) return null;
     return { id: String(body.id), name: body.name, spaceId: body.space ? String(body.space.id) : "", spaceName: body.space?.name ?? "" };
   }
 

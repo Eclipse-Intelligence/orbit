@@ -58,7 +58,7 @@ export type ProjectView = {
 };
 
 type ProjectOptions = { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; deadline?: number; now?: Date };
-type Connection = { api: ClickUpClient; teamId: string; defaultSpaceId: string | null };
+type Connection = { api: ClickUpClient; teamId: string; defaultSpaceId: string | null; spaces: () => Promise<{ id: string; name: string }[]> };
 type LinkedCompany = Pick<Company, "id" | "name"> & { folderId: string; folderName: string };
 type Loaded = { view: ProjectView; folder: ClickUpFolder; lists: { id: string; name: string }[]; listOf: Map<string, string> };
 
@@ -74,14 +74,19 @@ async function connect(actor: UserActor, options: ProjectOptions): Promise<Conne
   const token = clickupToken();
   const state = token ? await getClickUpState(actor) : null;
   if (!token || !state?.teamId) throw new CrmError("invalid_input", CLICKUP_PROJECTS_UNAVAILABLE, 400);
+  const api = clickupClient({ token, fetchImpl: options.fetchImpl, sleep: options.sleep, deadline: options.deadline });
+  const teamId = state.teamId;
+  let spaces: ReturnType<ClickUpClient["getSpaces"]> | null = null;
   return {
-    api: clickupClient({ token, fetchImpl: options.fetchImpl, sleep: options.sleep, deadline: options.deadline }),
-    teamId: state.teamId,
+    api,
+    teamId,
+    spaces: () => (spaces ??= api.getSpaces(teamId)),
     defaultSpaceId: state.lists.find((list) => list.id === state.defaultListId)?.spaceId ?? null,
   };
 }
 
 function problemText(error: unknown) {
+  if (error instanceof ClickUpError && error.status === 429) return "ClickUp is busy. Try again in a minute.";
   return error instanceof ClickUpError || error instanceof CrmError ? error.message : "Couldn't reach ClickUp. Try again.";
 }
 
@@ -165,9 +170,9 @@ function taskView(task: ClickUpTask, stages: Map<string, string>, today: string)
   };
 }
 
-async function loadProject({ api, teamId }: Connection, company: LinkedCompany, now: Date): Promise<Loaded> {
-  const folder = await api.getFolder(company.folderId);
-  if (!folder) throw new CrmError("invalid_input", `The ClickUp folder "${company.folderName}" no longer exists. Choose another on the company page.`, 400);
+async function loadProject({ api, teamId, spaces }: Connection, company: LinkedCompany, now: Date): Promise<Loaded> {
+  const [folder, allowed] = await Promise.all([api.getFolder(company.folderId), spaces()]);
+  if (!folder || !allowed.some((space) => space.id === folder.spaceId)) throw new CrmError("invalid_input", `The ClickUp folder "${company.folderName}" isn't in this workspace's ClickUp any more. Choose another on the company page.`, 400);
   const lists = await api.getFolderLists(folder.id);
   const found: ClickUpTask[] = [];
   let complete = lists.length === 0;
@@ -241,7 +246,7 @@ export async function listProjects(actor: UserActor, options: ProjectOptions = {
       )),
     );
   }
-  const spaces = await connection.api.getSpaces(connection.teamId).catch(() => []);
+  const spaces = await connection.spaces().catch(() => []);
   return { projects, spaces: spaces.map((space) => ({ name: space.name, ...(space.id === connection.defaultSpaceId ? { default: true } : {}) })) };
 }
 
@@ -308,7 +313,8 @@ export function readProjectChanges(input: { add?: unknown; change?: unknown; rem
   const add: ProjectAddInput[] = entries(input.add).map((item) => ({ ...readTask(item), stage: cleanName(item.stage, "The task's stage", "stage") }));
   const change: ProjectChangeInput[] = entries(input.change).map((item) => {
     const next: ProjectChangeInput = { taskId: typeof item.taskId === "string" ? item.taskId.trim() : "" };
-    if (item.title !== undefined) next.title = cleanTitle(item.title, "title");
+    if (!next.taskId) throw invalid("Every change needs a task id from clickup_projects.", "taskId");
+    if (item.title !== undefined && item.title !== null) next.title = cleanTitle(item.title, "title");
     if (item.dueDate !== undefined) next.dueDate = cleanDay(item.dueDate);
     if (typeof item.done === "boolean") next.done = item.done;
     if (typeof item.status === "string" && item.status.trim()) next.status = item.status.trim();
@@ -424,7 +430,9 @@ export async function updateProject(
 ) {
   assertScope(actor.scopes, "companies:write");
   const { add, change, remove } = readProjectChanges(input);
-  const company = linkedCompany(await readCompany(actor, input.companyId));
+  const record = await readCompany(actor, input.companyId);
+  if (record.archivedAt) throw new CrmError("invalid_input", "Restore this company first.", 400);
+  const company = linkedCompany(record);
   const connection = await connect(actor, { deadline: Date.now() + PROJECT_WRITE_MS, ...options });
   const { api } = connection;
   const steps = await asCrmError(async () => {
