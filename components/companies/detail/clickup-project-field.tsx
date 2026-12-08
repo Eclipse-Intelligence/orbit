@@ -100,7 +100,7 @@ export default function ClickUpProjectField({ company, url, onSaved }: { company
               )}
             >
               {busy ? (
-                <span role="status" className="text-subtle">{busy === "loading" ? "Loading…" : "Saving…"}</span>
+                <span className="text-subtle">{busy === "loading" ? "Loading…" : "Saving…"}</span>
               ) : company.clickupFolderName ? (
                 <span className="min-w-0 break-words">{company.clickupFolderName}</span>
               ) : (
@@ -121,6 +121,9 @@ export default function ClickUpProjectField({ company, url, onSaved }: { company
             )}
           </span>
         )}
+        <span role="status" className="sr-only">
+          {busy === "loading" ? "Loading ClickUp folders" : busy === "saving" ? "Saving" : ""}
+        </span>
         {error && (
           <p role="alert" className="caption-style text-danger mt-1">
             {error}

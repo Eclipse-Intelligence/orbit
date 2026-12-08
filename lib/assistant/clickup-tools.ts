@@ -1,6 +1,6 @@
 import type { AssistantTool, Names } from "@/lib/assistant/tools";
 import { toolSource } from "@/lib/assistant/source";
-import { createProject, listProjects, readCompanyProject, readProjectChanges, readStages, updateProject, type ProjectView } from "@/lib/crm/clickup-projects";
+import { changeableCompany, createProject, listProjects, readCompanyProject, readProjectChanges, readStages, updateProject, type ProjectView } from "@/lib/crm/clickup-projects";
 import { CrmError } from "@/lib/crm/errors";
 import type { UserActor } from "@/lib/crm/types";
 import type { DocDiffLine } from "@/lib/docs/types";
@@ -13,7 +13,6 @@ export type CardPlan = { name: string; tasks: { title: string; client: boolean; 
 export const CLICKUP_TOOL_NAMES = ["clickup_projects", "create_clickup_project", "update_clickup_project"];
 
 const NO_DATE = "No date";
-const NOTES_SHOWN = 280;
 const PROPOSAL_READ_MS = 60_000;
 
 const proposalReads = new Map<string, { at: number; project: ProjectView }>();
@@ -32,8 +31,7 @@ function known(name: Names, key: string) {
 }
 
 function notes(value: string) {
-  const plain = value.replace(/\s+/g, " ");
-  return plain.length > NOTES_SHOWN ? `${plain.slice(0, NOTES_SHOWN)}…` : plain;
+  return value.replace(/\s+/g, " ");
 }
 
 function readKey(actor: UserActor, companyId: string) {
@@ -52,6 +50,7 @@ export async function clickupProposalRefusal(actor: UserActor, name: string, arg
     if (name === "create_clickup_project") readStages(args.stages);
     if (name === "update_clickup_project") {
       const { change, remove } = readProjectChanges(args);
+      await changeableCompany(actor, text(args.companyId));
       const project = await readForProposal(actor, text(args.companyId));
       const ids = new Set(project.tasks.map((task) => task.id));
       const missing = [...change.map((item) => item.taskId), ...remove].filter((id) => !ids.has(id));
@@ -59,7 +58,8 @@ export async function clickupProposalRefusal(actor: UserActor, name: string, arg
     }
     return null;
   } catch (error) {
-    return { error: error instanceof CrmError ? error.message : "Couldn't read the project from ClickUp. Try again.", field: null };
+    if (!(error instanceof CrmError)) return { error: "Couldn't read the project from ClickUp. Try again.", field: null };
+    return { error: error.message, field: typeof error.details?.field === "string" ? error.details.field : null };
   }
 }
 

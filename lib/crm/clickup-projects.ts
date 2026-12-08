@@ -21,7 +21,7 @@ const MAX_STAGES = 30;
 const MAX_CHANGES = 100;
 const TITLE_MAX = 200;
 const NAME_MAX = 100;
-const DESCRIPTION_MAX = 10_000;
+const DESCRIPTION_MAX = 1_000;
 
 export type ProjectTaskInput = { title: string; dueDate: string | null; client: boolean; description: string };
 export type ProjectStageInput = { name: string; tasks: ProjectTaskInput[] };
@@ -103,6 +103,12 @@ async function readCompany(actor: UserActor, companyId: string) {
   if (!isUuid(companyId)) throw notFound("company");
   const company = await withActor(actor, (db) => readCompanyInDb(db, companyId, actor.workspaceId));
   if (!company) throw notFound("company");
+  return company;
+}
+
+export async function changeableCompany(actor: UserActor, companyId: string) {
+  const company = await readCompany(actor, companyId);
+  if (company.archivedAt) throw new CrmError("invalid_input", "Restore this company first.", 400);
   return company;
 }
 
@@ -286,11 +292,13 @@ function entries(value: unknown) {
 }
 
 function readTask(item: Record<string, unknown>): ProjectTaskInput {
+  const description = typeof item.description === "string" ? item.description.trim() : "";
+  if (description.length > DESCRIPTION_MAX) throw invalid(`Keep task descriptions under ${DESCRIPTION_MAX.toLocaleString("en-GB")} characters, and link the doc for the rest.`, "description");
   return {
     title: cleanTitle(item.title, "title"),
     dueDate: cleanDay(item.dueDate),
     client: item.client === true,
-    description: typeof item.description === "string" ? item.description.trim().slice(0, DESCRIPTION_MAX) : "",
+    description,
   };
 }
 
@@ -367,8 +375,7 @@ export async function createProject(
   assertScope(actor.scopes, "companies:write");
   const name = cleanName(input.name, "The project", "name");
   const stages = readStages(input.stages);
-  const company = await readCompany(actor, input.companyId);
-  if (company.archivedAt) throw new CrmError("invalid_input", "Restore this company first.", 400);
+  const company = await changeableCompany(actor, input.companyId);
   if (company.clickupFolderId) {
     throw new CrmError("conflict", `${company.name} already has a ClickUp project, "${company.clickupFolderName}". Add stages and tasks to it instead.`, 409);
   }
@@ -430,9 +437,7 @@ export async function updateProject(
 ) {
   assertScope(actor.scopes, "companies:write");
   const { add, change, remove } = readProjectChanges(input);
-  const record = await readCompany(actor, input.companyId);
-  if (record.archivedAt) throw new CrmError("invalid_input", "Restore this company first.", 400);
-  const company = linkedCompany(record);
+  const company = linkedCompany(await changeableCompany(actor, input.companyId));
   const connection = await connect(actor, { deadline: Date.now() + PROJECT_WRITE_MS, ...options });
   const { api } = connection;
   const steps = await asCrmError(async () => {

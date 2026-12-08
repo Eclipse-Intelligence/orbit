@@ -8,6 +8,8 @@ import { replyText } from "@/lib/agent-mail/jobs";
 import { createProject, linkCompanyProject, listProjectFolders, listProjects, readCompanyProject, updateProject } from "@/lib/crm/clickup-projects";
 import { createCompany, getCompany } from "@/lib/crm/companies";
 import { mergeCompanies } from "@/lib/crm/merge";
+import { moveRecordsToWorkspace } from "@/lib/crm/move-workspace";
+import { createWorkspace, workspaceActors } from "@/lib/crm/workspaces";
 import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
@@ -305,6 +307,21 @@ describe("ClickUp projects", () => {
     assert.match((await refusedWrites(owner, [call({ remove: ["t999"] })])).get("c1")?.error ?? "", /aren't in this project: t999/);
     globalThis.fetch = async () => new Response("{}", { status: 500 });
     assert.ok((await refusedWrites(owner, [call({ remove: [id] })])).get("c1")?.error);
+  });
+
+  it("points to the right workspace, and refuses an archived company, before a card is placed", async () => {
+    await create();
+    const call = { id: "c1", type: "function" as const, function: { name: "update_clickup_project", arguments: JSON.stringify({ companyId, add: [{ stage: "Design", title: "More" }] }) } };
+    const elsewhere = await createWorkspace(owner, { name: "Second" });
+    const second = (await workspaceActors(owner)).find((actor) => actor.workspaceId === elsewhere.id)!;
+    await connect(second);
+    await createCompany(second, { name: "Climateworks", domain: "climateworks.test" });
+    assert.match((await refusedWrites(second, [call])).get("c1")?.error ?? "", /Switch to .* in the sidebar/);
+    await moveRecordsToWorkspace(owner, { workspaceId: second.workspaceId, companyIds: [companyId], copy: true }, MADE);
+    const copies = await getAdminPool().query<{ clickup_folder_id: string | null }>("select clickup_folder_id from crm.companies where workspace_id = $1", [second.workspaceId]);
+    assert.deepEqual(copies.rows, [{ clickup_folder_id: null }]);
+    await getAdminPool().query("update crm.companies set archived_at = now() where id = $1", [companyId]);
+    assert.match((await refusedWrites(owner, [call])).get("c1")?.error ?? "", /Restore this company first/);
   });
 
   it("says which changes are left when an update fails part way", async () => {

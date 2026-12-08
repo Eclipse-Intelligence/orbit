@@ -234,7 +234,7 @@ export function replyText(input: { final: string; done: AssistantAction[]; pendi
   if (input.note) parts.push(input.note);
   if (input.pending.length) {
     parts.push(
-      ["Needs your OK:", ...input.pending.flatMap((action) => [`- ${action.title}`, ...[...action.lines.slice(0, LINES_PER_ACTION), ...projectLines(action)].map((line) => `  - ${clip(line.replace(/\s+/g, " "), 400)}`)])].join("\n"),
+      ["Needs your OK:", ...input.pending.flatMap((action) => [`- ${action.title}`, ...action.lines.slice(0, LINES_PER_ACTION).map((line) => `  - ${clip(line.replace(/\s+/g, " "), 400)}`), ...projectLines(action).map((line) => `  - ${line}`)])].join("\n"),
     );
     parts.push(CONFIRM_PROMPT);
   }

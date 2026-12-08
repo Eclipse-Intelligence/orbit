@@ -683,18 +683,18 @@ export async function refusedWrites(actor: UserActor, writes: ToolCall[], switch
       refused.set(call.id, repeatRefusal);
       continue;
     }
-    const projectRefusal = timing ? await clickupProposalRefusal(actor, timing.name, timing.args) : null;
-    if (projectRefusal) {
-      refused.set(call.id, projectRefusal);
-      continue;
-    }
     const unusable = toolRefusal(call.function.name, args);
     if (unusable) {
       refused.set(call.id, { error: unusable, field: null });
       continue;
     }
     const reason = await crossWorkspaceRefusal(actor, call.function.name, args).catch(() => null);
-    if (reason) refused.set(call.id, { error: reason, field: "workspace" });
+    if (reason) {
+      refused.set(call.id, { error: reason, field: "workspace" });
+      continue;
+    }
+    const projectRefusal = timing ? await clickupProposalRefusal(actor, timing.name, timing.args) : null;
+    if (projectRefusal) refused.set(call.id, projectRefusal);
   }
   return refused;
 }
