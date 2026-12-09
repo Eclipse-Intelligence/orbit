@@ -8,6 +8,7 @@ export type McpServerView = {
   url: string;
   auth: "token" | "oauth";
   signedIn: boolean;
+  needsSignIn: boolean;
   ownApp: boolean;
   clientId: string | null;
   hasClientSecret: boolean;
@@ -31,6 +32,7 @@ export function toServerView(server: McpServer): McpServerView {
     url: server.url,
     auth: server.auth,
     signedIn: server.signedIn,
+    needsSignIn: server.needsSignIn,
     ownApp: server.ownApp,
     clientId: server.clientId,
     hasClientSecret: server.hasClientSecret,
@@ -54,6 +56,6 @@ export function toolsLine(server: Pick<McpServerView, "tools" | "modes">) {
   return `${total} ${total === 1 ? "tool" : "tools"}${off > 0 ? ` · ${off} off` : ""}`;
 }
 
-export function needsSignIn(server: Pick<McpServerView, "auth" | "signedIn">) {
-  return server.auth === "oauth" && !server.signedIn;
+export function needsSignIn(server: Pick<McpServerView, "needsSignIn">) {
+  return server.needsSignIn;
 }

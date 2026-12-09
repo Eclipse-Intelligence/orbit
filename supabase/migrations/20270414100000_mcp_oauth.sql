@@ -14,6 +14,7 @@ alter table crm.mcp_servers add column if not exists oauth_auth_method text;
 alter table crm.mcp_servers add column if not exists oauth_redirect_uri text;
 alter table crm.mcp_servers add column if not exists oauth_resource text;
 alter table crm.mcp_servers add column if not exists oauth_scope text;
+alter table crm.mcp_servers add column if not exists needs_sign_in boolean not null default false;
 
 alter table crm.mcp_servers drop constraint if exists mcp_servers_auth_kind;
 alter table crm.mcp_servers add constraint mcp_servers_auth_kind check (auth_kind in ('token', 'oauth'));
@@ -22,7 +23,6 @@ alter table crm.mcp_servers add constraint mcp_servers_oauth_shape check (
   auth_kind = 'token'
   or (
     token_cipher is null
-    and oauth_client_id is not null
     and oauth_token_endpoint is not null
     and oauth_client_kind in ('registered', 'own')
     and oauth_auth_method in ('none', 'client_secret_post', 'client_secret_basic')
@@ -57,6 +57,7 @@ create table if not exists crm.mcp_sign_ins (
 
 create unique index if not exists mcp_sign_ins_state on crm.mcp_sign_ins (state_hash);
 create index if not exists mcp_sign_ins_user on crm.mcp_sign_ins (user_id, created_at);
+create index if not exists mcp_sign_ins_server on crm.mcp_sign_ins (server_id);
 
 alter table crm.mcp_sign_ins enable row level security;
 alter table crm.mcp_sign_ins force row level security;

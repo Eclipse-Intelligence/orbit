@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
@@ -292,6 +292,14 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
 
   const broken = server.status === "error";
   const expired = needsSignIn(server);
+
+  useEffect(() => {
+    const back = (event: PageTransitionEvent) => {
+      if (event.persisted) setChecking(false);
+    };
+    window.addEventListener("pageshow", back);
+    return () => window.removeEventListener("pageshow", back);
+  }, []);
   const waiting = server.tools.filter((tool) => tool.readOnly && modeOf(server, tool.name) === "ask").length;
 
   function show(next: McpServerView) {

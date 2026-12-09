@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
@@ -77,10 +77,20 @@ function AddServerForm({ onClose, onPending }: { onClose: () => void; onPending:
     onPending(next);
   }
 
+  useEffect(() => {
+    const back = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      setPendingState(false);
+      onPending(false);
+    };
+    window.addEventListener("pageshow", back);
+    return () => window.removeEventListener("pageshow", back);
+  }, [onPending]);
+
   async function connect() {
     setPending(true);
     setError(null);
-    const result = await connectMcpServerAction({ name, url, token, ...(ownApp ? { clientId, clientSecret } : {}) }).catch(() => ({
+    const result = await connectMcpServerAction({ name, url, ...(ownApp ? { token: "", clientId, clientSecret } : { token }) }).catch(() => ({
       error: "Couldn't connect. Try again.",
     }));
     if ("signIn" in result) {
@@ -172,16 +182,18 @@ function AddServerForm({ onClose, onPending }: { onClose: () => void; onPending:
                     onChange={(event) => setUrl(event.target.value)}
                   />
                 </Field>
-                <Field label="Token" htmlFor="mcp-token">
-                  <Input
-                    id="mcp-token"
-                    type="password"
-                    autoComplete="off"
-                    placeholder="Optional. Sent as a bearer token."
-                    value={token}
-                    onChange={(event) => setToken(event.target.value)}
-                  />
-                </Field>
+                {!ownApp && (
+                  <Field label="Token" htmlFor="mcp-token">
+                    <Input
+                      id="mcp-token"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Optional. Sent as a bearer token."
+                      value={token}
+                      onChange={(event) => setToken(event.target.value)}
+                    />
+                  </Field>
+                )}
                 {ownApp && (
                   <>
                     <p className="caption-style text-subtle leading-[1.4]">

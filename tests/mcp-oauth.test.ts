@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { after, afterEach, before, describe, it } from "node:test";
 import { runTool } from "@/lib/assistant/tools";
+import { ShownError } from "@/lib/crm/errors";
 import type { UserActor } from "@/lib/crm/types";
 import { decryptSecret } from "@/lib/crypto/secret";
 import { getAdminPool, getPool } from "@/lib/db/pool";
@@ -15,8 +16,10 @@ import {
   listMcpServers,
   reconnectMcpServer,
   setMcpToolModes,
+  signInDestination,
   updateMcpServer,
 } from "@/lib/mcp/servers";
+import { toServerView } from "@/lib/mcp/view";
 import { routeOutsideWeb } from "@/lib/web-page";
 import { createUser, queryAsUser, resetDatabase, useServerlessPool } from "./helpers";
 
@@ -65,7 +68,15 @@ function oauthWorld(options: WorldOptions) {
   const access = new Set<string>();
   const refresh = new Set<string>();
   let counter = 0;
-  const state = { refreshCalls: 0, tokenStatus: 0, registrations: 0, lastToken: null as URLSearchParams | null, lastRegistration: null as Record<string, unknown> | null };
+  const state = {
+    refreshCalls: 0,
+    tokenStatus: 0,
+    registrations: 0,
+    forbid: false,
+    refreshReply: null as (() => Response) | null,
+    lastToken: null as URLSearchParams | null,
+    lastRegistration: null as Record<string, unknown> | null,
+  };
 
   const issue = () => {
     counter += 1;
@@ -109,6 +120,7 @@ function oauthWorld(options: WorldOptions) {
         const challenge = options.challenge ? options.challenge(options.host) : `Bearer resource_metadata="${resourceMetadataUrl}", error="invalid_token"`;
         return new Response("unauthorised", { status: 401, headers: { "www-authenticate": challenge } });
       }
+      if (state.forbid) return new Response("forbidden", { status: 403, headers: { "www-authenticate": 'Bearer error="insufficient_scope"' } });
       return mcp(JSON.parse(body));
     }
     if (method === "GET" && url === resourceMetadataUrl) {
@@ -159,6 +171,7 @@ function oauthWorld(options: WorldOptions) {
       }
       if (form.get("grant_type") === "refresh_token") {
         state.refreshCalls += 1;
+        if (state.refreshReply) return state.refreshReply();
         if (options.refreshDelayMs) await new Promise((resolve) => setTimeout(resolve, options.refreshDelayMs));
         const old = form.get("refresh_token") ?? "";
         if (!refresh.has(old)) return tokenFailure("invalid_grant");
@@ -202,6 +215,7 @@ function oauthWorld(options: WorldOptions) {
     issuer,
     authorize,
     addClient: (id: string, secret: string | null) => clients.set(id, { secret, redirect: REDIRECT }),
+    dropClient: (id: string) => clients.delete(id),
     revokeAccess: () => access.clear(),
     revokeRefresh: () => refresh.clear(),
     urls: () => seen.map((item) => `${item.method} ${item.url}`),
@@ -277,22 +291,27 @@ describe("MCP sign-in discovery", () => {
     assert.equal((await discoverOAuth(none.mcpUrl, null, "S", { fetchImpl: none.fetchImpl }))?.scope, null);
   });
 
-  it("refuses private addresses for metadata and endpoints without fetching them", async () => {
-    let sent: string[] = [];
+  it("never fetches a private resource metadata address, and refuses private endpoints", async () => {
+    const sent: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
       sent.push(String(input));
       return new Response("", { status: 404 });
     };
-    await assert.rejects(discoverOAuth("https://evil.example.test/mcp", 'Bearer resource_metadata="https://127.0.0.1/.well-known/x"', "Evil", { fetchImpl }), {
-      message: "Private and local addresses can't be used.",
-    });
-    assert.deepEqual(sent, []);
+    assert.equal(await discoverOAuth("https://evil.example.test/mcp", 'Bearer resource_metadata="https://127.0.0.1/.well-known/x"', "Evil", { fetchImpl }), null);
+    assert.ok(sent.every((url) => url.startsWith("https://evil.example.test/.well-known/")), sent.join(", "));
 
     const world = oauthWorld({ host: "token.example.test", tokenEndpoint: "https://10.0.0.1/token" });
     await assert.rejects(discoverOAuth(world.mcpUrl, null, "Token", { fetchImpl: world.fetchImpl }), { message: "Private and local addresses can't be used." });
-    sent = [];
+  });
+
+  it("says sign-in failed for malformed metadata, and falls back when the challenge's address is unusable", async () => {
     const http = oauthWorld({ host: "http.example.test", tokenEndpoint: "http://http.example.test/token" });
-    await assert.rejects(discoverOAuth(http.mcpUrl, null, "Http", { fetchImpl: http.fetchImpl }), { message: "The address must start with https://." });
+    await assert.rejects(discoverOAuth(http.mcpUrl, null, "Http", { fetchImpl: http.fetchImpl }), { message: SIGN_IN_FAILED });
+    const fallback = oauthWorld({ host: "fallback.example.test" });
+    for (const advertised of ["not a url", "http://fallback.example.test/.well-known/oauth-protected-resource/mcp"]) {
+      const plan = await discoverOAuth(fallback.mcpUrl, `Bearer resource_metadata="${advertised}"`, "Fallback", { fetchImpl: fallback.fetchImpl });
+      assert.equal(plan?.issuer, "https://fallback.example.test");
+    }
   });
 
   it("refuses a resource on another host", async () => {
@@ -302,8 +321,6 @@ describe("MCP sign-in discovery", () => {
 });
 
 describe("MCP sign-in", () => {
-  useServerlessPool();
-
   let owner: UserActor;
   let outsider: UserActor;
 
@@ -319,6 +336,8 @@ describe("MCP sign-in", () => {
     await getPool().end();
     await getAdminPool().end();
   });
+
+  useServerlessPool();
 
   async function signIn(actor: UserActor, world: ReturnType<typeof oauthWorld>, name: string, extra: { clientId?: string; clientSecret?: string } = {}) {
     const result = await connectMcpServer(actor, { name, url: world.mcpUrl, ...extra }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
@@ -416,6 +435,11 @@ describe("MCP sign-in", () => {
     assert.equal(server.clientId, "7351.9011");
     assert.equal(server.hasClientSecret, true);
     assert.ok(!JSON.stringify(server).includes("slack-secret-value"));
+    const raw = await rawRow(id);
+    const shown = JSON.stringify(toServerView(server));
+    for (const hidden of ["slack-secret-value", "v1.", "cipher", decryptSecret(raw.access_token_cipher!), decryptSecret(raw.refresh_token_cipher!)]) {
+      assert.ok(!shown.includes(hidden), hidden);
+    }
     assert.equal(decryptSecret((await rawRow(id)).oauth_client_secret_cipher!), "slack-secret-value");
   });
 
@@ -621,5 +645,235 @@ describe("MCP sign-in", () => {
     assert.ok(logged.length > 0);
     assert.ok(!text.includes("bad-secret-value-456"));
     assert.ok(!text.includes(params.get("code") ?? "missing"));
+  });
+});
+
+describe("MCP sign-in, round two", () => {
+  let owner: UserActor;
+  let outsider: UserActor;
+
+  before(async () => {
+    await resetDatabase();
+    owner = await createUser("mcp-oauth2-owner@orbit.test", "Mark Ridgeon");
+    outsider = await createUser("mcp-oauth2-outsider@orbit.test", "Outsider");
+  });
+
+  afterEach(() => routeOutsideWeb(null));
+
+  after(async () => {
+    await getPool().end();
+    await getAdminPool().end();
+  });
+
+  useServerlessPool();
+
+  async function signedIn(world: ReturnType<typeof oauthWorld>, name: string, extra: { clientId?: string; clientSecret?: string } = {}) {
+    const result = await connectMcpServer(owner, { name, url: world.mcpUrl, ...extra }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.ok("signIn" in result, JSON.stringify(result));
+    return finishMcpSignIn(owner, world.authorize(result.signIn), { fetchImpl: world.fetchImpl });
+  }
+
+  function both(a: ReturnType<typeof oauthWorld>, b: ReturnType<typeof oauthWorld>, hostOfB: string): typeof fetch {
+    return (input, init) => (new URL(String(input)).host === hostOfB ? b.fetchImpl(input, init) : a.fetchImpl(input, init));
+  }
+
+  it("never sends anything stored for one issuer to another issuer", async () => {
+    const first = oauthWorld({ host: "issuer-a.example.test", registration: false, authMethods: ["client_secret_post"] });
+    first.addClient("own-a", "secret-a-value");
+    const id = await signedIn(first, "Issuer", { clientId: "own-a", clientSecret: "secret-a-value" });
+    const leaked = (world: ReturnType<typeof oauthWorld>) =>
+      world.seen.filter((item) => item.body.includes("own-a") || item.body.includes("secret-a-value") || item.url.includes("own-a"));
+
+    const noRegistration = oauthWorld({ host: "issuer-b.example.test", registration: false, authMethods: ["client_secret_post"] });
+    const moved = await updateMcpServer(owner, id, { url: noRegistration.mcpUrl });
+    assert.equal(moved.needsSignIn, true);
+    assert.equal(moved.clientId, null);
+    assert.equal(moved.hasClientSecret, false);
+    const raw = await rawRow(id);
+    assert.equal(raw.oauth_client_id, null);
+    assert.equal(raw.oauth_client_secret_cipher, null);
+    const fetchB = both(first, noRegistration, "issuer-b.example.test");
+    await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: fetchB, redirectUri: REDIRECT }), { message: "Enter the client ID in Edit, then Reconnect." });
+    assert.deepEqual(leaked(noRegistration), []);
+
+    await updateMcpServer(owner, id, { clientId: "own-b", clientSecret: "secret-b-value" });
+    noRegistration.addClient("own-b", "secret-b-value");
+    const signInUrl = await reconnectMcpServer(owner, id, { fetchImpl: fetchB, redirectUri: REDIRECT });
+    assert.equal(new URL(signInUrl).searchParams.get("client_id"), "own-b");
+    await finishMcpSignIn(owner, noRegistration.authorize(signInUrl), { fetchImpl: fetchB });
+    assert.equal(noRegistration.state.lastToken?.get("client_secret"), "secret-b-value");
+    assert.deepEqual(leaked(noRegistration), []);
+
+    await getAdminPool().query("update crm.mcp_servers set oauth_issuer = 'https://someone-else.example.test' where id = $1", [id]);
+    const calls = noRegistration.seen.length;
+    await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: fetchB, redirectUri: REDIRECT }), { message: "Enter the client ID in Edit, then Reconnect." });
+    assert.ok(noRegistration.seen.slice(calls).every((item) => !item.body.includes("secret-b-value") && !item.url.includes("own-b")));
+
+    const registered = oauthWorld({ host: "issuer-c.example.test" });
+    const regId = await signedIn(registered, "Registered");
+    const other = oauthWorld({ host: "issuer-d.example.test" });
+    await updateMcpServer(owner, regId, { url: other.mcpUrl });
+    const fetchD = both(registered, other, "issuer-d.example.test");
+    const again = await reconnectMcpServer(owner, regId, { fetchImpl: fetchD, redirectUri: REDIRECT });
+    assert.equal(other.state.registrations, 1);
+    assert.equal(new URL(again).searchParams.get("client_id"), "client-1");
+    assert.ok(other.seen.every((item) => !item.body.includes("access-issuer-c") && !item.body.includes("refresh-issuer-c")));
+  });
+
+  it("only treats a JSON error from the token endpoint as a refused renewal", async () => {
+    const world = oauthWorld({ host: "classify.example.test" });
+    const id = await signedIn(world, "Classify");
+    const transient: [string, () => Response][] = [
+      ["403 page", () => new Response("<html>Forbidden</html>", { status: 403, headers: { "content-type": "text/html" } })],
+      ["404", () => new Response("missing", { status: 404 })],
+      ["redirect", () => new Response(null, { status: 302, headers: { location: "https://classify.example.test/elsewhere" } })],
+      ["server_error", () => Response.json({ error: "server_error" }, { status: 400 })],
+      ["temporarily_unavailable", () => Response.json({ error: "temporarily_unavailable" }, { status: 400 })],
+      ["slack ratelimited", () => Response.json({ ok: false, error: "ratelimited" })],
+      ["slack accesslimited", () => Response.json({ ok: false, error: "accesslimited" })],
+      ["empty 200", () => Response.json({ ok: true })],
+    ];
+    for (const [label, reply] of transient) {
+      await expireAccess(id);
+      world.state.refreshReply = reply;
+      await assert.rejects(callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl }), { message: "Classify didn't answer. Try again." }, label);
+      const server = await getMcpServer(owner, id);
+      assert.equal(server.signedIn, true, label);
+      assert.equal(server.needsSignIn, false, label);
+    }
+    world.state.refreshReply = () => Response.json({ ok: false, error: "invalid_refresh_token" });
+    await expireAccess(id);
+    await assert.rejects(callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl }), { message: SIGN_IN_EXPIRED });
+    const expired = await getMcpServer(owner, id);
+    assert.equal(expired.signedIn, false);
+    assert.equal(expired.needsSignIn, true);
+  });
+
+  it("asks for Reconnect when the server refuses a signed-in call with 403", async () => {
+    const world = oauthWorld({ host: "forbid.example.test" });
+    const id = await signedIn(world, "Forbid");
+    world.state.forbid = true;
+    await assert.rejects(callMcpTool(owner, { id }, "create_project", {}, "action", { fetchImpl: world.fetchImpl }), { message: "Forbid refused the sign-in. Reconnect." });
+    const server = await getMcpServer(owner, id);
+    assert.equal(server.status, "error");
+    assert.equal(server.lastError, "Forbid refused the sign-in. Reconnect.");
+    assert.equal(server.needsSignIn, true);
+    assert.equal(world.state.refreshCalls, 0);
+
+    routeOutsideWeb({ fetchImpl: world.fetchImpl, lookup: async () => ["93.184.216.34"] });
+    assert.deepEqual(await runTool(owner, "mcp_action", { server: "Forbid", tool: "create_project", argumentsJson: "{}", summary: "Make one." }), {
+      error: "Forbid refused the sign-in. Reconnect in Settings › Connections.",
+      field: null,
+    });
+    const listed = (await runTool(owner, "mcp_tools", { query: "", server: "Forbid" })) as { servers: { problem?: string }[] };
+    assert.equal(listed.servers[0].problem, "Forbid refused the sign-in. Reconnect in Settings › Connections.");
+
+    world.state.forbid = false;
+    const signInUrl = await reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    await finishMcpSignIn(owner, world.authorize(signInUrl), { fetchImpl: world.fetchImpl });
+    const back = await getMcpServer(owner, id);
+    assert.equal(back.needsSignIn, false);
+    assert.equal(back.status, "connected");
+  });
+
+  it("gives the reconnect message from mcp_action on an expired server", async () => {
+    const world = oauthWorld({ host: "action.example.test" });
+    const id = await signedIn(world, "Action");
+    world.revokeAccess();
+    world.revokeRefresh();
+    routeOutsideWeb({ fetchImpl: world.fetchImpl, lookup: async () => ["93.184.216.34"] });
+    assert.deepEqual(await runTool(owner, "mcp_action", { server: "Action", tool: "create_project", argumentsJson: "{}", summary: "Make one." }), {
+      error: "Action: sign-in expired. Reconnect in Settings › Connections.",
+      field: null,
+    });
+    assert.equal((await getMcpServer(owner, id)).needsSignIn, true);
+  });
+
+  it("drops a registration the server refuses, so Reconnect registers again", async () => {
+    const world = oauthWorld({ host: "deadclient.example.test" });
+    const id = await signedIn(world, "Dead client");
+    world.revokeAccess();
+    world.revokeRefresh();
+    await assert.rejects(callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl }), { message: SIGN_IN_EXPIRED });
+    const signInUrl = await reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.equal(world.state.registrations, 1);
+    world.dropClient("client-1");
+    await assert.rejects(finishMcpSignIn(owner, world.authorize(signInUrl), { fetchImpl: world.fetchImpl }), { message: SIGN_IN_FAILED });
+    assert.equal((await rawRow(id)).oauth_client_id, null);
+    const fresh = await reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.equal(world.state.registrations, 2);
+    assert.equal(new URL(fresh).searchParams.get("client_id"), "client-2");
+    assert.equal(await finishMcpSignIn(owner, world.authorize(fresh), { fetchImpl: world.fetchImpl }), id);
+  });
+
+  it("drops a registration the server refuses on renewal", async () => {
+    const world = oauthWorld({ host: "deadrenew.example.test" });
+    const id = await signedIn(world, "Dead renew");
+    await expireAccess(id);
+    world.state.refreshReply = () => Response.json({ error: "invalid_client" }, { status: 401 });
+    await assert.rejects(callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl }), { message: SIGN_IN_EXPIRED });
+    assert.equal((await rawRow(id)).oauth_client_id, null);
+  });
+
+  it("says Couldn't save when a renewed sign-in can't be stored", async () => {
+    const world = oauthWorld({ host: "savefail.example.test", refreshDelayMs: 150 });
+    const id = await signedIn(world, "Save fail");
+    await expireAccess(id);
+    const call = callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await getAdminPool().query("update crm.mcp_servers set refresh_token_cipher = 'changed elsewhere' where id = $1", [id]);
+    await assert.rejects(call, (error: Error) => error instanceof ShownError && error.message === "Couldn't save. Try again.");
+  });
+
+  it("saves a new path for a server that needs Reconnect without checking it", async () => {
+    const world = oauthWorld({ host: "pathmove.example.test" });
+    const id = await signedIn(world, "Path move");
+    world.revokeAccess();
+    world.revokeRefresh();
+    await assert.rejects(callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl }), { message: SIGN_IN_EXPIRED });
+    const calls = world.seen.length;
+    const moved = await updateMcpServer(owner, id, { url: "https://pathmove.example.test/v2/mcp" }, { fetchImpl: world.fetchImpl });
+    assert.equal(world.seen.length, calls);
+    assert.equal(moved.url, "https://pathmove.example.test/v2/mcp");
+    assert.equal(moved.needsSignIn, true);
+  });
+
+  it("redirects from the callback to the server, or back to Connections with the reason", async () => {
+    const origin = "https://orbit.example.test";
+    const world = oauthWorld({ host: "callback.example.test" });
+    const start = await connectMcpServer(owner, { name: "Callback", url: world.mcpUrl }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.deepEqual(Object.keys(start), ["signIn"]);
+    assert.ok("signIn" in start);
+    const raw = await getAdminPool().query<{ verifier_cipher: string }>("select verifier_cipher from crm.mcp_sign_ins where user_id = $1", [owner.userId]);
+    for (const row of raw.rows) {
+      assert.ok(!start.signIn.includes(decryptSecret(row.verifier_cipher)));
+      assert.ok(!start.signIn.includes(row.verifier_cipher));
+    }
+    const params = world.authorize(start.signIn);
+
+    assert.equal((await signInDestination(null, params, origin)).href, `${origin}/login`);
+    const done = await signInDestination(owner, params, origin, { fetchImpl: world.fetchImpl });
+    assert.match(done.href, /^https:\/\/orbit\.example\.test\/settings\/connections\/mcp\/[0-9a-f-]{36}$/);
+
+    const unknown = await signInDestination(owner, new URLSearchParams({ state: "nothing-like-this", code: "x" }), origin, { fetchImpl: world.fetchImpl });
+    assert.equal(unknown.pathname, "/settings/connections");
+    assert.equal(unknown.searchParams.get("error"), SIGN_IN_FAILED);
+
+    const cancelledStart = await connectMcpServer(owner, { name: "Callback two", url: world.mcpUrl }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.ok("signIn" in cancelledStart);
+    const cancelled = await signInDestination(owner, world.authorize(cancelledStart.signIn, { error: "access_denied" }), origin, { fetchImpl: world.fetchImpl });
+    assert.equal(cancelled.pathname, "/settings/connections");
+    assert.equal(cancelled.searchParams.get("error"), SIGN_IN_CANCELLED);
+
+    const theirs = await connectMcpServer(owner, { name: "Callback three", url: world.mcpUrl }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.ok("signIn" in theirs);
+    const refused = await signInDestination(outsider, world.authorize(theirs.signIn), origin, { fetchImpl: world.fetchImpl });
+    assert.equal(refused.searchParams.get("error"), SIGN_IN_FAILED);
+
+    const own = await connectMcpServer(owner, { name: "Own app view", url: oauthWorld({ host: "ownview.example.test", registration: false }).mcpUrl }, {
+      fetchImpl: oauthWorld({ host: "ownview.example.test", registration: false }).fetchImpl,
+      redirectUri: REDIRECT,
+    });
+    assert.deepEqual(own, { ownApp: { redirectUri: REDIRECT } });
   });
 });

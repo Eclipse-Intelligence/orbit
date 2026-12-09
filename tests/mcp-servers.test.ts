@@ -16,7 +16,7 @@ import {
   getMcpServer,
   listMcpServers,
   mcpToolsFor,
-  previewMcpServer,
+  connectMcpServer,
   setMcpToolModes,
   updateMcpServer,
 } from "@/lib/mcp/servers";
@@ -28,6 +28,7 @@ delete process.env.LLM_API_KEY;
 
 const URL_A = "https://mcp.notion.example.test/mcp";
 const TOKEN = "secret_token_value_1234";
+const REDIRECT = "https://orbit.example.test/api/mcp/oauth/callback";
 
 type Seen = { url: string; method: string; headers: Headers; body: { method?: string; id?: string; params?: Record<string, unknown> } | null };
 type FakeTool = { name: string; title?: string; description?: string; readOnly?: boolean };
@@ -380,12 +381,17 @@ describe("MCP servers store", () => {
 
   it("previews a server's tools without saving, and refuses a taken name or a bad token", async () => {
     const before = (await listMcpServers(owner)).length;
-    const tools = await previewMcpServer(owner, { name: "Preview", url: URL_A, token: TOKEN }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl });
-    assert.deepEqual(tools.map((tool) => tool.name), TOOLS.map((tool) => tool.name));
+    const result = await connectMcpServer(owner, { name: "Preview", url: URL_A, token: TOKEN }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl, redirectUri: REDIRECT });
+    assert.ok("tools" in result);
+    assert.deepEqual(result.tools.map((tool) => tool.name), TOOLS.map((tool) => tool.name));
     assert.equal((await listMcpServers(owner)).length, before);
-    await assert.rejects(previewMcpServer(owner, { name: "Preview", url: URL_A, token: "wrong" }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl }), { message: TOKEN_REFUSED });
+    await assert.rejects(connectMcpServer(owner, { name: "Preview", url: URL_A, token: "wrong" }, { fetchImpl: fakeServer({ token: TOKEN }).fetchImpl, redirectUri: REDIRECT }), {
+      message: TOKEN_REFUSED,
+    });
     const calls = fakeServer();
-    await assert.rejects(previewMcpServer(owner, { name: " notion ", url: URL_A }, { fetchImpl: calls.fetchImpl }), { message: "You already have a server called notion." });
+    await assert.rejects(connectMcpServer(owner, { name: " notion ", url: URL_A }, { fetchImpl: calls.fetchImpl, redirectUri: REDIRECT }), {
+      message: "You already have a server called notion.",
+    });
     assert.equal(calls.seen.length, 0);
   });
 

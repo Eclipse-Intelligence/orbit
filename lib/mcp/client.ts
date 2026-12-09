@@ -39,11 +39,11 @@ export type McpEndpoint = {
 type Stage = "connect" | "call";
 
 export class McpClientError extends ShownError {
-  readonly kind: "token_refused" | "sign_in_expired" | null;
+  readonly kind: "token_refused" | "sign_in_expired" | "sign_in_refused" | null;
   readonly status: number | null;
   readonly challenge: string | null;
 
-  constructor(message: string, kind: "token_refused" | "sign_in_expired" | null = null, details: { status?: number; challenge?: string | null } = {}) {
+  constructor(message: string, kind: "token_refused" | "sign_in_expired" | "sign_in_refused" | null = null, details: { status?: number; challenge?: string | null } = {}) {
     super(message);
     this.kind = kind;
     this.status = details.status ?? null;

@@ -4,6 +4,8 @@ import type { UserActor } from "@/lib/crm/types";
 import { homeWorkspaceId } from "@/lib/crm/workspaces";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/secret";
 import { callMcpServerTool, listMcpTools, McpClientError, MCP_TOOLS_MAX, validateMcpUrl, type McpCallResult, type McpTool } from "@/lib/mcp/client";
+import { SETTINGS_PATHS } from "@/lib/settings-nav";
+import { redactedError } from "@/lib/upstream";
 import {
   authorizeUrl,
   CLIENT_REFUSED,
@@ -36,6 +38,7 @@ export type McpServer = {
   url: string;
   auth: "token" | "oauth";
   signedIn: boolean;
+  needsSignIn: boolean;
   ownApp: boolean;
   clientId: string | null;
   hasClientSecret: boolean;
@@ -83,12 +86,13 @@ type Row = {
   oauth_redirect_uri: string | null;
   oauth_resource: string | null;
   oauth_scope: string | null;
+  needs_sign_in: boolean;
 };
 
 const COLUMNS = [
   "id, name, url, token_cipher, token_hint, status, last_error, checked_at, tools, tool_modes, created_at, updated_at",
   "auth_kind, access_token_cipher, refresh_token_cipher, access_expires_at, oauth_issuer, oauth_token_endpoint, oauth_client_id",
-  "oauth_client_secret_cipher, oauth_client_kind, oauth_auth_method, oauth_redirect_uri, oauth_resource, oauth_scope",
+  "oauth_client_secret_cipher, oauth_client_kind, oauth_auth_method, oauth_redirect_uri, oauth_resource, oauth_scope, needs_sign_in",
 ].join(", ");
 const NOT_FOUND = "That server isn't in your list.";
 const SAVE_CONFLICT = "Couldn't save. Try again.";
@@ -104,6 +108,10 @@ function modesOf(value: unknown) {
   return modes;
 }
 
+function hasTokens(row: Pick<Row, "access_token_cipher" | "refresh_token_cipher">) {
+  return row.access_token_cipher !== null || row.refresh_token_cipher !== null;
+}
+
 function toServer(row: Row): McpServer {
   const modes = modesOf(row.tool_modes);
   return {
@@ -111,7 +119,8 @@ function toServer(row: Row): McpServer {
     name: row.name,
     url: row.url,
     auth: row.auth_kind,
-    signedIn: row.auth_kind === "oauth" && (row.access_token_cipher !== null || row.refresh_token_cipher !== null),
+    signedIn: row.auth_kind === "oauth" && hasTokens(row),
+    needsSignIn: row.auth_kind === "oauth" && (row.needs_sign_in || !hasTokens(row)),
     ownApp: row.auth_kind === "oauth" && row.oauth_client_kind === "own",
     clientId: row.oauth_client_kind === "own" ? row.oauth_client_id : null,
     hasClientSecret: row.oauth_client_kind === "own" && row.oauth_client_secret_cipher !== null,
@@ -212,14 +221,6 @@ async function ensureRoom(actor: UserActor, name: string) {
   if (before.rows[0].total >= MCP_SERVERS_MAX) throw new CrmError("limit", tooMany(MCP_SERVERS_MAX, "servers"), 400);
 }
 
-export async function previewMcpServer(actor: UserActor, input: McpServerInput, options: Options = {}) {
-  const name = cleanName(input.name);
-  const url = cleanUrl(input.url);
-  const token = cleanToken(input.token) ?? null;
-  await ensureRoom(actor, name);
-  return snapshot(await listMcpTools({ url, token, label: name, fetchImpl: options.fetchImpl }));
-}
-
 export async function addMcpServer(actor: UserActor, input: McpServerInput, options: Options = {}) {
   const name = cleanName(input.name);
   const url = cleanUrl(input.url);
@@ -306,7 +307,7 @@ export async function checkMcpServer(actor: UserActor, id: string, options: Opti
     const saved = await withActor(actor, (db) =>
       db.query<Row>(
         `update crm.mcp_servers
-         set tools = $3::jsonb, tool_modes = coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where value = '"off"'::jsonb or key = any($4::text[])), '{}'::jsonb), status = 'connected', last_error = null, checked_at = now()
+         set tools = $3::jsonb, tool_modes = coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where value = '"off"'::jsonb or key = any($4::text[])), '{}'::jsonb), status = 'connected', last_error = null, checked_at = now(), needs_sign_in = false
          where id = $1 and user_id = $2 and url = $5 and token_cipher is not distinct from $6::text
          returning ${COLUMNS}`,
         [id, actor.userId, JSON.stringify(tools), tools.map((tool) => tool.name), row.url, row.token_cipher],
@@ -434,6 +435,14 @@ function expiredError() {
   return new McpClientError(SIGN_IN_EXPIRED, "sign_in_expired");
 }
 
+function refusedSignIn(name: string) {
+  return `${name} refused the sign-in. Reconnect.`;
+}
+
+const ENTER_CLIENT = "Enter the client ID in Edit, then Reconnect.";
+const SAVE_RETRIES = 3;
+const SAVE_RETRY_MS = 150;
+
 function unanswered(name: string) {
   return new McpClientError(`${name} didn't answer. Try again.`);
 }
@@ -458,17 +467,29 @@ function clientOf(row: Row): OAuthClient {
   };
 }
 
-async function markExpired(actor: UserActor, row: Row, by: "refresh" | "access") {
+async function markExpired(actor: UserActor, row: Row, by: "refresh" | "access", dropClient = false) {
   await withActor(actor, (db) =>
     db.query(
       `update crm.mcp_servers
        set status = 'error', last_error = $3, checked_at = now(), access_token_cipher = null, refresh_token_cipher = null,
-         access_expires_at = null, refresh_lease_until = null
+         access_expires_at = null, refresh_lease_until = null, needs_sign_in = true,
+         oauth_client_id = case when $5::boolean then null else oauth_client_id end
        where id = $1 and user_id = $2 and auth_kind = 'oauth'
          and ${by === "refresh" ? "refresh_token_cipher is not distinct from $4::text" : "access_token_cipher is not distinct from $4::text"}`,
-      [row.id, actor.userId, SIGN_IN_EXPIRED, by === "refresh" ? row.refresh_token_cipher : row.access_token_cipher],
+      [row.id, actor.userId, SIGN_IN_EXPIRED, by === "refresh" ? row.refresh_token_cipher : row.access_token_cipher, dropClient],
     ),
   );
+}
+
+async function markRefused(actor: UserActor, row: Row, accessCipher: string) {
+  await withActor(actor, (db) =>
+    db.query(
+      `update crm.mcp_servers set status = 'error', last_error = $3, checked_at = now(), needs_sign_in = true
+       where id = $1 and user_id = $2 and auth_kind = 'oauth' and access_token_cipher is not distinct from $4::text`,
+      [row.id, actor.userId, refusedSignIn(row.name), accessCipher],
+    ),
+  );
+  return new McpClientError(refusedSignIn(row.name), "sign_in_refused");
 }
 
 async function claimRefresh(actor: UserActor, row: Row) {
@@ -495,7 +516,7 @@ async function refreshWith(actor: UserActor, row: Row, options: Options) {
     );
   } catch (error) {
     if (error instanceof McpOAuthError && error.kind !== "transient") {
-      await markExpired(actor, row, "refresh");
+      await markExpired(actor, row, "refresh", error.kind === "client" && row.oauth_client_kind === "registered");
       throw expiredError();
     }
     await withActor(actor, (db) =>
@@ -509,18 +530,28 @@ async function refreshWith(actor: UserActor, row: Row, options: Options) {
     throw unanswered(row.name);
   }
   const accessCipher = encryptSecret(tokens.accessToken);
-  const saved = await withActor(actor, (db) =>
-    db.query<Row>(
-      `update crm.mcp_servers
-       set access_token_cipher = $4, refresh_token_cipher = coalesce($5::text, refresh_token_cipher), access_expires_at = $6,
-         refresh_lease_until = null
-       where id = $1 and user_id = $2 and refresh_token_cipher = $3
-       returning ${COLUMNS}`,
-      [row.id, actor.userId, row.refresh_token_cipher, accessCipher, tokens.refreshToken ? encryptSecret(tokens.refreshToken) : null, tokens.expiresAt],
-    ),
-  );
-  if (!saved.rows[0]) throw unanswered(row.name);
-  return { token: tokens.accessToken, cipher: accessCipher };
+  const refreshCipher = tokens.refreshToken ? encryptSecret(tokens.refreshToken) : null;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const saved = await withActor(actor, (db) =>
+        db.query<Row>(
+          `update crm.mcp_servers
+           set access_token_cipher = $4, refresh_token_cipher = coalesce($5::text, refresh_token_cipher), access_expires_at = $6,
+             refresh_lease_until = null
+           where id = $1 and user_id = $2 and refresh_token_cipher = $3
+           returning ${COLUMNS}`,
+          [row.id, actor.userId, row.refresh_token_cipher, accessCipher, refreshCipher, tokens.expiresAt],
+        ),
+      );
+      if (!saved.rows[0]) throw new CrmError("conflict", SAVE_CONFLICT, 409);
+      return { token: tokens.accessToken, cipher: accessCipher };
+    } catch (error) {
+      if (error instanceof ShownError) throw error;
+      console.error("Saving a renewed MCP sign-in failed", redactedError(error));
+      if (attempt >= SAVE_RETRIES) throw new CrmError("conflict", SAVE_CONFLICT, 409);
+      await new Promise((resolve) => setTimeout(resolve, SAVE_RETRY_MS * attempt));
+    }
+  }
 }
 
 async function signedInToken(actor: UserActor, start: Row, options: Options, rejected: string | null) {
@@ -542,8 +573,8 @@ async function signedInToken(actor: UserActor, start: Row, options: Options, rej
   throw unanswered(start.name);
 }
 
-function refusedToken(error: unknown) {
-  return error instanceof McpClientError && error.kind === "token_refused" && error.status === 401;
+function refusedToken(error: unknown, status = 401) {
+  return error instanceof McpClientError && error.kind === "token_refused" && error.status === status;
 }
 
 async function withServer<T>(actor: UserActor, row: Row, options: Options, run: (token: string | null) => Promise<T>): Promise<T> {
@@ -552,6 +583,7 @@ async function withServer<T>(actor: UserActor, row: Row, options: Options, run: 
   try {
     return await run(first.token);
   } catch (error) {
+    if (refusedToken(error, 403)) throw await markRefused(actor, row, first.cipher);
     if (!refusedToken(error)) throw error;
   }
   const current = await readRow(actor, row.id);
@@ -559,6 +591,7 @@ async function withServer<T>(actor: UserActor, row: Row, options: Options, run: 
   try {
     return await run(second.token);
   } catch (error) {
+    if (refusedToken(error, 403)) throw await markRefused(actor, current, second.cipher);
     if (!refusedToken(error)) throw error;
     await markExpired(actor, { ...current, access_token_cipher: second.cipher }, "access");
     throw expiredError();
@@ -597,7 +630,9 @@ function pickClient(plan: OAuthPlan, target: SignInTarget, redirectUri: string):
   if (target.typed) {
     return { client: { ...target.typed, authMethod: ownAppMethod(plan.authMethods, target.typed.clientSecret !== null) }, kind: "own" };
   }
-  if (reuse?.oauth_client_kind === "own" && reuse.oauth_client_id) return { client: clientOf(reuse), kind: "own" };
+  if (reuse?.oauth_client_kind === "own" && reuse.oauth_client_id && (reuse.oauth_issuer === null || reuse.oauth_issuer === plan.issuer)) {
+    return { client: clientOf(reuse), kind: "own" };
+  }
   if (reuse?.oauth_client_kind === "registered" && reuse.oauth_client_id && reuse.oauth_issuer === plan.issuer && reuse.oauth_redirect_uri === redirectUri) {
     return { client: clientOf(reuse), kind: "registered" };
   }
@@ -608,6 +643,7 @@ async function startSignIn(actor: UserActor, plan: OAuthPlan, target: SignInTarg
   let chosen = pickClient(plan, target, options.redirectUri);
   if (!chosen && plan.registrationEndpoint) chosen = { client: await registerClient(plan, options.redirectUri, options), kind: "registered" };
   if (!chosen) {
+    if (target.reuse?.oauth_client_kind === "own") throw new McpOAuthError(ENTER_CLIENT);
     if (target.reuse) throw new McpOAuthError(SIGN_IN_FAILED);
     return { ownApp: { redirectUri: options.redirectUri } };
   }
@@ -736,8 +772,20 @@ export async function finishMcpSignIn(actor: UserActor, params: URLSearchParams,
       options,
     );
   } catch (error) {
-    if (error instanceof McpOAuthError) throw new McpOAuthError(error.kind === "client" ? CLIENT_REFUSED : SIGN_IN_FAILED, error.kind);
-    throw error;
+    if (!(error instanceof McpOAuthError)) throw error;
+    if (error.kind === "client" && pending.client_kind === "registered") {
+      if (pending.server_id) {
+        await withActor(actor, (db) =>
+          db.query("update crm.mcp_servers set oauth_client_id = null where id = $1 and user_id = $2 and oauth_client_id = $3 and oauth_client_kind = 'registered'", [
+            pending.server_id,
+            actor.userId,
+            pending.client_id,
+          ]),
+        );
+      }
+      throw new McpOAuthError(SIGN_IN_FAILED, error.kind);
+    }
+    throw new McpOAuthError(error.kind === "client" ? CLIENT_REFUSED : SIGN_IN_FAILED, error.kind);
   }
   const tools = snapshot(await listMcpTools({ url: pending.url, token: tokens.accessToken, label: pending.name, fetchImpl: options.fetchImpl }));
   const values = [
@@ -765,7 +813,7 @@ export async function finishMcpSignIn(actor: UserActor, params: URLSearchParams,
            oauth_auth_method = $9, oauth_redirect_uri = $10, oauth_resource = $11, oauth_scope = $12,
            tools = $13::jsonb,
            tool_modes = coalesce((select jsonb_object_agg(key, value) from jsonb_each(tool_modes) where value = '"off"'::jsonb or key = any($16::text[])), '{}'::jsonb),
-           status = 'connected', last_error = null, checked_at = now()
+           status = 'connected', last_error = null, checked_at = now(), needs_sign_in = false
          where id = $14 and user_id = $15 and url = $17
          returning id`,
         [...values, pending.server_id, actor.userId, tools.map((tool) => tool.name), pending.url],
@@ -806,11 +854,11 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
   const newHost = new URL(url).origin !== new URL(row.url).origin;
   const typedId = changes.clientId === undefined ? null : cleanClientField(changes.clientId, "clientId");
   if (changes.clientId !== undefined && !typedId) throw new CrmError("invalid_input", "Enter the client ID.", 400, { field: "clientId" });
-  const clientId = typedId ?? row.oauth_client_id;
+  const clientId = typedId ?? (newHost ? null : row.oauth_client_id);
   const typedSecret = changes.clientSecret === undefined ? null : cleanClientField(changes.clientSecret, "clientSecret");
-  const secretCipher = typedSecret ? encryptSecret(typedSecret) : row.oauth_client_secret_cipher;
+  const secretCipher = typedSecret ? encryptSecret(typedSecret) : newHost ? null : row.oauth_client_secret_cipher;
   const signOut = newHost || clientId !== row.oauth_client_id;
-  const relist = !signOut && url !== row.url;
+  const relist = !signOut && url !== row.url && hasTokens(row) && !row.needs_sign_in;
   const tools = relist
     ? snapshot(await withServer(actor, row, options, (token) => listMcpTools({ url, token, label: name, fetchImpl: options.fetchImpl })))
     : null;
@@ -823,6 +871,8 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
            refresh_token_cipher = case when $7::boolean then null else refresh_token_cipher end,
            access_expires_at = case when $7::boolean then null else access_expires_at end,
            refresh_lease_until = case when $7::boolean then null else refresh_lease_until end,
+           needs_sign_in = case when $7::boolean then true else needs_sign_in end,
+           oauth_issuer = case when $14::boolean or $16::boolean then null else oauth_issuer end,
            status = case when $7::boolean then 'error' when $8::boolean then 'connected' else status end,
            last_error = case when $7::boolean then $9 when $8::boolean then null else last_error end,
            tools = case when $8::boolean then $10::jsonb else tools end,
@@ -846,6 +896,7 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
           row.name,
           newHost,
           row.oauth_client_id,
+          typedId !== null && typedId !== row.oauth_client_id,
         ],
       ),
     );
@@ -856,5 +907,18 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
     return toServer(saved.rows[0]);
   } catch (error) {
     throw duplicate(error, name) ?? error;
+  }
+}
+
+export async function signInDestination(actor: UserActor | null, params: URLSearchParams, origin: string, options: Options = {}) {
+  if (!actor) return new URL("/login", origin);
+  try {
+    const id = await finishMcpSignIn(actor, params, options);
+    return new URL(`${SETTINGS_PATHS.connections}/mcp/${id}`, origin);
+  } catch (error) {
+    if (!(error instanceof ShownError)) console.error("MCP sign-in failed", redactedError(error));
+    const back = new URL(SETTINGS_PATHS.connections, origin);
+    back.searchParams.set("error", error instanceof ShownError ? error.message : SIGN_IN_FAILED);
+    return back;
   }
 }

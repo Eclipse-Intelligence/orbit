@@ -12,8 +12,9 @@ export const SIGN_IN_EXPIRED = "Sign-in expired. Reconnect.";
 
 const METADATA_BYTES_MAX = 1_000_000;
 const OAUTH_TIMEOUT_MS = 20_000;
-const TRANSIENT_ERROR = /rate|limit|internal|unavailable|timeout|fatal|temporar|busy/i;
+const NOT_REFUSALS = new Set(["server_error", "temporarily_unavailable", "ratelimited", "accesslimited"]);
 const CLIENT_ERROR = /client/i;
+const PRIVATE_REFUSED = "Private and local addresses can't be used.";
 
 export type AuthMethod = "none" | "client_secret_post" | "client_secret_basic";
 
@@ -66,9 +67,27 @@ export function parseChallenge(header: string | null | undefined) {
   return params;
 }
 
+function checked(raw: string) {
+  try {
+    return validateMcpUrl(raw);
+  } catch (error) {
+    if (error instanceof McpClientError && error.message === PRIVATE_REFUSED) throw error;
+    throw new McpOAuthError(SIGN_IN_FAILED);
+  }
+}
+
+function usable(raw: string) {
+  try {
+    return validateMcpUrl(raw).href;
+  } catch {
+    return null;
+  }
+}
+
 function endpoint(raw: unknown) {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  return validateMcpUrl(raw).href;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string" || !raw.trim()) throw new McpOAuthError(SIGN_IN_FAILED);
+  return checked(raw).href;
 }
 
 function sameIssuer(a: string, b: string) {
@@ -77,7 +96,7 @@ function sameIssuer(a: string, b: string) {
 
 function privateRefusal(error: unknown) {
   for (let current = error; current && typeof current === "object"; current = (current as { cause?: unknown }).cause) {
-    if (current instanceof WebPageError) return new McpClientError("Private and local addresses can't be used.");
+    if (current instanceof WebPageError) return new McpClientError(PRIVATE_REFUSED);
   }
   return null;
 }
@@ -138,7 +157,8 @@ function wellKnown(base: URL, name: string, insert: boolean) {
 }
 
 function resourceMetadataUrls(serverUrl: URL, challenge: Record<string, string> | null) {
-  if (challenge?.resource_metadata) return [challenge.resource_metadata];
+  const advertised = challenge?.resource_metadata ? usable(challenge.resource_metadata) : null;
+  if (advertised) return [advertised];
   const urls = [wellKnown(serverUrl, "oauth-protected-resource", true), wellKnown(serverUrl, "oauth-protected-resource", false)];
   return [...new Set(urls)];
 }
@@ -180,7 +200,7 @@ export async function discoverOAuth(serverUrl: string, challengeHeader: string |
   }
   if (resourceUrl.origin !== server.origin) throw new McpOAuthError(SIGN_IN_FAILED);
   const issuerText = String((resourceMetadata.authorization_servers as unknown[])[0]).trim();
-  const issuerUrl = validateMcpUrl(issuerText);
+  const issuerUrl = checked(issuerText);
   let metadata: Record<string, unknown> | null = null;
   for (const url of authorizationMetadataUrls(issuerUrl)) {
     const found = await getJson(url, options);
@@ -190,8 +210,8 @@ export async function discoverOAuth(serverUrl: string, challengeHeader: string |
     }
   }
   if (!metadata) throw new McpOAuthError(SIGN_IN_FAILED);
-  const authorizeEndpoint = endpoint(metadata.authorization_endpoint);
-  const tokenEndpoint = endpoint(metadata.token_endpoint);
+  const authorizeEndpoint = endpoint(metadata.authorization_endpoint ?? "");
+  const tokenEndpoint = endpoint(metadata.token_endpoint ?? "");
   if (!authorizeEndpoint || !tokenEndpoint) throw new McpOAuthError(SIGN_IN_FAILED);
   const methods = Array.isArray(metadata.code_challenge_methods_supported) ? metadata.code_challenge_methods_supported : [];
   if (!methods.includes("S256")) throw new McpOAuthError(`${label} doesn't offer secure sign-in (PKCE), so Orbit can't sign in to it.`);
@@ -302,11 +322,12 @@ export function issuerMatches(expected: string, returned: string | null, require
   return sameIssuer(expected, returned);
 }
 
-function classify(status: number, error: string | null) {
+function classify(status: number, body: Record<string, unknown> | null) {
+  const error = typeof body?.error === "string" ? body.error : null;
+  if (!error || NOT_REFUSALS.has(error)) return "transient" as const;
   if (status === 408 || status === 429 || status >= 500) return "transient" as const;
-  if (error && TRANSIENT_ERROR.test(error) && !/grant|token|revoked|expired/i.test(error)) return "transient" as const;
-  if (error && CLIENT_ERROR.test(error)) return "client" as const;
-  return "auth" as const;
+  if (status >= 300 && status < 400) return "transient" as const;
+  return CLIENT_ERROR.test(error) ? ("client" as const) : ("auth" as const);
 }
 
 export async function requestTokens(
@@ -323,7 +344,7 @@ export async function requestTokens(
     form.set("client_id", client.clientId);
     if (client.authMethod === "client_secret_post" && client.clientSecret) form.set("client_secret", client.clientSecret);
   }
-  const secrets = [client.clientSecret, ...Object.values(grant)];
+  const secrets = [client.clientSecret, grant.code, grant.code_verifier, grant.refresh_token];
   let response: Response;
   try {
     response = await postTo(tokenEndpoint, { headers, body: form.toString() }, options);
@@ -342,9 +363,8 @@ export async function requestTokens(
   const source = body && typeof body.access_token === "string" ? body : nested && typeof nested.access_token === "string" ? nested : null;
   const failed = !response.ok || !body || body.ok === false || typeof body.error === "string" || !source;
   if (failed) {
-    const error = typeof body?.error === "string" ? body.error : null;
     logUpstream("MCP sign-in", response.status, text, secrets);
-    throw new McpOAuthError(SIGN_IN_FAILED, response.ok && !body ? "transient" : classify(response.status, error));
+    throw new McpOAuthError(SIGN_IN_FAILED, classify(response.status, body));
   }
   const access = source.access_token as string;
   const refresh = typeof source.refresh_token === "string" && source.refresh_token ? source.refresh_token : null;
