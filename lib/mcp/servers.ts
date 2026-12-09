@@ -440,7 +440,7 @@ function refusedSignIn(name: string) {
   return `${name} refused the sign-in. Reconnect.`;
 }
 
-const ENTER_CLIENT = "Enter the client ID in Edit, then Reconnect.";
+const SIGN_IN_MOVED = "This server's sign-in moved. Delete it and add it again.";
 const SAVE_RETRIES = 3;
 const SAVE_RETRY_MS = 150;
 
@@ -631,8 +631,9 @@ function pickClient(plan: OAuthPlan, target: SignInTarget, redirectUri: string):
   if (target.typed) {
     return { client: { ...target.typed, authMethod: ownAppMethod(plan.authMethods, target.typed.clientSecret !== null) }, kind: "own" };
   }
-  if (reuse?.oauth_client_kind === "own" && reuse.oauth_client_id && (reuse.oauth_issuer === null || sameIssuer(reuse.oauth_issuer, plan.issuer))) {
-    return { client: clientOf(reuse), kind: "own" };
+  if (reuse?.oauth_client_kind === "own" && reuse.oauth_client_id && reuse.oauth_issuer !== null && sameIssuer(reuse.oauth_issuer, plan.issuer)) {
+    const client = clientOf(reuse);
+    return { client: { ...client, authMethod: ownAppMethod(plan.authMethods, client.clientSecret !== null) }, kind: "own" };
   }
   if (
     reuse?.oauth_client_kind === "registered" &&
@@ -646,29 +647,13 @@ function pickClient(plan: OAuthPlan, target: SignInTarget, redirectUri: string):
   return null;
 }
 
-async function forgetStaleClient(actor: UserActor, row: Row) {
-  await withActor(actor, (db) =>
-    db.query(
-      `update crm.mcp_servers
-       set oauth_client_id = null, oauth_client_secret_cipher = null, oauth_issuer = null,
-         access_token_cipher = null, refresh_token_cipher = null, access_expires_at = null, refresh_lease_until = null,
-         needs_sign_in = true, status = 'error', last_error = $4, checked_at = now()
-       where id = $1 and user_id = $2 and oauth_client_kind = 'own' and oauth_client_id = $3`,
-      [row.id, actor.userId, row.oauth_client_id, ENTER_CLIENT],
-    ),
-  );
-}
-
 async function startSignIn(actor: UserActor, plan: OAuthPlan, target: SignInTarget, options: SignInOptions): Promise<McpConnectResult> {
-  const stale = target.reuse;
-  if (stale?.oauth_client_kind === "own" && stale.oauth_client_id && stale.oauth_issuer !== null && !sameIssuer(stale.oauth_issuer, plan.issuer)) {
-    await forgetStaleClient(actor, stale);
-    throw new McpOAuthError(ENTER_CLIENT);
-  }
+  const own = target.reuse?.oauth_client_kind === "own" ? target.reuse : null;
+  if (own && (own.oauth_issuer === null || !sameIssuer(own.oauth_issuer, plan.issuer))) throw new McpOAuthError(SIGN_IN_MOVED);
   let chosen = pickClient(plan, target, options.redirectUri);
+  if (!chosen && own) throw new McpOAuthError(SIGN_IN_FAILED);
   if (!chosen && plan.registrationEndpoint) chosen = { client: await registerClient(plan, options.redirectUri, options), kind: "registered" };
   if (!chosen) {
-    if (target.reuse?.oauth_client_kind === "own") throw new McpOAuthError(ENTER_CLIENT);
     if (target.reuse) throw new McpOAuthError(SIGN_IN_FAILED);
     return { ownApp: { redirectUri: options.redirectUri } };
   }
@@ -886,10 +871,11 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
   const newHost = new URL(url).origin !== new URL(row.url).origin;
   const typedId = changes.clientId === undefined ? null : cleanClientField(changes.clientId, "clientId");
   if (changes.clientId !== undefined && !typedId) throw new CrmError("invalid_input", "Enter the client ID.", 400, { field: "clientId" });
-  const clientId = typedId ?? (newHost ? null : row.oauth_client_id);
+  const clientId = typedId ?? row.oauth_client_id;
+  const newClient = clientId !== row.oauth_client_id;
   const typedSecret = changes.clientSecret === undefined ? null : cleanClientField(changes.clientSecret, "clientSecret");
-  const secretCipher = typedSecret ? encryptSecret(typedSecret) : newHost ? null : row.oauth_client_secret_cipher;
-  const signOut = newHost || clientId !== row.oauth_client_id;
+  const secretCipher = typedSecret ? encryptSecret(typedSecret) : newClient ? null : row.oauth_client_secret_cipher;
+  const signOut = newHost || newClient;
   const relist = !signOut && url !== row.url && hasTokens(row) && !row.needs_sign_in;
   const tools = relist
     ? snapshot(await withServer(actor, row, options, (token) => listMcpTools({ url, token, label: name, fetchImpl: options.fetchImpl })))
@@ -904,7 +890,6 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
            access_expires_at = case when $7::boolean then null else access_expires_at end,
            refresh_lease_until = case when $7::boolean then null else refresh_lease_until end,
            needs_sign_in = case when $7::boolean then true else needs_sign_in end,
-           oauth_issuer = case when $14::boolean or $16::boolean then null else oauth_issuer end,
            status = case when $7::boolean then 'error' when $8::boolean then 'connected' else status end,
            last_error = case when $7::boolean then $9 when $8::boolean then null else last_error end,
            tools = case when $8::boolean then $10::jsonb else tools end,
@@ -928,7 +913,6 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
           row.name,
           newHost,
           row.oauth_client_id,
-          typedId !== null && typedId !== row.oauth_client_id,
         ],
       ),
     );

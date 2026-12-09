@@ -681,33 +681,23 @@ describe("MCP sign-in, round two", () => {
     const first = oauthWorld({ host: "issuer-a.example.test", registration: false, authMethods: ["client_secret_post"] });
     first.addClient("own-a", "secret-a-value");
     const id = await signedIn(first, "Issuer", { clientId: "own-a", clientSecret: "secret-a-value" });
-    const leaked = (world: ReturnType<typeof oauthWorld>) =>
-      world.seen.filter((item) => item.body.includes("own-a") || item.body.includes("secret-a-value") || item.url.includes("own-a"));
+    const issuer = (await getAdminPool().query("select oauth_issuer from crm.mcp_servers where id = $1", [id])).rows[0].oauth_issuer;
 
-    const noRegistration = oauthWorld({ host: "issuer-b.example.test", registration: false, authMethods: ["client_secret_post"] });
-    const moved = await updateMcpServer(owner, id, { url: noRegistration.mcpUrl });
-    assert.equal(moved.needsSignIn, true);
-    assert.equal(moved.clientId, null);
-    assert.equal(moved.hasClientSecret, false);
-    const raw = await rawRow(id);
-    assert.equal(raw.oauth_client_id, null);
-    assert.equal(raw.oauth_client_secret_cipher, null);
-    const fetchB = both(first, noRegistration, "issuer-b.example.test");
-    await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: fetchB, redirectUri: REDIRECT }), { message: "Enter the client ID in Edit, then Reconnect." });
-    assert.deepEqual(leaked(noRegistration), []);
-
-    await updateMcpServer(owner, id, { clientId: "own-b", clientSecret: "secret-b-value" });
-    noRegistration.addClient("own-b", "secret-b-value");
-    const signInUrl = await reconnectMcpServer(owner, id, { fetchImpl: fetchB, redirectUri: REDIRECT });
-    assert.equal(new URL(signInUrl).searchParams.get("client_id"), "own-b");
-    await finishMcpSignIn(owner, noRegistration.authorize(signInUrl), { fetchImpl: fetchB });
-    assert.equal(noRegistration.state.lastToken?.get("client_secret"), "secret-b-value");
-    assert.deepEqual(leaked(noRegistration), []);
-
-    await getAdminPool().query("update crm.mcp_servers set oauth_issuer = 'https://someone-else.example.test' where id = $1", [id]);
-    const calls = noRegistration.seen.length;
-    await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: fetchB, redirectUri: REDIRECT }), { message: "Enter the client ID in Edit, then Reconnect." });
-    assert.ok(noRegistration.seen.slice(calls).every((item) => !item.body.includes("secret-b-value") && !item.url.includes("own-b")));
+    for (const registration of [false, true]) {
+      const elsewhere = oauthWorld({ host: `issuer-b-${registration}.example.test`, registration, authMethods: ["client_secret_post", "none"] });
+      const moved = await updateMcpServer(owner, id, { url: elsewhere.mcpUrl });
+      assert.equal(moved.needsSignIn, true);
+      assert.equal(moved.clientId, "own-a");
+      assert.equal((await getAdminPool().query("select oauth_issuer from crm.mcp_servers where id = $1", [id])).rows[0].oauth_issuer, issuer);
+      const fetchB = both(first, elsewhere, elsewhere.mcpUrl.replace(/^https:\/\/|\/mcp$/g, ""));
+      await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: fetchB, redirectUri: REDIRECT }), { message: "This server's sign-in moved. Delete it and add it again." });
+      assert.deepEqual(
+        elsewhere.seen.filter((item) => item.method === "POST" && !item.url.endsWith("/mcp")),
+        [],
+      );
+      assert.ok(elsewhere.seen.every((item) => !item.body.includes("own-a") && !item.body.includes("secret-a-value") && !item.url.includes("own-a")));
+      assert.equal(elsewhere.state.registrations, 0);
+    }
 
     const registered = oauthWorld({ host: "issuer-c.example.test" });
     const regId = await signedIn(registered, "Registered");
@@ -838,39 +828,28 @@ describe("MCP sign-in, round two", () => {
     assert.equal(moved.needsSignIn, true);
   });
 
-  it("lets an own app re-enter its client ID after the issuer changes, and sends nothing to the new issuer before that", async () => {
+  it("refuses an own app whose issuer moved, with or without needing sign-in, and sends nothing", async () => {
     const world = oauthWorld({ host: "reissue.example.test", registration: false, authMethods: ["client_secret_post"], issuerTrailingSlash: true });
     world.addClient("own-x", "secret-x-value");
     const id = await signedIn(world, "Reissue", { clientId: "own-x", clientSecret: "secret-x-value" });
 
-    await getAdminPool().query("update crm.mcp_servers set oauth_issuer = 'https://reissue.example.test' where id = $1", [id]);
-    world.revokeAccess();
-    world.revokeRefresh();
-    await assert.rejects(callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl }), { message: SIGN_IN_EXPIRED });
+    await getAdminPool().query("update crm.mcp_servers set oauth_issuer = 'https://reissue.example.test', status = 'error' where id = $1", [id]);
     const sameButSlash = await reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
     assert.equal(new URL(sameButSlash).searchParams.get("client_id"), "own-x");
 
-    await getAdminPool().query("update crm.mcp_servers set oauth_issuer = 'https://old-issuer.example.test' where id = $1", [id]);
-    const before = world.seen.length;
-    const carries = () => world.seen.slice(before).filter((item) => item.body.includes("own-x") || item.body.includes("secret-x-value") || item.url.includes("own-x"));
-    await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT }), { message: "Enter the client ID in Edit, then Reconnect." });
-    assert.deepEqual(carries(), []);
-
-    const cleared = await getMcpServer(owner, id);
-    assert.equal(cleared.clientId, null);
-    assert.equal(cleared.hasClientSecret, false);
-    assert.equal(cleared.needsSignIn, true);
-    assert.equal(cleared.lastError, "Enter the client ID in Edit, then Reconnect.");
-    const resubmitted = await updateMcpServer(owner, id, { clientId: "own-x", clientSecret: "secret-x-value" });
-    assert.equal(resubmitted.clientId, "own-x");
-    assert.equal((await getAdminPool().query("select oauth_issuer from crm.mcp_servers where id = $1", [id])).rows[0].oauth_issuer, null);
-    const signInUrl = await reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
-    assert.equal(new URL(signInUrl).searchParams.get("client_id"), "own-x");
-    assert.equal(await finishMcpSignIn(owner, world.authorize(signInUrl), { fetchImpl: world.fetchImpl }), id);
-    assert.equal((await getMcpServer(owner, id)).needsSignIn, false);
+    for (const needs of [false, true]) {
+      await getAdminPool().query("update crm.mcp_servers set oauth_issuer = 'https://old-issuer.example.test', needs_sign_in = $2 where id = $1", [id, needs]);
+      const before = await rawRow(id);
+      const calls = world.seen.length;
+      await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT }), { message: "This server's sign-in moved. Delete it and add it again." });
+      assert.ok(world.seen.slice(calls).every((item) => item.method === "GET" || item.url.endsWith("/mcp")), String(needs));
+      assert.ok(world.seen.slice(calls).every((item) => !item.body.includes("own-x") && !item.body.includes("secret-x-value") && !item.url.includes("own-x")));
+      assert.deepEqual(await rawRow(id), before);
+      assert.equal((await getMcpServer(owner, id)).clientId, "own-x");
+    }
   });
 
-  it("keeps the issuer through a secret-only edit, so a later issuer change still asks for the client", async () => {
+  it("keeps the issuer through a secret-only edit", async () => {
     const world = oauthWorld({ host: "secretedit.example.test", registration: false, authMethods: ["client_secret_post"] });
     world.addClient("own-s", "secret-s-one");
     const id = await signedIn(world, "Secret edit", { clientId: "own-s", clientSecret: "secret-s-one" });
@@ -880,49 +859,35 @@ describe("MCP sign-in, round two", () => {
     const edited = await updateMcpServer(owner, id, { clientSecret: "secret-s-two" });
     assert.equal(edited.signedIn, true);
     assert.equal(await issuerOf(), issuer);
-
-    const moved = oauthWorld({ host: "secretedit.example.test", issuerPath: "/v2", registration: false, authMethods: ["client_secret_post"] });
-    const before = moved.seen.length;
-    await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: moved.fetchImpl, redirectUri: REDIRECT }), { message: "Enter the client ID in Edit, then Reconnect." });
-    assert.ok(moved.seen.slice(before).every((item) => !item.body.includes("own-s") && !item.body.includes("secret-s") && !item.url.includes("own-s")));
-    assert.equal((await getMcpServer(owner, id)).clientId, null);
+    assert.equal(decryptSecret((await rawRow(id)).oauth_client_secret_cipher!), "secret-s-two");
   });
 
-  it("asks for the client again when the issuer changes on a server in error that isn't marked for sign-in", async () => {
-    const world = oauthWorld({ host: "errissuer.example.test", registration: false, authMethods: ["client_secret_post"] });
-    world.addClient("own-e", "secret-e-value");
-    const id = await signedIn(world, "Error issuer", { clientId: "own-e", clientSecret: "secret-e-value" });
-    await getAdminPool().query("update crm.mcp_servers set status = 'error', last_error = 'Error issuer didn''t answer. Try again.', oauth_issuer = 'https://old.example.test' where id = $1", [id]);
-    assert.equal((await getMcpServer(owner, id)).needsSignIn, false);
+  it("drops the old secret when the client ID changes without a new one", async () => {
+    const world = oauthWorld({ host: "newid.example.test", registration: false, authMethods: ["client_secret_post", "none"] });
+    world.addClient("own-old", "secret-old-value");
+    const id = await signedIn(world, "New ID", { clientId: "own-old", clientSecret: "secret-old-value" });
+    const issuer = (await getAdminPool().query("select oauth_issuer from crm.mcp_servers where id = $1", [id])).rows[0].oauth_issuer;
+    const changed = await updateMcpServer(owner, id, { clientId: "own-new" });
+    assert.equal(changed.clientId, "own-new");
+    assert.equal(changed.hasClientSecret, false);
+    assert.equal(changed.needsSignIn, true);
+    assert.equal((await rawRow(id)).oauth_client_secret_cipher, null);
+    assert.equal((await getAdminPool().query("select oauth_issuer from crm.mcp_servers where id = $1", [id])).rows[0].oauth_issuer, issuer);
+    const withSecret = await updateMcpServer(owner, id, { clientId: "own-newer", clientSecret: "secret-newer-value" });
+    assert.equal(withSecret.hasClientSecret, true);
+    assert.equal(decryptSecret((await rawRow(id)).oauth_client_secret_cipher!), "secret-newer-value");
+  });
 
-    await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT }), { message: "Enter the client ID in Edit, then Reconnect." });
-    const cleared = await getMcpServer(owner, id);
-    assert.equal(cleared.clientId, null);
-    assert.equal(cleared.signedIn, false);
-    assert.equal(cleared.needsSignIn, true);
-    assert.equal(cleared.status, "error");
-
-    await updateMcpServer(owner, id, { clientId: "own-e", clientSecret: "secret-e-value" });
+  it("works out an own app's token method again, so a public client can gain a secret", async () => {
+    const world = oauthWorld({ host: "public.example.test", registration: false, authMethods: ["client_secret_post", "none"] });
+    world.addClient("own-public", null);
+    const id = await signedIn(world, "Public", { clientId: "own-public" });
+    assert.equal(world.state.lastToken?.get("client_secret"), null);
+    world.addClient("own-public", "secret-later-value");
+    await updateMcpServer(owner, id, { clientSecret: "secret-later-value" });
     const signInUrl = await reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
-    assert.equal(new URL(signInUrl).searchParams.get("client_id"), "own-e");
     assert.equal(await finishMcpSignIn(owner, world.authorize(signInUrl), { fetchImpl: world.fetchImpl }), id);
-    const back = await getMcpServer(owner, id);
-    assert.equal(back.status, "connected");
-    assert.equal(back.needsSignIn, false);
-  });
-
-  it("says the server refused the sign-in when the first tool list answers 401", async () => {
-    const world = oauthWorld({ host: "firstlist401.example.test" });
-    const start = await connectMcpServer(owner, { name: "First 401", url: world.mcpUrl }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
-    assert.ok("signIn" in start);
-    const params = world.authorize(start.signIn);
-    const revoking: typeof fetch = async (input, init) => {
-      const response = await world.fetchImpl(input, init);
-      if (String(input).endsWith("/token")) world.revokeAccess();
-      return response;
-    };
-    const back = await signInDestination(owner, params, "https://orbit.example.test", { fetchImpl: revoking });
-    assert.equal(back.searchParams.get("error"), "First 401 refused the sign-in.");
+    assert.equal(world.state.lastToken?.get("client_secret"), "secret-later-value");
   });
 
   it("says the server refused the sign-in when it rejects the first tool list", async () => {
