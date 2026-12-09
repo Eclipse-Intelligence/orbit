@@ -12,7 +12,16 @@ export const SIGN_IN_EXPIRED = "Sign-in expired. Reconnect.";
 
 const METADATA_BYTES_MAX = 1_000_000;
 const OAUTH_TIMEOUT_MS = 20_000;
-const NOT_REFUSALS = new Set(["server_error", "temporarily_unavailable", "ratelimited", "accesslimited"]);
+const NOT_REFUSALS = new Set([
+  "server_error",
+  "temporarily_unavailable",
+  "ratelimited",
+  "accesslimited",
+  "internal_error",
+  "fatal_error",
+  "service_unavailable",
+  "request_timeout",
+]);
 const CLIENT_ERROR = /client/i;
 const PRIVATE_REFUSED = "Private and local addresses can't be used.";
 
@@ -90,7 +99,7 @@ function endpoint(raw: unknown) {
   return checked(raw).href;
 }
 
-function sameIssuer(a: string, b: string) {
+export function sameIssuer(a: string, b: string) {
   return a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 }
 

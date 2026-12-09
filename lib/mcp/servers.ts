@@ -17,6 +17,7 @@ import {
   ownAppMethod,
   registerClient,
   requestTokens,
+  sameIssuer,
   SIGN_IN_CANCELLED,
   SIGN_IN_EXPIRED,
   SIGN_IN_FAILED,
@@ -630,10 +631,16 @@ function pickClient(plan: OAuthPlan, target: SignInTarget, redirectUri: string):
   if (target.typed) {
     return { client: { ...target.typed, authMethod: ownAppMethod(plan.authMethods, target.typed.clientSecret !== null) }, kind: "own" };
   }
-  if (reuse?.oauth_client_kind === "own" && reuse.oauth_client_id && (reuse.oauth_issuer === null || reuse.oauth_issuer === plan.issuer)) {
+  if (reuse?.oauth_client_kind === "own" && reuse.oauth_client_id && (reuse.oauth_issuer === null || sameIssuer(reuse.oauth_issuer, plan.issuer))) {
     return { client: clientOf(reuse), kind: "own" };
   }
-  if (reuse?.oauth_client_kind === "registered" && reuse.oauth_client_id && reuse.oauth_issuer === plan.issuer && reuse.oauth_redirect_uri === redirectUri) {
+  if (
+    reuse?.oauth_client_kind === "registered" &&
+    reuse.oauth_client_id &&
+    reuse.oauth_issuer !== null &&
+    sameIssuer(reuse.oauth_issuer, plan.issuer) &&
+    reuse.oauth_redirect_uri === redirectUri
+  ) {
     return { client: clientOf(reuse), kind: "registered" };
   }
   return null;
@@ -787,7 +794,14 @@ export async function finishMcpSignIn(actor: UserActor, params: URLSearchParams,
     }
     throw new McpOAuthError(error.kind === "client" ? CLIENT_REFUSED : SIGN_IN_FAILED, error.kind);
   }
-  const tools = snapshot(await listMcpTools({ url: pending.url, token: tokens.accessToken, label: pending.name, fetchImpl: options.fetchImpl }));
+  let listed: McpTool[];
+  try {
+    listed = await listMcpTools({ url: pending.url, token: tokens.accessToken, label: pending.name, fetchImpl: options.fetchImpl });
+  } catch (error) {
+    if (error instanceof McpClientError && error.kind === "token_refused") throw new McpOAuthError(`${pending.name} refused the sign-in.`);
+    throw error;
+  }
+  const tools = snapshot(listed);
   const values = [
     encryptSecret(tokens.accessToken),
     tokens.refreshToken ? encryptSecret(tokens.refreshToken) : null,
@@ -896,7 +910,7 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
           row.name,
           newHost,
           row.oauth_client_id,
-          typedId !== null && typedId !== row.oauth_client_id,
+          changes.clientId !== undefined || changes.clientSecret !== undefined,
         ],
       ),
     );

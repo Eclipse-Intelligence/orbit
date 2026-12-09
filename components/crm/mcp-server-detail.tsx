@@ -126,7 +126,7 @@ function EditForm({
     if (name !== server.name) changes.name = name;
     if (url !== server.url) changes.url = url;
     if (signsIn) {
-      if (server.ownApp && clientId.trim() !== (server.clientId ?? "")) changes.clientId = clientId;
+      if (server.ownApp && (server.needsSignIn || clientId.trim() !== (server.clientId ?? ""))) changes.clientId = clientId;
       if (server.ownApp && clientSecret.trim() !== "") changes.clientSecret = clientSecret;
     } else if (clearToken) changes.token = null;
     else if (token.trim() !== "") changes.token = token;
@@ -285,6 +285,7 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
   const [server, setServer] = useState(initial);
   const [editing, setEditing] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [bulk, setBulk] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [toolError, setToolError] = useState<string | null>(null);
@@ -295,7 +296,9 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
 
   useEffect(() => {
     const back = (event: PageTransitionEvent) => {
-      if (event.persisted) setChecking(false);
+      if (!event.persisted) return;
+      setChecking(false);
+      setReconnecting(false);
     };
     window.addEventListener("pageshow", back);
     return () => window.removeEventListener("pageshow", back);
@@ -319,11 +322,11 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
   }
 
   async function reconnect() {
-    setChecking(true);
+    setReconnecting(true);
     setError(null);
     const result = await reconnectMcpServerAction(server.id).catch(() => ({ error: "Couldn't sign in. Try again." }));
     if ("error" in result) {
-      setChecking(false);
+      setReconnecting(false);
       setError(result.error);
       return;
     }
@@ -413,15 +416,18 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
             </p>
           )}
         </div>
-        {expired ? (
-          <Button variant="secondary" size="sm" className="hit" disabled={checking} onClick={() => void reconnect()}>
-            {checking ? "Reconnecting…" : "Reconnect"}
-          </Button>
-        ) : (
-          <Button variant="secondary" size="sm" className="hit" disabled={checking} onClick={() => void check()}>
-            {checking ? "Checking…" : "Check again"}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {!expired && (
+            <Button variant="secondary" size="sm" className="hit" disabled={checking || reconnecting} onClick={() => void check()}>
+              {checking ? "Checking…" : "Check again"}
+            </Button>
+          )}
+          {(expired || (server.auth === "oauth" && broken)) && (
+            <Button variant="secondary" size="sm" className="hit" disabled={checking || reconnecting} onClick={() => void reconnect()}>
+              {reconnecting ? "Reconnecting…" : "Reconnect"}
+            </Button>
+          )}
+        </div>
       </section>
 
       <section aria-labelledby="mcp-tools-heading" className="border-sidebar-border bg-sidebar-accent rounded-xl border">

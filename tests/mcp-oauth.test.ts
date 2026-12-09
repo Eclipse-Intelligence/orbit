@@ -838,6 +838,55 @@ describe("MCP sign-in, round two", () => {
     assert.equal(moved.needsSignIn, true);
   });
 
+  it("lets an own app re-enter its client ID after the issuer changes, and sends nothing to the new issuer before that", async () => {
+    const world = oauthWorld({ host: "reissue.example.test", registration: false, authMethods: ["client_secret_post"], issuerTrailingSlash: true });
+    world.addClient("own-x", "secret-x-value");
+    const id = await signedIn(world, "Reissue", { clientId: "own-x", clientSecret: "secret-x-value" });
+
+    await getAdminPool().query("update crm.mcp_servers set oauth_issuer = 'https://reissue.example.test' where id = $1", [id]);
+    world.revokeAccess();
+    world.revokeRefresh();
+    await assert.rejects(callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl }), { message: SIGN_IN_EXPIRED });
+    const sameButSlash = await reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.equal(new URL(sameButSlash).searchParams.get("client_id"), "own-x");
+
+    await getAdminPool().query("update crm.mcp_servers set oauth_issuer = 'https://old-issuer.example.test' where id = $1", [id]);
+    const before = world.seen.length;
+    const carries = () => world.seen.slice(before).filter((item) => item.body.includes("own-x") || item.body.includes("secret-x-value") || item.url.includes("own-x"));
+    await assert.rejects(reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT }), { message: "Enter the client ID in Edit, then Reconnect." });
+    assert.deepEqual(carries(), []);
+
+    const resubmitted = await updateMcpServer(owner, id, { clientId: "own-x" });
+    assert.equal(resubmitted.clientId, "own-x");
+    assert.equal((await getAdminPool().query("select oauth_issuer from crm.mcp_servers where id = $1", [id])).rows[0].oauth_issuer, null);
+    const signInUrl = await reconnectMcpServer(owner, id, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.equal(new URL(signInUrl).searchParams.get("client_id"), "own-x");
+    assert.equal(await finishMcpSignIn(owner, world.authorize(signInUrl), { fetchImpl: world.fetchImpl }), id);
+    assert.equal((await getMcpServer(owner, id)).needsSignIn, false);
+  });
+
+  it("says the server refused the sign-in when it rejects the first tool list", async () => {
+    const world = oauthWorld({ host: "firstlist.example.test" });
+    const start = await connectMcpServer(owner, { name: "First list", url: world.mcpUrl }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.ok("signIn" in start);
+    world.state.forbid = true;
+    const back = await signInDestination(owner, world.authorize(start.signIn), "https://orbit.example.test", { fetchImpl: world.fetchImpl });
+    assert.equal(back.pathname, "/settings/connections");
+    assert.equal(back.searchParams.get("error"), "First list refused the sign-in.");
+    assert.ok(!(await listMcpServers(owner)).some((server) => server.name === "First list"));
+  });
+
+  it("keeps the sign-in through Slack's temporary errors", async () => {
+    const world = oauthWorld({ host: "slackish.example.test" });
+    const id = await signedIn(world, "Slackish");
+    for (const error of ["internal_error", "fatal_error", "service_unavailable", "request_timeout"]) {
+      await expireAccess(id);
+      world.state.refreshReply = () => Response.json({ ok: false, error });
+      await assert.rejects(callMcpTool(owner, { id }, "list_projects", {}, "action", { fetchImpl: world.fetchImpl }), { message: "Slackish didn't answer. Try again." }, error);
+      assert.equal((await getMcpServer(owner, id)).needsSignIn, false, error);
+    }
+  });
+
   it("redirects from the callback to the server, or back to Connections with the reason", async () => {
     const origin = "https://orbit.example.test";
     const world = oauthWorld({ host: "callback.example.test" });
