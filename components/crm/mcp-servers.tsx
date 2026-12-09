@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import CopyButton from "@/components/_ui/copy-button";
 import Field from "@/components/_ui/field";
 import { Input } from "@/components/_ui/input";
 import { Sheet, SheetCloseButton, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/_ui/sheet";
@@ -65,6 +66,9 @@ function AddServerForm({ onClose, onPending }: { onClose: () => void; onPending:
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
   const [found, setFound] = useState<Found | null>(null);
+  const [ownApp, setOwnApp] = useState<string | null>(null);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
   const [pending, setPendingState] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,10 +80,20 @@ function AddServerForm({ onClose, onPending }: { onClose: () => void; onPending:
   async function connect() {
     setPending(true);
     setError(null);
-    const result = await connectMcpServerAction({ name, url, token }).catch(() => ({ error: "Couldn't connect. Try again." }));
+    const result = await connectMcpServerAction({ name, url, token, ...(ownApp ? { clientId, clientSecret } : {}) }).catch(() => ({
+      error: "Couldn't connect. Try again.",
+    }));
+    if ("signIn" in result) {
+      window.location.assign(result.signIn);
+      return;
+    }
     setPending(false);
     if ("error" in result) {
       setError(result.error);
+      return;
+    }
+    if ("ownApp" in result) {
+      setOwnApp(result.ownApp.redirectUri);
       return;
     }
     setFound({ name, url, token, tools: result.tools });
@@ -101,7 +115,7 @@ function AddServerForm({ onClose, onPending }: { onClose: () => void; onPending:
 
   const shown = found ? found.tools.slice(0, SHOWN_TOOLS) : [];
   const more = found ? found.tools.length - shown.length : 0;
-  const ready = name.trim() !== "" && url.trim() !== "";
+  const ready = name.trim() !== "" && url.trim() !== "" && (!ownApp || clientId.trim() !== "");
 
   return (
     <>
@@ -168,6 +182,39 @@ function AddServerForm({ onClose, onPending }: { onClose: () => void; onPending:
                     onChange={(event) => setToken(event.target.value)}
                   />
                 </Field>
+                {ownApp && (
+                  <>
+                    <p className="caption-style text-subtle leading-[1.4]">
+                      {`${name.trim() || "This server"} needs an app you create. Add this redirect URL to it, then paste its client ID and secret.`}
+                    </p>
+                    <Field label="Redirect URL" htmlFor="mcp-redirect">
+                      <div className="flex items-center gap-2">
+                        <Input id="mcp-redirect" readOnly value={ownApp} className="min-w-0 flex-1 font-mono text-[13px]" onFocus={(event) => event.target.select()} />
+                        <CopyButton text={ownApp} className="hit h-9 shrink-0" ariaLabel="Copy redirect URL" />
+                      </div>
+                    </Field>
+                    <Field label="Client ID" htmlFor="mcp-client-id">
+                      <Input
+                        id="mcp-client-id"
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        value={clientId}
+                        onChange={(event) => setClientId(event.target.value)}
+                      />
+                    </Field>
+                    <Field label="Client secret" htmlFor="mcp-client-secret">
+                      <Input
+                        id="mcp-client-secret"
+                        type="password"
+                        autoComplete="off"
+                        placeholder="Optional"
+                        value={clientSecret}
+                        onChange={(event) => setClientSecret(event.target.value)}
+                      />
+                    </Field>
+                  </>
+                )}
               </>
             )}
             {error && (

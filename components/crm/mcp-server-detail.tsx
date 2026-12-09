@@ -12,13 +12,14 @@ import {
   allowReadOnlyToolsAction,
   checkMcpServerAction,
   deleteMcpServerAction,
+  reconnectMcpServerAction,
   setMcpToolModeAction,
   updateMcpServerAction,
 } from "@/app/(crm)/settings/mcp-servers";
 import { McpStatus } from "@/components/crm/mcp-servers";
 import { formatWhen } from "@/lib/companies";
 import type { McpToolMode } from "@/lib/mcp/servers";
-import { modeOf, toolsLine, type McpServerView, type McpToolView } from "@/lib/mcp/view";
+import { modeOf, needsSignIn, toolsLine, type McpServerView, type McpToolView } from "@/lib/mcp/view";
 
 const MODES: { value: McpToolMode; label: string }[] = [
   { value: "ask", label: "Ask first" },
@@ -106,8 +107,12 @@ function EditForm({
   const [name, setName] = useState(server.name);
   const [url, setUrl] = useState(server.url);
   const [token, setToken] = useState("");
+  const [clientId, setClientId] = useState(server.clientId ?? "");
+  const [clientSecret, setClientSecret] = useState("");
   const [pending, setPendingState] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const signsIn = server.auth === "oauth";
 
   function setPending(next: boolean) {
     setPendingState(next);
@@ -117,10 +122,13 @@ function EditForm({
   async function save(clearToken: boolean) {
     setPending(true);
     setError(null);
-    const changes: { name?: string; url?: string; token?: string | null } = {};
+    const changes: { name?: string; url?: string; token?: string | null; clientId?: string; clientSecret?: string } = {};
     if (name !== server.name) changes.name = name;
     if (url !== server.url) changes.url = url;
-    if (clearToken) changes.token = null;
+    if (signsIn) {
+      if (server.ownApp && clientId.trim() !== (server.clientId ?? "")) changes.clientId = clientId;
+      if (server.ownApp && clientSecret.trim() !== "") changes.clientSecret = clientSecret;
+    } else if (clearToken) changes.token = null;
     else if (token.trim() !== "") changes.token = token;
     if (Object.keys(changes).length === 0) {
       setPending(false);
@@ -165,21 +173,51 @@ function EditForm({
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
               />
-              {server.hasToken && token.trim() === "" && newHost(server.url, url) && (
+              {!signsIn && server.hasToken && token.trim() === "" && newHost(server.url, url) && (
                 <p className="caption-style text-subtle leading-[1.4]">The saved token won&apos;t be sent to a new host. Enter one if it needs it.</p>
               )}
+              {signsIn && newHost(server.url, url) && (
+                <p className="caption-style text-subtle leading-[1.4]">The sign-in won&apos;t be sent to a new host. Reconnect after saving.</p>
+              )}
             </Field>
-            <Field label="Token" htmlFor="mcp-edit-token">
-              <Input
-                id="mcp-edit-token"
-                type="password"
-                autoComplete="off"
-                placeholder={server.hasToken ? `Saved, ending ${server.tokenHint ?? ""}. Enter a new one to replace it.` : "Optional. Sent as a bearer token."}
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-              />
-            </Field>
-            {server.hasToken && (
+            {signsIn ? (
+              server.ownApp && (
+                <>
+                  <Field label="Client ID" htmlFor="mcp-edit-client-id">
+                    <Input
+                      id="mcp-edit-client-id"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={clientId}
+                      onChange={(event) => setClientId(event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Client secret" htmlFor="mcp-edit-client-secret">
+                    <Input
+                      id="mcp-edit-client-secret"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={server.hasClientSecret ? "Saved. Enter a new one to replace it." : "Optional"}
+                      value={clientSecret}
+                      onChange={(event) => setClientSecret(event.target.value)}
+                    />
+                  </Field>
+                </>
+              )
+            ) : (
+              <Field label="Token" htmlFor="mcp-edit-token">
+                <Input
+                  id="mcp-edit-token"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={server.hasToken ? `Saved, ending ${server.tokenHint ?? ""}. Enter a new one to replace it.` : "Optional. Sent as a bearer token."}
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                />
+              </Field>
+            )}
+            {!signsIn && server.hasToken && (
               <div>
                 <Button variant="ghost" size="sm" className="hit" disabled={pending} onClick={() => void save(true)}>
                   Remove token
@@ -253,6 +291,7 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
   const [error, setError] = useState<string | null>(null);
 
   const broken = server.status === "error";
+  const expired = needsSignIn(server);
   const waiting = server.tools.filter((tool) => tool.readOnly && modeOf(server, tool.name) === "ask").length;
 
   function show(next: McpServerView) {
@@ -269,6 +308,18 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
       return;
     }
     show(result.server);
+  }
+
+  async function reconnect() {
+    setChecking(true);
+    setError(null);
+    const result = await reconnectMcpServerAction(server.id).catch(() => ({ error: "Couldn't sign in. Try again." }));
+    if ("error" in result) {
+      setChecking(false);
+      setError(result.error);
+      return;
+    }
+    window.location.assign(result.signIn);
   }
 
   async function setMode(tool: string, mode: McpToolMode) {
@@ -346,7 +397,7 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
           {broken && server.checkedAt && <span className="caption-style text-subtle">{`Checked ${formatWhen(server.checkedAt)}`}</span>}
           <span className="caption-style text-faint font-mono break-all">
             {server.url}
-            {server.hasToken ? ` · token ending ${server.tokenHint ?? ""}` : ""}
+            {server.auth === "oauth" ? " · signed in" : server.hasToken ? ` · token ending ${server.tokenHint ?? ""}` : ""}
           </span>
           {error && (
             <p role="alert" className="caption-style text-danger leading-[1.4]">
@@ -354,9 +405,15 @@ export default function McpServerDetail({ initial }: { initial: McpServerView })
             </p>
           )}
         </div>
-        <Button variant="secondary" size="sm" className="hit" disabled={checking} onClick={() => void check()}>
-          {checking ? "Checking…" : "Check again"}
-        </Button>
+        {expired ? (
+          <Button variant="secondary" size="sm" className="hit" disabled={checking} onClick={() => void reconnect()}>
+            {checking ? "Reconnecting…" : "Reconnect"}
+          </Button>
+        ) : (
+          <Button variant="secondary" size="sm" className="hit" disabled={checking} onClick={() => void check()}>
+            {checking ? "Checking…" : "Check again"}
+          </Button>
+        )}
       </section>
 
       <section aria-labelledby="mcp-tools-heading" className="border-sidebar-border bg-sidebar-accent rounded-xl border">

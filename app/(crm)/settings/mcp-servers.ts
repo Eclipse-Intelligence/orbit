@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getUserActor } from "@/lib/auth/user";
 import { ShownError } from "@/lib/crm/errors";
@@ -8,14 +9,17 @@ import {
   addMcpServer,
   allowReadOnlyTools,
   checkMcpServer,
+  connectMcpServer,
   deleteMcpServer,
-  previewMcpServer,
+  reconnectMcpServer,
   setMcpToolModes,
   updateMcpServer,
   type McpToolMode,
 } from "@/lib/mcp/servers";
 import { toServerView, toToolView, type McpServerView, type McpToolView } from "@/lib/mcp/view";
+import { mcpRedirectUri } from "@/lib/mcp/oauth";
 import { SETTINGS_PATHS } from "@/lib/settings-nav";
+import { siteOrigin } from "@/lib/site-url";
 
 const SAVE_FAILED = "Couldn't save. Try again.";
 
@@ -36,14 +40,34 @@ function refresh(id?: string) {
 }
 
 type ServerFields = { name: string; url: string; token: string };
+type ConnectFields = ServerFields & { clientId?: string; clientSecret?: string };
 
-export async function connectMcpServerAction(input: ServerFields): Promise<{ error: string } | { tools: McpToolView[] }> {
+async function redirectUri() {
+  const store = await headers();
+  const host = store.get("x-forwarded-host") ?? store.get("host");
+  const proto = store.get("x-forwarded-proto") ?? "http";
+  return mcpRedirectUri(siteOrigin() ?? `${proto}://${host}`);
+}
+
+export async function connectMcpServerAction(
+  input: ConnectFields,
+): Promise<{ error: string } | { tools: McpToolView[] } | { signIn: string } | { ownApp: { redirectUri: string } }> {
   const user = await requireUser();
   try {
-    const tools = await previewMcpServer(user, input);
-    return { tools: tools.map(toToolView) };
+    const result = await connectMcpServer(user, input, { redirectUri: await redirectUri() });
+    if ("tools" in result) return { tools: result.tools.map(toToolView) };
+    return result;
   } catch (error) {
     return failure(error, "Couldn't connect. Try again.");
+  }
+}
+
+export async function reconnectMcpServerAction(id: string): Promise<{ error: string } | { signIn: string }> {
+  const user = await requireUser();
+  try {
+    return { signIn: await reconnectMcpServer(user, id, { redirectUri: await redirectUri() }) };
+  } catch (error) {
+    return failure(error, "Couldn't sign in. Try again.");
   }
 }
 
@@ -60,7 +84,7 @@ export async function addMcpServerAction(input: ServerFields): Promise<{ error: 
 
 export async function updateMcpServerAction(
   id: string,
-  changes: { name?: string; url?: string; token?: string | null },
+  changes: { name?: string; url?: string; token?: string | null; clientId?: string; clientSecret?: string },
 ): Promise<{ error: string } | { server: McpServerView }> {
   const user = await requireUser();
   try {
