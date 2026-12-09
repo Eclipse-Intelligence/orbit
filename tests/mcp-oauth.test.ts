@@ -890,6 +890,20 @@ describe("MCP sign-in, round two", () => {
     assert.equal(world.state.lastToken?.get("client_secret"), "secret-later-value");
   });
 
+  it("says the server refused the sign-in when the first tool list answers 401", async () => {
+    const world = oauthWorld({ host: "firstlist401.example.test" });
+    const start = await connectMcpServer(owner, { name: "First 401", url: world.mcpUrl }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });
+    assert.ok("signIn" in start);
+    const params = world.authorize(start.signIn);
+    const revoking: typeof fetch = async (input, init) => {
+      const response = await world.fetchImpl(input, init);
+      if (String(input).endsWith("/token")) world.revokeAccess();
+      return response;
+    };
+    const back = await signInDestination(owner, params, "https://orbit.example.test", { fetchImpl: revoking });
+    assert.equal(back.searchParams.get("error"), "First 401 refused the sign-in.");
+  });
+
   it("says the server refused the sign-in when it rejects the first tool list", async () => {
     const world = oauthWorld({ host: "firstlist.example.test" });
     const start = await connectMcpServer(owner, { name: "First list", url: world.mcpUrl }, { fetchImpl: world.fetchImpl, redirectUri: REDIRECT });

@@ -654,7 +654,7 @@ async function startSignIn(actor: UserActor, plan: OAuthPlan, target: SignInTarg
   if (!chosen && own) throw new McpOAuthError(SIGN_IN_FAILED);
   if (!chosen && plan.registrationEndpoint) chosen = { client: await registerClient(plan, options.redirectUri, options), kind: "registered" };
   if (!chosen) {
-    if (target.reuse) throw new McpOAuthError(SIGN_IN_FAILED);
+    if (target.reuse) throw new McpOAuthError(SIGN_IN_MOVED);
     return { ownApp: { redirectUri: options.redirectUri } };
   }
   const { client, kind } = chosen;
