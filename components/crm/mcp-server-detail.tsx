@@ -126,7 +126,7 @@ function EditForm({
     if (name !== server.name) changes.name = name;
     if (url !== server.url) changes.url = url;
     if (signsIn) {
-      if (server.ownApp && (server.needsSignIn || clientId.trim() !== (server.clientId ?? ""))) changes.clientId = clientId;
+      if (server.ownApp && clientId.trim() !== (server.clientId ?? "")) changes.clientId = clientId;
       if (server.ownApp && clientSecret.trim() !== "") changes.clientSecret = clientSecret;
     } else if (clearToken) changes.token = null;
     else if (token.trim() !== "") changes.token = token;

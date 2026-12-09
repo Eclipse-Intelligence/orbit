@@ -646,7 +646,25 @@ function pickClient(plan: OAuthPlan, target: SignInTarget, redirectUri: string):
   return null;
 }
 
+async function forgetStaleClient(actor: UserActor, row: Row) {
+  await withActor(actor, (db) =>
+    db.query(
+      `update crm.mcp_servers
+       set oauth_client_id = null, oauth_client_secret_cipher = null, oauth_issuer = null,
+         access_token_cipher = null, refresh_token_cipher = null, access_expires_at = null, refresh_lease_until = null,
+         needs_sign_in = true, status = 'error', last_error = $4, checked_at = now()
+       where id = $1 and user_id = $2 and oauth_client_kind = 'own' and oauth_client_id = $3`,
+      [row.id, actor.userId, row.oauth_client_id, ENTER_CLIENT],
+    ),
+  );
+}
+
 async function startSignIn(actor: UserActor, plan: OAuthPlan, target: SignInTarget, options: SignInOptions): Promise<McpConnectResult> {
+  const stale = target.reuse;
+  if (stale?.oauth_client_kind === "own" && stale.oauth_client_id && stale.oauth_issuer !== null && !sameIssuer(stale.oauth_issuer, plan.issuer)) {
+    await forgetStaleClient(actor, stale);
+    throw new McpOAuthError(ENTER_CLIENT);
+  }
   let chosen = pickClient(plan, target, options.redirectUri);
   if (!chosen && plan.registrationEndpoint) chosen = { client: await registerClient(plan, options.redirectUri, options), kind: "registered" };
   if (!chosen) {
@@ -910,7 +928,7 @@ async function updateSignedInServer(actor: UserActor, row: Row, changes: McpServ
           row.name,
           newHost,
           row.oauth_client_id,
-          changes.clientId !== undefined || changes.clientSecret !== undefined,
+          typedId !== null && typedId !== row.oauth_client_id,
         ],
       ),
     );
