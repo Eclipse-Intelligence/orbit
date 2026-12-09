@@ -39,11 +39,15 @@ export type McpEndpoint = {
 type Stage = "connect" | "call";
 
 export class McpClientError extends ShownError {
-  readonly kind: "token_refused" | null;
+  readonly kind: "token_refused" | "sign_in_expired" | "sign_in_refused" | null;
+  readonly status: number | null;
+  readonly challenge: string | null;
 
-  constructor(message: string, kind: "token_refused" | null = null) {
+  constructor(message: string, kind: "token_refused" | "sign_in_expired" | "sign_in_refused" | null = null, details: { status?: number; challenge?: string | null } = {}) {
     super(message);
     this.kind = kind;
+    this.status = details.status ?? null;
+    this.challenge = details.challenge ?? null;
   }
 }
 
@@ -85,10 +89,13 @@ function failed(endpoint: McpEndpoint, stage: Stage) {
   return stage === "connect" ? new McpClientError(CHECK_URL) : unanswered(endpoint);
 }
 
-function statusError(endpoint: McpEndpoint, status: number, text: string, stage: Stage) {
+function statusError(endpoint: McpEndpoint, status: number, text: string, stage: Stage, challenge: string | null = null) {
   logUpstream("MCP server", status, text, [endpoint.token]);
   if (status === 401 || status === 403) {
-    return new McpClientError(stage === "connect" ? TOKEN_REFUSED : `${label(endpoint)} refused the token. Check it in Settings › Connections.`, "token_refused");
+    return new McpClientError(stage === "connect" ? TOKEN_REFUSED : `${label(endpoint)} refused the token. Check it in Settings › Connections.`, "token_refused", {
+      status,
+      challenge,
+    });
   }
   if (status === 408 || status === 429 || status >= 500) return unanswered(endpoint);
   if (stage === "connect") return new McpClientError(CHECK_URL);
@@ -196,7 +203,7 @@ async function answer(endpoint: McpEndpoint, response: Response, id: string, sta
     if (error instanceof McpClientError) throw error;
     throw unanswered(endpoint);
   }
-  if (!response.ok) throw statusError(endpoint, response.status, text, stage);
+  if (!response.ok) throw statusError(endpoint, response.status, text, stage, response.headers.get("www-authenticate"));
   const message = parseMessages(text, response.headers.get("content-type") ?? "").find((item) => item.id === id && (item.result || item.error));
   if (!message) {
     if (stage === "connect") throw new McpClientError("That address didn't answer like an MCP server. Check the URL.");
@@ -237,7 +244,7 @@ async function open(endpoint: McpEndpoint, stage: Stage) {
   const notified = await post(endpoint, session, { jsonrpc: "2.0", method: "notifications/initialized" }, stage);
   if (!notified.ok) {
     const text = await readText(notified).catch(() => "");
-    throw statusError(endpoint, notified.status, text, stage);
+    throw statusError(endpoint, notified.status, text, stage, notified.headers.get("www-authenticate"));
   }
   await notified.body?.cancel().catch(() => undefined);
   return session;

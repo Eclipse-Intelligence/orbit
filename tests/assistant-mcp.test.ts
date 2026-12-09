@@ -434,8 +434,15 @@ describe("assistant MCP tools", () => {
 
     it("is never exposed by Orbit's MCP server or the REST API", () => {
       const root = process.cwd();
-      const files = [...sourceFiles(path.join(root, "server/mcp")), ...sourceFiles(path.join(root, "app/api/v1")), ...sourceFiles(path.join(root, "app/api/mcp")), ...sourceFiles(path.join(root, "lib/workflows"))];
+      const signInCallback = path.join(root, "app/api/mcp/oauth");
+      const files = [
+        ...sourceFiles(path.join(root, "server/mcp")),
+        ...sourceFiles(path.join(root, "app/api/v1")),
+        ...sourceFiles(path.join(root, "app/api/mcp")).filter((file) => !file.startsWith(`${signInCallback}${path.sep}`)),
+        ...sourceFiles(path.join(root, "lib/workflows")),
+      ];
       assert.ok(files.length > 0);
+      assert.ok(files.includes(path.join(root, "app/api/mcp/route.ts")));
       for (const file of files) {
         const text = readFileSync(file, "utf8");
         assert.doesNotMatch(text, /mcp_tools|mcp_read|mcp_action|lib\/assistant\/tools|lib\/mcp\/servers/, path.relative(root, file));

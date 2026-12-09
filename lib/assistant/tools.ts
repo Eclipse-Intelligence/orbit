@@ -456,8 +456,18 @@ function pickMcpServer(servers: McpServer[], wanted: unknown) {
   throw new CrmError("not_found", asked ? `You have no server called ${asked}. Your servers: ${names}.` : `Say which server to use. Your servers: ${names}.`, 404, { field: "server" });
 }
 
+function mcpSignInExpired(server: string) {
+  return `${server}: sign-in expired. Reconnect in Settings › Connections.`;
+}
+
+function mcpSignInRefused(server: string) {
+  return `${server} refused the sign-in. Reconnect in Settings › Connections.`;
+}
+
 function mcpFailure(error: unknown, server: string, tool: string, fence: string) {
   if (!(error instanceof ShownError)) throw error;
+  if (error instanceof McpClientError && error.kind === "sign_in_expired") return { error: mcpSignInExpired(server), field: null };
+  if (error instanceof McpClientError && error.kind === "sign_in_refused") return { error: mcpSignInRefused(server), field: null };
   if (error instanceof McpClientError && error.kind === "token_refused") {
     return { error: `${server} isn't connecting (the token was refused). Check it in Settings › Connections, then ask again.`, field: null };
   }
@@ -542,7 +552,11 @@ async function listMcpFor(actor: UserActor, args: Args, context: ToolContext) {
     servers: loaded.map(({ server }) => ({
       server: server.name,
       status: server.status,
-      ...(server.status === "error" && server.lastError ? { problem: fenceText(server.lastError, token) } : {}),
+      ...(server.needsSignIn
+        ? { problem: server.signedIn ? mcpSignInRefused(server.name) : mcpSignInExpired(server.name) }
+        : server.status === "error" && server.lastError
+          ? { problem: fenceText(server.lastError, token) }
+          : {}),
       tools: shown
         .filter((entry) => entry.server.id === server.id)
         .map(({ tool }) => ({
