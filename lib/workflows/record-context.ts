@@ -1,4 +1,5 @@
 import { withActor } from "@/lib/crm/context";
+import { CrmError } from "@/lib/crm/errors";
 import { fullContext, resolveScopeInDb, type ContextScope, type ContextSection } from "@/lib/crm/full-context";
 import { meetingsInDb, type BriefableMeeting } from "@/lib/crm/meeting-brief-store";
 import { taskPrepareSettings } from "@/lib/crm/task-prepare";
@@ -7,7 +8,7 @@ import { mailFullWhen } from "@/lib/mail/format";
 
 const UPCOMING_DAYS = 366;
 
-export type RunRecords = { companyId: string | null; contactId: string | null };
+export type RunRecords = { companyId: string | null; contactId: string | null; about?: string[] };
 
 function scopeOf(records: RunRecords): ContextScope {
   return {
@@ -33,7 +34,7 @@ async function upcomingMeetings(actor: UserActor, scope: ContextScope, now: Date
     const found = await meetingsInDb(db, actor, { from: now, to: new Date(now.getTime() + UPCOMING_DAYS * 86_400_000) }, false);
     const chosen = new Map<string, BriefableMeeting>();
     for (const meeting of found) {
-      if (!linked.has(meeting.id) && !meeting.guests.some((guest) => addresses.has(guest.email.toLowerCase()))) continue;
+      if (!linked.has(meeting.id) && !meeting.guests.some((guest) => !guest.declined && addresses.has(guest.email.toLowerCase()))) continue;
       const known = chosen.get(meeting.key);
       if (!known || (meeting.ready && !known.ready)) chosen.set(meeting.key, meeting);
     }
@@ -60,7 +61,11 @@ async function briefsSection(actor: UserActor, scope: ContextScope, now: Date): 
 export async function runRecordSections(actor: UserActor, records: RunRecords, options: { deadline: number; fetchImpl?: typeof fetch; now?: Date }): Promise<ContextSection[]> {
   if (!records.companyId && !records.contactId) return [];
   const scope = scopeOf(records);
-  const sections = await fullContext(actor, scope, options);
+  const sections = await fullContext(actor, scope, options).catch((error) => {
+    if (error instanceof CrmError && error.code === "unavailable") throw new CrmError(error.code, error.message, error.status, { ...error.details, retry: true });
+    throw error;
+  });
   const briefs = await briefsSection(actor, scope, options.now ?? new Date());
-  return [...sections, briefs].filter((section) => section.items.length > 0);
+  const about = { title: "The record this run is about", items: records.about ?? [] };
+  return [about, ...sections, briefs].filter((section) => section.items.length > 0);
 }

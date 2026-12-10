@@ -1025,7 +1025,8 @@ function runRecords(ctx: Ctx) {
     const value = (ctx.vars[kind] as { id?: unknown } | undefined)?.id;
     return typeof value === "string" && isUuid(value) ? value : null;
   };
-  return { companyId: id("company"), contactId: id("contact") };
+  const about = (["contact", "company"] as const).flatMap((kind) => (id(kind) ? [`${kind === "contact" ? "Contact" : "Company"}: ${JSON.stringify(ctx.vars[kind])}`] : []));
+  return { companyId: id("company"), contactId: id("contact"), about };
 }
 
 function recordSections(ctx: Ctx) {

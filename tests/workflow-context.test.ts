@@ -228,7 +228,7 @@ describe("an AI step with what Orbit knows switched on", () => {
     assert.equal(later.asked.length, 1);
     const user = later.asked[0].user;
     assert.match(user, /Does Northgate Clinics have a next step\?/);
-    assert.match(user, /What Orbit knows:/);
+    assert.match(user, /What Orbit knows:\n## The record this run is about\n\nCompany: \{[^\n]*"name":"Northgate Clinics"/);
     assert.match(user, /Chase Northgate pricing decision/);
     assert.match(user, /Can you send the pricing for one clinic by Friday\?/);
     assert.doesNotMatch(user, /Sam's private Northgate task/);
