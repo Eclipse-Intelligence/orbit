@@ -124,6 +124,11 @@ export const AI_MODELS = [
   { id: "claude-opus-5-5", label: "Opus 5.5 (strongest)" },
 ] as const;
 
+export function pinnedModel(model: string) {
+  const chosen = model.trim() || AI_MODELS[0].id;
+  return AI_MODELS.some((item) => item.id === chosen) ? `anthropic/${chosen}` : chosen;
+}
+
 export const FIELD_OPTIONS: Record<FieldObject, { key: string; label: string }[]> = {
   opportunity: [],
   company: [
