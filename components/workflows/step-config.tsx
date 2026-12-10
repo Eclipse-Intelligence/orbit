@@ -375,7 +375,7 @@ export default function StepConfig({
             </label>
             <label className="caption-style text-subtle flex items-start gap-2">
               <Checkbox className="mt-0.5" checked={c.context === true} onCheckedChange={(value) => update({ ...c, context: value === true })} />
-              <span>Include the record&apos;s details, activity, opportunities and emails</span>
+              <span>Include everything Orbit knows about the record</span>
             </label>
             <label className="caption-style text-subtle flex items-start gap-2">
               <Checkbox className="mt-0.5" checked={c.linkedin === true} onCheckedChange={(value) => update({ ...c, linkedin: value === true })} />

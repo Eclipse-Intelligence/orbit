@@ -323,7 +323,10 @@ describe("workflow capabilities", () => {
 
     const test = fakes([reply]);
     const tried = await startRun(owner, workflow.id, { test: true, record: { type: "contact", id: andrewId }, fetchImpl: test.fetchImpl });
-    assert.equal(tried.status, "succeeded");
+    assert.equal(tried.status, "paused");
+    await runWorkflowTick({ fetchImpl: test.fetchImpl, budgetMs: LONG_TICK_MS, long: true });
+    assert.equal((await getRunSteps(owner, tried.runId)).run.status, "succeeded");
+    assert.match(test.seen.ai[0].user, /Andrew Sanaghan/);
     assert.match(test.seen.ai[0].user, new RegExp(`id ${pilot.id}: Agency Pilot, £2,500 one-off\\. Three months`));
     assert.match(test.seen.ai[0].user, new RegExp(`id ${pro.id}: Pro, £900 monthly`));
     assert.match(test.seen.ai[0].user, /How to choose:\nPilot for new work\./);
@@ -331,7 +334,8 @@ describe("workflow capabilities", () => {
 
     const real = fakes([reply]);
     const done = await startRun(owner, workflow.id, { test: false, record: { type: "contact", id: andrewId }, fetchImpl: real.fetchImpl });
-    assert.equal(done.status, "succeeded");
+    await runWorkflowTick({ fetchImpl: real.fetchImpl, budgetMs: LONG_TICK_MS, long: true });
+    assert.equal((await getRunSteps(owner, done.runId)).run.status, "succeeded");
     const output = (await getRunSteps(owner, done.runId)).steps.find((step) => step.stepId === "create_proposal_1")?.output as { url: string; products: string[]; reason: string; total: string };
     assert.deepEqual(output.products, ["Agency Pilot"]);
     assert.equal(output.total, "£2,500 one-off");
@@ -343,7 +347,8 @@ describe("workflow capabilities", () => {
 
     const nothing = fakes([{ items: [], reason: "They only wanted advice." }]);
     const skipped = await startRun(owner, workflow.id, { test: false, record: { type: "contact", id: andrewId }, fetchImpl: nothing.fetchImpl });
-    assert.equal(skipped.status, "succeeded");
+    await runWorkflowTick({ fetchImpl: nothing.fetchImpl, budgetMs: LONG_TICK_MS, long: true });
+    assert.equal((await getRunSteps(owner, skipped.runId)).run.status, "succeeded");
     assert.equal((await listDocuments(owner, { contactId: andrewId })).length, 1);
   });
 });
