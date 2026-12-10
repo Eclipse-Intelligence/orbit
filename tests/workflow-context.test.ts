@@ -13,7 +13,8 @@ import type { UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import type { WorkflowDefinition } from "@/lib/workflows/definition";
 import { LONG_TICK_MS, runWorkflowTick } from "@/lib/workflows/engine";
-import { runRecordSections } from "@/lib/workflows/record-context";
+import { retryWhenUnavailable, runRecordSections } from "@/lib/workflows/record-context";
+import { CrmError } from "@/lib/crm/errors";
 import { createWorkflow, getRunSteps, saveWorkflow, startRun } from "@/lib/workflows/store";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 
@@ -191,11 +192,12 @@ describe("what a workflow's AI step knows about its record", () => {
     await meeting("Northgate: internal prep", new Date(Date.now() + 4 * DAY), { company_ids: [company], attendees: "[]" });
     await meeting("Someone else entirely", new Date(Date.now() + DAY), { attendees: JSON.stringify([{ name: "Other", email: "other@elsewhere.test" }]) });
     await meeting("Northgate: last month", new Date(Date.now() - 30 * DAY));
+    await meeting("Northgate: Sarah declined", new Date(Date.now() + 5 * DAY), { attendees: JSON.stringify([{ ...SARAH, response: "declined" }, { name: "Other", email: "other@elsewhere.test" }]) });
     const text = await seen({ companyId: company, contactId: null });
     const upcoming = text.slice(text.indexOf("upcoming meetings with them"));
     assert.match(upcoming, /Northgate: pricing review, with Sarah Cole\. Brief: ready/);
     assert.match(upcoming, /Northgate: rollout plan, with New Person\. Brief: none yet/);
-    assert.doesNotMatch(upcoming, /Someone else entirely|last month|internal prep/);
+    assert.doesNotMatch(upcoming, /Someone else entirely|last month|internal prep|Sarah declined/);
     assert.match(text, /Northgate: internal prep/);
     assert.match(upcoming, /in the 45 minutes before a meeting/);
     assert.ok(upcoming.indexOf("pricing review") < upcoming.indexOf("rollout plan"));
@@ -207,6 +209,15 @@ describe("what a workflow's AI step knows about its record", () => {
     const text = await seen({ companyId: null, contactId: sarah });
     assert.match(text, /Can you send the pricing for one clinic by Friday\?/);
     assert.match(text, /Daniel signs off anything over ten thousand pounds\./);
+  });
+
+  it("retries when the mailbox was too slow to read, and nothing else", () => {
+    const slow = retryWhenUnavailable(new CrmError("unavailable", "Couldn't read your email. Try again.", 503));
+    assert.ok(slow instanceof CrmError && slow.details?.retry === true && slow.message === "Couldn't read your email. Try again.");
+    const missing = new CrmError("not_found", "Company not found.", 404);
+    assert.equal(retryWhenUnavailable(missing), missing);
+    const broken = new Error("boom");
+    assert.equal(retryWhenUnavailable(broken), broken);
   });
 
   it("reads nothing when the run has no record", async () => {

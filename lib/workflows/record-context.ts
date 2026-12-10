@@ -58,12 +58,15 @@ async function briefsSection(actor: UserActor, scope: ContextScope, now: Date): 
   };
 }
 
+export function retryWhenUnavailable(error: unknown) {
+  return error instanceof CrmError && error.code === "unavailable" ? new CrmError(error.code, error.message, error.status, { ...error.details, retry: true }) : error;
+}
+
 export async function runRecordSections(actor: UserActor, records: RunRecords, options: { deadline: number; fetchImpl?: typeof fetch; now?: Date }): Promise<ContextSection[]> {
   if (!records.companyId && !records.contactId) return [];
   const scope = scopeOf(records);
   const sections = await fullContext(actor, scope, options).catch((error) => {
-    if (error instanceof CrmError && error.code === "unavailable") throw new CrmError(error.code, error.message, error.status, { ...error.details, retry: true });
-    throw error;
+    throw retryWhenUnavailable(error);
   });
   const briefs = await briefsSection(actor, scope, options.now ?? new Date());
   const about = { title: "The record this run is about", items: records.about ?? [] };
