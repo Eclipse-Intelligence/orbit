@@ -104,7 +104,8 @@ const PEOPLE_COUNTS = `
       and split_part(met.email, '@', 2) not in (select domain from own_domains)
       and not exists (
         select 1 from crm.contacts ct
-        where ct.workspace_id = $2 and ct.archived_at is null and ct.normalized_email = met.email
+        where ct.workspace_id in (select workspace_id from crm.workspace_members where user_id = $1)
+          and ct.archived_at is null and ct.normalized_email = met.email
       )
       and not exists (
         select 1 from crm.hidden_attendees h
