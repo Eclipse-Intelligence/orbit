@@ -1272,11 +1272,12 @@ export async function listPeopleMet(actor: UserActor, now = Date.now()): Promise
     if (emails.length === 0) return [];
     const known = await db.query<{ email: string }>(
       `select normalized_email as email from crm.contacts
-       where workspace_id = $1 and archived_at is null and normalized_email = any($2::text[])
+       where workspace_id in (select workspace_id from crm.workspace_members where user_id = $2)
+         and archived_at is null and normalized_email = any($1::text[])
        union
        select email from crm.hidden_attendees
-       where user_id = $3 and email = any($2::text[])`,
-      [actor.workspaceId, emails, actor.userId],
+       where user_id = $2 and email = any($1::text[])`,
+      [emails, actor.userId],
     );
     for (const row of known.rows) people.delete(row.email);
     return [...people.values()]

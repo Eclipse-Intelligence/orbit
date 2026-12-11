@@ -11,6 +11,7 @@ import {
   resetCalendarSync,
   syncCalendar,
 } from "@/lib/crm/calendar";
+import { captureStatus } from "@/lib/crm/capture";
 import { findClickUpLink } from "@/lib/crm/clickup";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
@@ -747,6 +748,25 @@ describe("calendar sync", () => {
       (await listPeopleMet(owner, now)).map((person) => person.email),
       ["pat@gmail.com", "future@later.io"],
     );
+
+    const toFileBefore = (await captureStatus(owner, now)).sections.toFile;
+    const elsewhere = await createUser("host@orbit-people-met.test", "Host");
+    await getAdminPool().query("insert into crm.workspace_members (workspace_id, user_id, role) values ($1, $2, 'member')", [
+      elsewhere.workspaceId,
+      owner.userId,
+    ]);
+    await createContact(elsewhere, { firstName: "Future", lastName: "Only", email: "future@later.io" });
+    const outsider = await createUser("outsider@orbit-people-met.test", "Outsider");
+    await createContact(outsider, { firstName: "Pat", email: "pat@gmail.com" });
+    assert.deepEqual(
+      (await listPeopleMet(owner, now)).map((person) => person.email),
+      ["pat@gmail.com"],
+    );
+    assert.equal((await captureStatus(owner, now)).sections.toFile, toFileBefore - 1);
+    await getAdminPool().query("delete from crm.workspace_members where workspace_id = $1 and user_id = $2", [
+      elsewhere.workspaceId,
+      owner.userId,
+    ]);
 
     const freeMail = await createContactFromAttendee(owner, { name: "Pat", email: "pat@gmail.com" });
     assert.equal(freeMail.created, true);
