@@ -19,7 +19,7 @@ import { applyDeferral, checkDeferrals, DEFERRAL_RULES, deferralEligible } from 
 import { stripQuoted } from "@/lib/mail/format";
 import { ownMailAddresses } from "@/lib/mail/follow-up-rules";
 import { workingDaysLater } from "@/lib/mail/later";
-import { offerTimes, refreshTimes, TIMES_MARK } from "@/lib/mail/scheduling";
+import { meetingWindow, offerTimes, refreshTimes, TIMES_MARK } from "@/lib/mail/scheduling";
 import { crmSender, crmValues, replyableSplit, splitJoin } from "@/lib/mail/split";
 import { checkCrmReplies } from "@/lib/mail/reply-checks";
 import { markColdPitch } from "@/lib/mail/subscriptions";
@@ -58,7 +58,8 @@ export type MailHelpSettings = { prepareReplies: boolean; autoRemindDays: number
 
 type PrepareReport = { prepared: number; skipped: number; reminders: number; checked: number; pitches: number; deferrals: number };
 
-const REPLY_SCHEMA = z.object({ needsReply: z.boolean(), meeting: z.boolean().optional(), pitch: z.boolean().optional(), body: z.string().nullable(), defer: DEFER_SCHEMA });
+const WINDOW_SCHEMA = z.object({ from: z.string().nullable().optional(), to: z.string().nullable().optional() }).nullable().optional().catch(null);
+const REPLY_SCHEMA = z.object({ needsReply: z.boolean(), meeting: z.boolean().optional(), window: WINDOW_SCHEMA, pitch: z.boolean().optional(), body: z.string().nullable(), defer: DEFER_SCHEMA });
 const PITCH_SCHEMA = z.object({ pitches: z.array(z.number()) });
 const PITCH_MAX_FAILURES = 3;
 const PITCH_RETRY_HOURS = 6;
@@ -392,7 +393,7 @@ async function prepareReply(
   const askDefer = await deferralEligible(actor, candidate.id, candidate.from_email).catch(() => false);
   const request = {
     system:
-      `You prepare email replies for ${name}, who reviews and sends them from their CRM. Reply with JSON only: {"needsReply": boolean, "meeting": boolean, ${askPitch ? '"pitch": boolean, ' : ""}${askDefer ? '"defer": {"note": string, "precision": string, "date": string, "theirs": boolean, "onlyDefers": boolean} or null, ' : ""}"body": string or null}. ` +
+      `You prepare email replies for ${name}, who reviews and sends them from their CRM. Reply with JSON only: {"needsReply": boolean, "meeting": boolean, "window": {"from": string, "to": string or null} or null, ${askPitch ? '"pitch": boolean, ' : ""}${askDefer ? '"defer": {"note": string, "precision": string, "date": string, "theirs": boolean, "onlyDefers": boolean} or null, ' : ""}"body": string or null}. ` +
       (askDefer ? `defer is set when the latest email is a deferral, otherwise null. ${DEFERRAL_RULES} ` : "") +
       (askPitch
         ? `The sender isn't in the CRM and has never written to ${name} before. pitch is true when the latest email is an unsolicited sales, marketing, recruiting, link-building or partnership pitch (cold outreach), and false for anything that could be a real enquiry, an introduction or a request for help. When unsure, pitch is false. When pitch is true, needsReply is false. `
@@ -406,6 +407,7 @@ async function prepareReply(
       "Use only facts from the conversation, its attachments and the CRM and call notes, and refer to an attachment by its name when it matters. Never invent prices, dates, availability, attachments or promises. " +
       `Avoid [square brackets]. Use one only when the reply can't be sent without a fact ${first} must supply, and never more than two. Prefer leaving a point for the conversation to a bracket. ` +
       `meeting is true when the latest email asks to find a time to meet or talk and no time is fixed yet. Then put ${TIMES_MARK} on its own line where the times go (Orbit fills in free times from the calendar and the booking link) and never suggest times yourself. ` +
+      "window is the dates they asked to meet within, as YYYY-MM-DD: from is the first day and to the last day, or null when they give only a start. For example, the first week back from Monday 4 January is from 4 January to Friday 8 January, next week is its Monday to Friday, and after the 10th starts on the 11th with to null. window is null when they name no dates or meeting is false. " +
       `When needsReply is false, body is null. ${UNTRUSTED} ${writingStyle()} Today is ${today()}.`,
     user: [
       ...contextBlocks(first, context, attachments),
@@ -452,8 +454,9 @@ async function prepareReply(
   }
   const written = result.data.needsReply && result.data.body && !pitched ? clean(result.data.body).replace(/\r\n/g, "\n").slice(0, BODY_MAX) : "";
   const template = written.includes(TIMES_MARK) ? written : null;
+  const window = template ? meetingWindow(result.data.window) : null;
   const offered = template
-    ? await offerTimes(actor, template).catch((error) => {
+    ? await offerTimes(actor, template, window).catch((error) => {
         console.error("Finding free times failed", error instanceof Error ? error.message : error);
         return { body: template.replace(TIMES_MARK, "[suggest some times]"), slots: [] as number[] };
       })
@@ -461,8 +464,8 @@ async function prepareReply(
   const body = offered ? offered.body.slice(0, BODY_MAX) : written;
   await withActor(actor, (db) =>
     db.query(
-      `insert into crm.mail_prepared (workspace_id, user_id, source_id, thread_key, message_id, kind, state, body, template, slots)
-       values ($1, $2, $3, $4, $5, 'reply', $6, $7, $8, $9::timestamptz[])
+      `insert into crm.mail_prepared (workspace_id, user_id, source_id, thread_key, message_id, kind, state, body, template, slots, window_from, window_to)
+       values ($1, $2, $3, $4, $5, 'reply', $6, $7, $8, $9::timestamptz[], $10::date, $11::date)
        on conflict (message_id, kind) do nothing`,
       [
         actor.workspaceId,
@@ -474,6 +477,8 @@ async function prepareReply(
         body || null,
         offered ? template : null,
         offered ? offered.slots.map((slot) => new Date(slot).toISOString()) : null,
+        offered ? (window?.from ?? null) : null,
+        offered ? (window?.to ?? null) : null,
       ],
     ),
   );
@@ -846,7 +851,16 @@ export async function prepareMail(
   }
 }
 
-type PreparedRow = { id: string; kind: PreparedKind; message_id: string; body: string; template: string | null; slots: (Date | string)[] | null };
+type PreparedRow = {
+  id: string;
+  kind: PreparedKind;
+  message_id: string;
+  body: string;
+  template: string | null;
+  slots: (Date | string)[] | null;
+  window_from?: string | null;
+  window_to?: string | null;
+};
 
 function toPrepared(row: PreparedRow): PreparedDraft {
   return {
@@ -872,7 +886,7 @@ export async function preparedFor(db: Db, actor: UserActor, messageId: string): 
 export async function freshPrepared(actor: UserActor, id: string, now = Date.now()): Promise<PreparedDraft | null> {
   const row = await withActor(actor, async (db) => {
     const result = await db.query<PreparedRow>(
-      "select id, kind, message_id, body, template, slots from crm.mail_prepared where id = $1 and user_id = $2 and body is not null",
+      "select id, kind, message_id, body, template, slots, window_from::text, window_to::text from crm.mail_prepared where id = $1 and user_id = $2 and body is not null",
       [id, actor.userId],
     );
     return result.rows[0] ?? null;
@@ -880,7 +894,8 @@ export async function freshPrepared(actor: UserActor, id: string, now = Date.now
   if (!row) return null;
   if (!row.template || !row.slots) return toPrepared(row);
   const offered = row.slots.map((slot) => new Date(slot).getTime());
-  const refreshed = await refreshTimes(actor, row.template, offered, now);
+  const window = meetingWindow({ from: row.window_from, to: row.window_to });
+  const refreshed = await refreshTimes(actor, row.template, offered, window, now);
   if (!refreshed) return toPrepared(row);
   const updated = await withActor(actor, async (db) => {
     const result = await db.query<PreparedRow>(

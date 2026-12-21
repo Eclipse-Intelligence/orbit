@@ -4,7 +4,8 @@ import { generateSlots, type BusyInterval, type SlotRules } from "@/lib/booking/
 import { withActor } from "@/lib/crm/context";
 import type { UserActor } from "@/lib/crm/types";
 import { mailOrigin } from "@/lib/mail/origin";
-import { zonedParts } from "@/lib/time";
+import { parseDateKey } from "@/lib/calendar-view";
+import { zonedParts, zonedTimeToDate } from "@/lib/time";
 
 export const TIMES_MARK = "[[times]]";
 
@@ -12,6 +13,10 @@ const DAY_MS = 86_400_000;
 const LOOK_AHEAD_DAYS = 14;
 const MIN_NOTICE_MINUTES = 240;
 const OFFERED = 3;
+const MAX_WINDOW_AHEAD_DAYS = 400;
+const MAX_WINDOW_DAYS = 60;
+
+export type MeetingWindow = { from: string; to: string | null };
 
 async function ownBusy(actor: UserActor, from: number, to: number): Promise<BusyInterval[]> {
   return withActor(actor, async (db) => {
@@ -55,8 +60,42 @@ function dayOf(instant: number, timeZone: string) {
   return { key: `${parts.year}-${parts.month}-${parts.day}`, hour: parts.hour };
 }
 
-export function pickTimes(rules: SlotRules, busy: BusyInterval[], now: number, count = OFFERED) {
-  const slots = generateSlots(rules, { from: now, to: now + LOOK_AHEAD_DAYS * DAY_MS, now, busy });
+export function meetingWindow(value: { from?: string | null; to?: string | null } | null | undefined): MeetingWindow | null {
+  const from = parseDateKey(value?.from);
+  if (!from) return null;
+  const to = parseDateKey(value?.to);
+  return { from, to: to && to >= from ? to : null };
+}
+
+function dayStart(key: string, timeZone: string) {
+  const [year, month, day] = key.split("-").map(Number);
+  return zonedTimeToDate({ year, month, day, hour: 0, minute: 0, second: 0 }, timeZone).getTime();
+}
+
+function searchRange(rules: SlotRules, now: number, window: MeetingWindow | null) {
+  const fallback = { from: now, to: now + LOOK_AHEAD_DAYS * DAY_MS };
+  if (!window) return fallback;
+  const start = dayStart(window.from, rules.timeZone);
+  const from = Math.max(now, start);
+  const asked = window.to ? dayStart(window.to, rules.timeZone) + DAY_MS : from + LOOK_AHEAD_DAYS * DAY_MS;
+  const to = Math.min(asked, from + MAX_WINDOW_DAYS * DAY_MS);
+  if (to <= now + rules.minNoticeMinutes * 60_000 || start > now + MAX_WINDOW_AHEAD_DAYS * DAY_MS) return fallback;
+  return { from, to };
+}
+
+function endsSoon(range: { to: number }, now: number) {
+  return range.to <= now + DAY_MS;
+}
+
+function freeSlots(rules: SlotRules, busy: BusyInterval[], now: number, window: MeetingWindow | null): number[] {
+  const range = searchRange(rules, now, window);
+  const horizonDays = Math.max(rules.horizonDays, Math.ceil((range.to - now) / DAY_MS) + 1);
+  const slots = generateSlots({ ...rules, horizonDays }, { ...range, now, busy });
+  return slots.length || !window || !endsSoon(range, now) ? slots : freeSlots(rules, busy, now, null);
+}
+
+export function pickTimes(rules: SlotRules, busy: BusyInterval[], now: number, window: MeetingWindow | null = null, count = OFFERED) {
+  const slots = freeSlots(rules, busy, now, window);
   const byDay = new Map<string, number[]>();
   for (const slot of slots) {
     const { key } = dayOf(slot, rules.timeZone);
@@ -108,17 +147,23 @@ export function renderTimes(template: string, slots: number[], rules: SlotRules,
   return template.replace(TIMES_MARK, timesText(slots, rules, link));
 }
 
-export async function offerTimes(actor: UserActor, template: string, now = Date.now()) {
+async function busyFor(actor: UserActor, rules: SlotRules, now: number, window: MeetingWindow | null) {
+  const range = searchRange(rules, now, window);
+  const to = endsSoon(range, now) ? Math.max(range.to, now + LOOK_AHEAD_DAYS * DAY_MS) : range.to;
+  return ownBusy(actor, range.from - DAY_MS, to + DAY_MS);
+}
+
+export async function offerTimes(actor: UserActor, template: string, window: MeetingWindow | null = null, now = Date.now()) {
   const setup = await schedulingSetup(actor);
-  const busy = await ownBusy(actor, now, now + (LOOK_AHEAD_DAYS + 1) * DAY_MS);
-  const slots = pickTimes(setup.rules, busy, now);
+  const busy = await busyFor(actor, setup.rules, now, window);
+  const slots = pickTimes(setup.rules, busy, now, window);
   return { body: renderTimes(template, slots, setup.rules, setup.link), slots };
 }
 
-export async function refreshTimes(actor: UserActor, template: string, offered: number[], now = Date.now()) {
+export async function refreshTimes(actor: UserActor, template: string, offered: number[], window: MeetingWindow | null = null, now = Date.now()) {
   const setup = await schedulingSetup(actor);
-  const busy = await ownBusy(actor, now, now + (LOOK_AHEAD_DAYS + 1) * DAY_MS);
+  const busy = await busyFor(actor, setup.rules, now, window);
   if (offered.length && timesStillFree(setup.rules, offered, busy, now)) return null;
-  const slots = pickTimes(setup.rules, busy, now);
+  const slots = pickTimes(setup.rules, busy, now, window);
   return { body: renderTimes(template, slots, setup.rules, setup.link), slots };
 }

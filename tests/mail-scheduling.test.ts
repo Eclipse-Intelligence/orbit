@@ -8,7 +8,7 @@ import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { eventFromThread } from "@/lib/mail/event";
 import { prepareMail, setMailHelp, updatePrepared } from "@/lib/mail/prepare";
-import { pickTimes, renderTimes, timesStillFree, TIMES_MARK } from "@/lib/mail/scheduling";
+import { meetingWindow, pickTimes, renderTimes, timesStillFree, TIMES_MARK } from "@/lib/mail/scheduling";
 import { syncMail } from "@/lib/mail/sync";
 import { getThread, listThreads } from "@/lib/mail/threads";
 import { createUser, resetDatabase } from "./helpers";
@@ -109,14 +109,63 @@ describe("scheduling replies and invites from email", () => {
     assert.match(text, /Tuesday 3 November, 10:00\n\(UK time, 30 minutes\)\n\nOr pick any time that suits you here: https:\/\/orbit.test\/book\/mark\n\nMark$/);
   });
 
+  it("offers times only inside the dates they asked for", () => {
+    const friday = Date.parse("2026-12-18T09:00:00Z");
+    const uk = (time: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date(time));
+    const firstWeekBack = pickTimes(RULES, [], friday, meetingWindow({ from: "2027-01-04", to: "2027-01-08" }));
+    assert.equal(firstWeekBack.length, 3);
+    for (const time of firstWeekBack) assert.ok(uk(time) >= "2027-01-04" && uk(time) <= "2027-01-08", uk(time));
+
+    const busyMonday = [{ start: Date.parse("2027-01-04T00:00:00Z"), end: Date.parse("2027-01-05T00:00:00Z") }];
+    const aroundBusy = pickTimes(RULES, busyMonday, friday, meetingWindow({ from: "2027-01-04", to: "2027-01-08" }));
+    assert.ok(aroundBusy.every((time) => uk(time) >= "2027-01-05" && uk(time) <= "2027-01-08"));
+
+    const oneDay = pickTimes(RULES, [], friday, meetingWindow({ from: "2027-01-06", to: "2027-01-06" }));
+    assert.equal(oneDay.length, 1);
+    assert.equal(uk(oneDay[0]), "2027-01-06");
+
+    const fullWindow = pickTimes(RULES, busyMonday, friday, meetingWindow({ from: "2027-01-04", to: "2027-01-04" }));
+    assert.deepEqual(fullWindow, []);
+
+    const afterTenth = pickTimes(RULES, [], Date.parse("2027-01-04T09:00:00Z"), meetingWindow({ from: "2027-01-11", to: null }));
+    assert.equal(afterTenth.length, 3);
+    assert.ok(afterTenth.every((time) => uk(time) >= "2027-01-11"));
+
+    const startedAlready = pickTimes(RULES, [], Date.parse("2027-01-05T09:00:00Z"), meetingWindow({ from: "2027-01-04", to: "2027-01-08" }));
+    assert.ok(startedAlready.every((time) => uk(time) >= "2027-01-05" && uk(time) <= "2027-01-08"));
+
+    const passed = pickTimes(RULES, [], Date.parse("2027-01-11T09:00:00Z"), meetingWindow({ from: "2027-01-04", to: "2027-01-08" }));
+    assert.deepEqual(passed, pickTimes(RULES, [], Date.parse("2027-01-11T09:00:00Z")));
+
+    const openEndedLongAgo = pickTimes(RULES, [], Date.parse("2026-12-15T18:00:00Z"), meetingWindow({ from: "2026-12-02", to: null }));
+    assert.equal(openEndedLongAgo.length, 3);
+
+    const lastAfternoon = Date.parse("2027-01-08T14:00:00Z");
+    assert.deepEqual(pickTimes(RULES, [], lastAfternoon, meetingWindow({ from: "2027-01-04", to: "2027-01-08" })), pickTimes(RULES, [], lastAfternoon));
+
+    const started = performance.now();
+    const farEnd = pickTimes(RULES, [], friday, meetingWindow({ from: "2027-01-04", to: "9999-12-31" }));
+    assert.ok(performance.now() - started < 1_000);
+    assert.ok(farEnd.every((time) => uk(time) >= "2027-01-04" && uk(time) < "2027-03-10"));
+
+    assert.equal(meetingWindow({ from: "next week", to: null }), null);
+    assert.equal(meetingWindow(null), null);
+    assert.deepEqual(meetingWindow({ from: "2027-01-08", to: "2027-01-04" }), { from: "2027-01-08", to: null });
+  });
+
   it("puts free times into a prepared reply to a meeting request and checks them again when used", async () => {
-    const { fetchImpl, prompts } = model([{ needsReply: true, meeting: true, body: `Hi Jane,\n\nHappy to. Would any of these work?\n\n${TIMES_MARK}\n\nMark` }]);
+    const uk = (time: number | string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date(time));
+    const from = uk(Date.now() + 20 * 86_400_000);
+    const to = uk(Date.now() + 26 * 86_400_000);
+    const { fetchImpl, prompts } = model([{ needsReply: true, meeting: true, window: { from, to }, body: `Hi Jane,\n\nHappy to. Would any of these work?\n\n${TIMES_MARK}\n\nMark` }]);
     const report = await prepareMail(owner, { deadline: Date.now() + 60_000, fetchImpl });
     assert.equal(report.prepared, 1);
     assert.match(prompts[0].system, /\[\[times\]\]/);
     const thread = (await listThreads(owner, { view: { role: "inbox" } })).threads[0];
     const detail = await getThread(owner, thread.key);
     assert.equal(detail.prepared?.times?.length, 3);
+    for (const time of detail.prepared!.times!) assert.ok(uk(time) >= from && uk(time) <= to, uk(time));
+    assert.match(prompts[0].system, /window is the dates they asked to meet within/);
     assert.ok(!detail.prepared?.body.includes(TIMES_MARK));
     assert.match(detail.prepared!.body, /\(UK time, 30 minutes\)/);
 
@@ -138,6 +187,7 @@ describe("scheduling replies and invites from email", () => {
     assert.ok(used);
     assert.notEqual(used.times![0], first);
     assert.equal(used.times!.length, 3);
+    for (const time of used.times!) assert.ok(uk(time) >= from && uk(time) <= to, uk(time));
   });
 
   it("reads a meeting invite from the conversation", async () => {
