@@ -12,7 +12,7 @@ import { Input } from "@/components/_ui/input";
 import { Radio } from "@/components/_ui/radio";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/_ui/select";
-import { ActiveCount, ActiveMark, ActiveStrip, activeSummary, STATE_LABELS, useActiveChats } from "@/components/assistant/active-chats";
+import { ActiveCount, ActiveMark, ActiveStrip, activeSummary, STATE_LABELS, useActiveChats, usePageVisible } from "@/components/assistant/active-chats";
 import { ASK_ORBIT_EVENT, type AskOrbitDetail } from "@/components/assistant/ask-orbit";
 import Markdown from "@/components/assistant/markdown";
 import MentionInput from "@/components/assistant/mention-input";
@@ -845,6 +845,8 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const files = useEmailAttachments([], CHAT_UPLOADS);
   const panel = useRef<HTMLElement>(null);
   const { chats: activeChats, setChats: setActiveChats, refresh: refreshActive } = useActiveChats(busy || Boolean(working));
+  const pageVisible = usePageVisible();
+  const [caughtUp, setCaughtUp] = useState<string | null>(null);
 
   const applyDefaults = useCallback(async () => {
     const saved = readSettings().saved;
@@ -1558,11 +1560,30 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const activeIds = new Set(activeChats.map((chat) => chat.id));
   const shownId = conversation?.id ?? null;
   const workingNow = Boolean(working);
-  const seenFor = open && shownId && !busy && !workingNow ? `${shownId}:${messages.length}` : null;
+  const idle = !busy && !workingNow;
+  const shownActive = activeChats.find((chat) => chat.id === shownId) ?? null;
+  const shownKey = shownActive ? `${shownActive.id}:${shownActive.state}:${shownActive.since}` : null;
+  const behind = shownKey !== null && shownKey !== caughtUp;
+  const seenFor = open && pageVisible && !covered && shownId && idle && !behind ? `${shownId}:${messages.length}` : null;
 
   useEffect(() => {
     void refreshActive();
   }, [shownId, busy, workingNow, refreshActive]);
+
+  const catchUp = useEffectEvent((id: string, key: string) => {
+    const mine = opening.current;
+    void getConversationAction(id).then((result) => {
+      if (!result || conversationId.current !== id || opening.current !== mine) return;
+      const same = !result.working && result.messages.at(-1)?.id === shownMessages.current.at(-1)?.id && result.messages.length === shownMessages.current.length;
+      if (!same) attach(result);
+      setCaughtUp(key);
+    }, () => undefined);
+  });
+
+  useEffect(() => {
+    if (!open || !pageVisible || !idle || !shownId || !shownKey || !behind) return;
+    catchUp(shownId, shownKey);
+  }, [open, pageVisible, idle, shownId, shownKey, behind]);
 
   useEffect(() => {
     if (!seenFor) return;
@@ -1576,13 +1597,15 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       return;
     }
     if (chat.state === "done") setActiveChats((current) => current.filter((item) => !(item.id === chat.id && item.state === "done")));
-    if (chat.id !== conversation?.id) void load(chat.id);
+    if (chat.id !== conversation?.id || idle) void load(chat.id);
+    if (window.matchMedia("(pointer: fine)").matches) window.requestAnimationFrame(() => input.current?.focus());
   }
 
   function stepActive(by: number) {
-    if (activeShown.length === 0 || !panel.current?.contains(document.activeElement)) return false;
-    const at = activeShown.findIndex((chat) => chat.id === conversation?.id);
-    const next = activeShown[at === -1 ? (by > 0 ? 0 : activeShown.length - 1) : (at + by + activeShown.length) % activeShown.length];
+    const here = activeShown.filter((chat) => !chat.workspaceName);
+    if (here.length === 0 || !panel.current?.contains(document.activeElement)) return false;
+    const at = here.findIndex((chat) => chat.id === conversation?.id);
+    const next = here[at === -1 ? (by > 0 ? 0 : here.length - 1) : (at + by + here.length) % here.length];
     if (next.id === conversation?.id) return false;
     pickActive(next);
     return true;
@@ -1629,6 +1652,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       return;
     }
     setHistory((current) => current?.filter((item) => item.id !== id) ?? null);
+    setActiveChats((current) => current.filter((item) => item.id !== id));
     if (conversation?.id === id) newChat();
   }
 
@@ -1740,12 +1764,12 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                     </li>
                   )}
                   {activeChats.map((chat) => (
-                    <li key={chat.id}>
+                    <li key={chat.id} className="group/item flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => pickActive(chat)}
                         className={cn(
-                          "flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-white/5 focus-visible:bg-white/5",
+                          "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-white/5 focus-visible:bg-white/5",
                           chat.id === conversation?.id && "bg-white/5",
                         )}
                       >
@@ -1754,10 +1778,19 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                           <span className="text-foreground w-full truncate text-[13.5px] leading-5">{chat.title}</span>
                           <span className="caption-style text-subtle flex items-center gap-1.5">
                             {chat.workspaceName && <WorkspaceTile id={chat.workspaceId} name={chat.workspaceName} className="size-4 rounded-full text-[9px]" />}
+                            {chat.email && <span className={MARK_CLASS}>Email</span>}
                             {activeLine(chat)}
                           </span>
                         </span>
                       </button>
+                      {!chat.workspaceName && (
+                        <HoldButton
+                          onConfirm={() => void remove(chat.id)}
+                          className="shrink-0 px-2.5 py-1.5 focus-visible:opacity-100 pointer-coarse:h-11 pointer-fine:opacity-0 pointer-fine:group-hover/item:opacity-100"
+                        >
+                          Hold to delete<span className="sr-only"> {chat.title}</span>
+                        </HoldButton>
+                      )}
                     </li>
                   ))}
                   {activeChats.length > 0 && history.some((item) => !activeIds.has(item.id)) && <li aria-hidden className="mx-1 my-1.5 h-px bg-white/5" />}

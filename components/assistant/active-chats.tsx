@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { activeChatsAction } from "@/app/(crm)/assistant";
 import WorkspaceTile from "@/components/workspaces/workspace-tile";
 import type { ActiveChat, ActiveState } from "@/lib/assistant/active";
@@ -11,6 +11,19 @@ const QUICK_MS = 4_000;
 const SLOW_MS = 30_000;
 
 export const STATE_LABELS: Record<ActiveState, string> = { working: "Working", needs: "Needs you", done: "Done" };
+
+function onVisibility(change: () => void) {
+  document.addEventListener("visibilitychange", change);
+  return () => document.removeEventListener("visibilitychange", change);
+}
+
+export function usePageVisible() {
+  return useSyncExternalStore(
+    onVisibility,
+    () => !document.hidden,
+    () => true,
+  );
+}
 
 export function useActiveChats(hot: boolean) {
   const [chats, setChats] = useState<ActiveChat[]>([]);
@@ -89,7 +102,7 @@ export function ActiveStrip({ chats, current, onPick }: { chats: ActiveChat[]; c
 
   if (chats.length === 0) return null;
   return (
-    <nav ref={strip} aria-label="Active chats" className="flex shrink-0 gap-1.5 overflow-x-auto px-3 pb-2 [scrollbar-width:none] md:px-4">
+    <nav ref={strip} aria-label="Active chats" className="flex shrink-0 gap-1.5 overflow-x-auto px-3 pb-2 [scrollbar-width:none] md:px-4 pointer-coarse:-mt-2 pointer-coarse:pb-0">
       {chats.map((chat) => {
         const on = chat.id === current;
         return (
@@ -99,15 +112,19 @@ export function ActiveStrip({ chats, current, onPick }: { chats: ActiveChat[]; c
             aria-current={on ? "true" : undefined}
             title={chat.workspaceName ? `${chat.title} in ${chat.workspaceName}` : chat.title}
             onClick={() => onPick(chat)}
-            className={cn(
-              "focus-visible:ring-ring/60 ease-power3-out flex h-7 max-w-[15rem] shrink-0 cursor-pointer items-center gap-[7px] rounded-full pr-[11px] pl-[9px] text-[12.5px] whitespace-nowrap outline-none transition-colors duration-150 focus-visible:ring-2",
-              on ? "text-foreground bg-white/10" : "text-soft hover:text-foreground bg-white/[0.05] hover:bg-white/[0.08]",
-            )}
+            className="group shrink-0 cursor-pointer outline-none pointer-coarse:py-2"
           >
-            {chat.workspaceName && <WorkspaceTile id={chat.workspaceId} name={chat.workspaceName} className="size-4 rounded-full text-[9px]" />}
-            <ActiveMark state={chat.state} />
-            <span className="truncate">{chat.title}</span>
-            <span className="sr-only">, {STATE_LABELS[chat.state]}</span>
+            <span
+              className={cn(
+                "group-focus-visible:ring-ring/60 ease-power3-out flex h-7 max-w-[15rem] items-center gap-[7px] rounded-full pr-[11px] pl-[9px] text-[12.5px] whitespace-nowrap transition-colors duration-150 group-focus-visible:ring-2",
+                on ? "text-foreground bg-white/10" : "text-soft group-hover:text-foreground bg-white/[0.05] group-hover:bg-white/[0.08]",
+              )}
+            >
+              {chat.workspaceName && <WorkspaceTile id={chat.workspaceId} name={chat.workspaceName} className="size-4 rounded-full text-[9px]" />}
+              <ActiveMark state={chat.state} />
+              <span className="truncate">{chat.title}</span>
+              <span className="sr-only">, {STATE_LABELS[chat.state]}</span>
+            </span>
           </button>
         );
       })}

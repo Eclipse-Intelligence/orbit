@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { listActiveChats, markChatSeen } from "@/lib/assistant/active";
+import { LOST_MESSAGE } from "@/lib/companion/jobs";
 import { scopesForRole } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
 import { createWorkspace } from "@/lib/crm/workspaces";
@@ -66,7 +67,7 @@ describe("active assistant chats", () => {
     await getAdminPool().end();
   });
 
-  it("lists working, needs you and finished chats, and nothing idle, stale or stopped", async () => {
+  it("lists working, needs you and finished chats, settles a stalled one as finished, and leaves out idle and stopped chats", async () => {
     const working = await chat(eclipse, "Q1 pipeline summary");
     await message(eclipse, working, "user");
     await job(eclipse, working, "running", { events: [{ id: "a", label: "Read", status: "running" }, { id: "a", label: "Read", status: "done" }, { id: "b", label: "List", status: "done" }] });
@@ -107,13 +108,16 @@ describe("active assistant chats", () => {
       "Turn in Orbit": "working",
       "Reply to Richard": "needs",
       "Tidy stale opportunities": "done",
+      "Agent went quiet": "done",
     });
+    const notice = await getAdminPool().query<{ content: string }>("select content from crm.assistant_messages where conversation_id = $1 and role = 'assistant'", [stale]);
+    assert.deepEqual(notice.rows.map((row) => row.content), [LOST_MESSAGE]);
     assert.equal(list.find((item) => item.id === working)?.steps, 2);
     assert.ok(list.every((item) => item.workspaceName === null));
   });
 
   it("clears a finished chat once it is opened, without moving it in Past chats", async () => {
-    const id = (await listActiveChats(eclipse)).find((item) => item.state === "done")!.id;
+    const id = (await listActiveChats(eclipse)).find((item) => item.title === "Tidy stale opportunities")!.id;
     const before = (await getAdminPool().query<{ updated_at: Date }>("select updated_at from crm.assistant_conversations where id = $1", [id])).rows[0].updated_at;
     await markChatSeen(eclipse, id);
     assert.ok(!(await listActiveChats(eclipse)).some((item) => item.id === id));

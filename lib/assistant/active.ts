@@ -1,4 +1,4 @@
-import { STALE_JOB } from "@/lib/companion/jobs";
+import { expireStaleJobs, STALE_JOB } from "@/lib/companion/jobs";
 import { withActor } from "@/lib/crm/context";
 import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
@@ -14,26 +14,14 @@ export type ActiveChat = {
   since: string;
   workspaceId: string;
   workspaceName: string | null;
+  email?: boolean;
 };
 
 const DONE_WITHIN = "1 day";
 const CANDIDATE_WITHIN = "2 days";
 const LIMIT = 20;
 
-type ActiveRow = {
-  id: string;
-  title: string;
-  workspace_id: string;
-  working: boolean;
-  needs: boolean;
-  steps: number;
-  since: Date | string;
-};
-
-export async function listActiveChats(actor: UserActor): Promise<ActiveChat[]> {
-  const rows = await withActor(actor, async (db) => {
-    const result = await db.query<ActiveRow>(
-      `with chats as (
+const ACTIVE_SQL = `with chats as (
          select c.id, c.title, c.workspace_id, c.seen_at, c.updated_at,
            exists (
              select 1 from crm.ai_companion_jobs j
@@ -42,11 +30,13 @@ export async function listActiveChats(actor: UserActor): Promise<ActiveChat[]> {
                and not ${STALE_JOB}
            ) or coalesce(c.turn_until > now(), false) as working,
            exists (
-             select 1 from crm.assistant_messages m, jsonb_array_elements(m.actions) card, crm.ai_companion_jobs j
-             where m.conversation_id = c.id and m.actions is not null
-               and card ->> 'status' = 'pending' and card -> 'agent' ->> 'jobId' = j.id::text
-               and j.conversation_id = c.id and j.status in ('queued', 'running') and j.finished_at is null
+             select 1 from crm.ai_companion_jobs j
+             join crm.assistant_messages m on m.companion_job_id = j.id
+             cross join lateral jsonb_array_elements(m.actions) card
+             where j.conversation_id = c.id and j.status in ('queued', 'running') and j.finished_at is null
+               and m.actions is not null and card ->> 'status' = 'pending' and card -> 'agent' ->> 'jobId' = j.id::text
            ) as needs,
+           exists (select 1 from crm.agent_mail_threads t where t.conversation_id = c.id) as email,
            (
              select m.created_at from crm.assistant_messages m
              where m.conversation_id = c.id and m.role = 'assistant'
@@ -64,11 +54,43 @@ export async function listActiveChats(actor: UserActor): Promise<ActiveChat[]> {
              or exists (select 1 from crm.ai_companion_jobs j where j.conversation_id = c.id and j.status in ('queued', 'running'))
            )
        )
-       select id, title, workspace_id, working, needs, steps, coalesce(answered_at, updated_at) as since
+       select id, title, workspace_id, working, needs, email, steps, coalesce(answered_at, updated_at) as since
        from chats
        where working or needs or (answered_at > seen_at and answered_at > now() - interval '${DONE_WITHIN}')
        order by coalesce(answered_at, updated_at) desc
-       limit ${LIMIT}`,
+       limit ${LIMIT}`;
+
+type ActiveRow = {
+  id: string;
+  title: string;
+  workspace_id: string;
+  working: boolean;
+  needs: boolean;
+  email: boolean;
+  steps: number;
+  since: Date | string;
+};
+
+async function settleStaleJobs(actor: UserActor) {
+  const stale = await withActor(actor, async (db) => {
+    const result = await db.query<{ stale: boolean }>(
+      `select exists (
+         select 1 from crm.ai_companion_jobs j
+         where j.user_id = $1 and j.status in ('queued', 'running') and j.finished_at is null and ${STALE_JOB}
+       ) as stale`,
+      [actor.userId],
+    );
+    return result.rows[0]?.stale === true;
+  });
+  if (stale) await expireStaleJobs(actor);
+}
+
+export async function listActiveChats(actor: UserActor): Promise<ActiveChat[]> {
+  await settleStaleJobs(actor).catch((error) => console.error("Settling stalled Orbit Agent jobs failed", error instanceof Error ? error.message : error));
+  const rows = await withActor(actor, async (db) => {
+    await db.query("set local jit = off");
+    const result = await db.query<ActiveRow>(
+      ACTIVE_SQL,
       [actor.userId],
     );
     return result.rows;
@@ -87,6 +109,7 @@ export async function listActiveChats(actor: UserActor): Promise<ActiveChat[]> {
       since: new Date(row.since).toISOString(),
       workspaceId: row.workspace_id,
       workspaceName: row.workspace_id === actor.workspaceId ? null : (names.get(row.workspace_id) ?? null),
+      ...(row.email ? { email: true } : {}),
     }));
 }
 
