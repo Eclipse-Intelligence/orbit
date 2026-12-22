@@ -12,6 +12,7 @@ import { Input } from "@/components/_ui/input";
 import { Radio } from "@/components/_ui/radio";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/_ui/select";
+import { ActiveCount, ActiveMark, ActiveStrip, activeSummary, STATE_LABELS, useActiveChats, usePageVisible } from "@/components/assistant/active-chats";
 import { ASK_ORBIT_EVENT, type AskOrbitDetail } from "@/components/assistant/ask-orbit";
 import Markdown from "@/components/assistant/markdown";
 import MentionInput from "@/components/assistant/mention-input";
@@ -24,11 +25,13 @@ import {
   discardChatFilesAction,
   getConversationAction,
   listConversationsAction,
+  markChatSeenAction,
   answerCardAction,
   openBriefAction,
   prepareChatFileAction,
   stopConversationAction,
 } from "@/app/(crm)/assistant";
+import type { ActiveChat } from "@/lib/assistant/active";
 import type { AgentAnswer, AgentQuestion } from "@/lib/assistant/agent";
 import type { AssistantAction, AssistantEvent, ConversationSummary, DisplayMessage, Working } from "@/lib/assistant/chat";
 import {
@@ -57,6 +60,7 @@ import { briefKey, offersCloseThose, offersCreateThose, offersDraftThose, opensB
 import { CLOSE_THOSE, CREATE_THOSE, DRAFT_THOSE } from "@/lib/learning/brief-format";
 import { companyHref, contactHref } from "@/lib/crm/hrefs";
 import { encodeMentions, liveMentions, splitMentions, type Mention } from "@/lib/mentions";
+import { openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useDocsStore } from "@/stores/docs-store";
 import { pageSnapshot, unpinPageFocus } from "@/stores/page-context-store";
@@ -112,6 +116,16 @@ function placeholder(where: Working["where"]): Working {
 
 function savedCopies(list: DisplayMessage[], message: string) {
   return list.filter((item) => item.role === "user" && !item.id.startsWith("local-") && item.content === message).length;
+}
+
+function activeLine(chat: ActiveChat) {
+  if (chat.state === "working") return chat.steps > 0 ? `Working · ${chat.steps === 1 ? "1 step" : `${chat.steps} steps`}` : "Working";
+  if (chat.state === "needs") return STATE_LABELS.needs;
+  const minutes = Math.max(0, Math.floor((Date.now() - new Date(chat.since).getTime()) / 60_000));
+  if (minutes < 1) return "Done just now";
+  if (minutes < 60) return `Done ${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours === 1 ? "Done 1 hour ago" : `Done ${hours} hours ago`;
 }
 
 function workingText(working: Working) {
@@ -829,6 +843,10 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const [paired, setPaired] = useState<boolean | null>(null);
   const [dragging, setDragging] = useState(false);
   const files = useEmailAttachments([], CHAT_UPLOADS);
+  const panel = useRef<HTMLElement>(null);
+  const { chats: activeChats, setChats: setActiveChats, refresh: refreshActive } = useActiveChats(busy || Boolean(working));
+  const pageVisible = usePageVisible();
+  const [caughtUp, setCaughtUp] = useState<string | null>(null);
 
   const applyDefaults = useCallback(async () => {
     const saved = readSettings().saved;
@@ -1538,6 +1556,65 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     attach(result);
   }
 
+  const activeShown = activeChats.filter((chat) => !(chat.state === "done" && open && chat.id === conversation?.id));
+  const activeIds = new Set(activeChats.map((chat) => chat.id));
+  const shownId = conversation?.id ?? null;
+  const workingNow = Boolean(working);
+  const idle = !busy && !workingNow;
+  const shownActive = activeChats.find((chat) => chat.id === shownId) ?? null;
+  const shownKey = shownActive ? `${shownActive.id}:${shownActive.state}:${shownActive.since}` : null;
+  const behind = shownKey !== null && shownKey !== caughtUp;
+  const seenFor = open && pageVisible && !covered && shownId && idle && !behind ? `${shownId}:${messages.length}` : null;
+
+  useEffect(() => {
+    void refreshActive();
+  }, [shownId, busy, workingNow, refreshActive]);
+
+  const catchUp = useEffectEvent((id: string, key: string) => {
+    const mine = opening.current;
+    void getConversationAction(id).then((result) => {
+      if (!result || conversationId.current !== id || opening.current !== mine || streams.current.size > 0) return;
+      const same = !result.working && result.messages.at(-1)?.id === shownMessages.current.at(-1)?.id && result.messages.length === shownMessages.current.length;
+      if (!same) attach(result);
+      setCaughtUp(key);
+    }, () => undefined);
+  });
+
+  useEffect(() => {
+    if (!open || !pageVisible || !idle || !shownId || !shownKey || !behind) return;
+    catchUp(shownId, shownKey);
+  }, [open, pageVisible, idle, shownId, shownKey, behind]);
+
+  useEffect(() => {
+    if (!seenFor) return;
+    void markChatSeenAction(seenFor.slice(0, seenFor.indexOf(":"))).then(refreshActive, () => undefined);
+  }, [seenFor, refreshActive]);
+
+  function pickActive(chat: ActiveChat) {
+    setHistoryOpen(false);
+    if (chat.workspaceName) {
+      window.location.assign(openLink(chat.workspaceId, `/?${CHAT_PARAM}=${chat.id}`));
+      return;
+    }
+    if (chat.state === "done") setActiveChats((current) => current.filter((item) => !(item.id === chat.id && item.state === "done")));
+    if (chat.id !== conversation?.id || idle) void load(chat.id);
+    if (window.matchMedia("(pointer: fine)").matches) window.requestAnimationFrame(() => input.current?.focus());
+  }
+
+  function stepActive(by: number) {
+    const here = activeShown.filter((chat) => !chat.workspaceName);
+    if (here.length === 0 || !panel.current?.contains(document.activeElement)) return false;
+    const at = here.findIndex((chat) => chat.id === conversation?.id);
+    const next = here[at === -1 ? (by > 0 ? 0 : here.length - 1) : (at + by + here.length) % here.length];
+    if (next.id === conversation?.id) return false;
+    pickActive(next);
+    return true;
+  }
+
+  useShortcut("assistant-next-chat", () => stepActive(1), open);
+  useShortcut("assistant-prev-chat", () => stepActive(-1), open);
+
+  const activeNow = activeSummary(activeShown);
   const pendingBrief = unhandledBrief(brief, handledBrief);
   const canSend = Boolean(draft.trim() || files.ids.length > 0) && !files.uploading;
 
@@ -1575,6 +1652,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       return;
     }
     setHistory((current) => current?.filter((item) => item.id !== id) ?? null);
+    setActiveChats((current) => current.filter((item) => item.id !== id));
     if (conversation?.id === id) newChat();
   }
 
@@ -1614,9 +1692,11 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
           aria-keyshortcuts="o"
           className="group text-subtle hover:text-foreground focus-visible:ring-ring/60 ease-power3-out flex h-11 w-full cursor-text items-center gap-2.5 rounded-full bg-[#1f1f1f]/90 pr-2 pl-5 text-left text-[14px] shadow-[0_12px_40px_rgba(0,0,0,0.5)] backdrop-blur-xl transition-[color,background-color] duration-150 outline-none hover:bg-[#232323]/95 focus-visible:ring-2 md:w-[24rem]"
         >
-          {pendingBrief && <span aria-hidden className="bg-primary -ml-1 size-2 shrink-0 rounded-full" />}
+          {(pendingBrief || activeNow.needs) && <span aria-hidden className="bg-primary -ml-1 size-2 shrink-0 rounded-full" />}
           <span className="min-w-0 flex-1 truncate">{messages.length > 0 ? conversation?.title ?? "Continue your chat" : askLabel}</span>
           {pendingBrief && <span className="sr-only">Your morning brief is ready</span>}
+          {activeNow.needs && <span className="sr-only">A chat needs you</span>}
+          <ActiveCount chats={activeShown} />
           <Kbd aria-hidden className="max-md:hidden">
             O
           </Kbd>
@@ -1635,6 +1715,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       )}
     >
       <section
+        ref={panel}
         aria-label="Orbit assistant"
         onDragEnter={dragOver}
         onDragOver={dragOver}
@@ -1673,11 +1754,47 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
             <PopoverContent align="end" className={cn(MENU_LAYER, "w-[min(22rem,calc(100vw-2rem))] p-1.5")}>
               {history === null ? (
                 <p className="caption-style text-subtle px-2.5 py-3">Loading…</p>
-              ) : history.length === 0 ? (
+              ) : history.length === 0 && activeChats.length === 0 ? (
                 <p className="caption-style text-subtle px-2.5 py-3">No chats</p>
               ) : (
                 <ul className="flex max-h-80 flex-col overflow-y-auto">
-                  {history.map((item) => (
+                  {activeChats.length > 0 && (
+                    <li aria-hidden className="caption-style text-subtle px-2.5 pt-2 pb-1">
+                      Active
+                    </li>
+                  )}
+                  {activeChats.map((chat) => (
+                    <li key={chat.id} className="group/item flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => pickActive(chat)}
+                        className={cn(
+                          "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-white/5 focus-visible:bg-white/5",
+                          chat.id === conversation?.id && "bg-white/5",
+                        )}
+                      >
+                        <ActiveMark state={chat.state} />
+                        <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                          <span className="text-foreground w-full truncate text-[13.5px] leading-5">{chat.title}</span>
+                          <span className="caption-style text-subtle flex items-center gap-1.5">
+                            {chat.workspaceName && <WorkspaceTile id={chat.workspaceId} name={chat.workspaceName} className="size-4 rounded-full text-[9px]" />}
+                            {chat.email && <span className={MARK_CLASS}>Email</span>}
+                            {activeLine(chat)}
+                          </span>
+                        </span>
+                      </button>
+                      {!chat.workspaceName && (
+                        <HoldButton
+                          onConfirm={() => void remove(chat.id)}
+                          className="shrink-0 px-2.5 py-1.5 focus-visible:opacity-100 pointer-coarse:h-11 pointer-fine:opacity-0 pointer-fine:group-hover/item:opacity-100"
+                        >
+                          Hold to delete<span className="sr-only"> {chat.title}</span>
+                        </HoldButton>
+                      )}
+                    </li>
+                  ))}
+                  {activeChats.length > 0 && history.some((item) => !activeIds.has(item.id)) && <li aria-hidden className="mx-1 my-1.5 h-px bg-white/5" />}
+                  {history.filter((item) => !activeIds.has(item.id)).map((item) => (
                     <li key={item.id} className="group/item flex items-center gap-1">
                       <button
                         type="button"
@@ -1714,6 +1831,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
             <ChevronDownIcon aria-hidden className="size-3" />
           </Button>
         </header>
+        <ActiveStrip chats={activeShown} current={shownId} onPick={pickActive} />
 
         <div
           ref={scroller}
