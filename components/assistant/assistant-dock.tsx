@@ -1573,7 +1573,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const catchUp = useEffectEvent((id: string, key: string) => {
     const mine = opening.current;
     void getConversationAction(id).then((result) => {
-      if (!result || conversationId.current !== id || opening.current !== mine) return;
+      if (!result || conversationId.current !== id || opening.current !== mine || streams.current.size > 0) return;
       const same = !result.working && result.messages.at(-1)?.id === shownMessages.current.at(-1)?.id && result.messages.length === shownMessages.current.length;
       if (!same) attach(result);
       setCaughtUp(key);
