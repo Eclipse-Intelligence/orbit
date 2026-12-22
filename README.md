@@ -856,8 +856,8 @@ The model picker groups models by the account they run on:
 
 | Group | Models | Runs through |
 | --- | --- | --- |
-| Claude account | Fable 5.2, Fable 5.1, Opus 5.5 (default), Sonnet 5.5, Haiku 5.5 | Claude Code on your Mac through Orbit Agent, on your Claude plan (below) |
-| ChatGPT account | GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Astra, GPT-6 Luna | Codex on your Mac through Orbit Agent, on your ChatGPT plan (below) |
+| Claude account | Fable 5.2, Fable 5.1, Opus 5.6, Opus 5.5 (default), Sonnet 5.6, Sonnet 5.5, Haiku 5.5 | Claude Code on your Mac through Orbit Agent, on your Claude plan (below) |
+| ChatGPT account | GPT-6.3 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Astra, GPT-6 Luna | Codex on your Mac through Orbit Agent, on your ChatGPT plan (below) |
 
 A group only appears once Orbit Agent reports that account signed in. Reasoning is Low, Medium (default), High, Extra high or Max; ChatGPT models go up to Extra high, and a level a model doesn't support drops to the nearest lower one it does. A new chat starts on the model and reasoning of the last chat you sent a message in, on any device (email threads to Orbit Agent don't count), as long as that model's account is still signed in; otherwise on the last choice in this browser, else Opus 5.5 on your Claude account. A chat keeps its provider, so the model can change within Claude or within ChatGPT. The dock remembers web search in the browser.
 
@@ -953,7 +953,7 @@ Claude account models run through Orbit Agent, a small command-line program on y
 2. In Settings › Connections, AI accounts, choose Pair a Mac. Orbit shows a command with a one-time code that works for 10 minutes:
 
    ```bash
-   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.7.0.tgz orbit-agent --pair ABCD-EFGH --install
+   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.8.0.tgz orbit-agent --pair ABCD-EFGH --install
    ```
 
    The version in the address is the one current when the command was shown. Every `/downloads/orbit-agent-<version>.tgz` address serves the current package (a rewrite in `next.config.ts`), so an older command or an installed agent never gets a 404. On any other Orbit address the command uses that address for the package and adds `--url <address>`.
@@ -973,7 +973,7 @@ The command ends with `--install`, which sets Orbit Agent up as a background ser
 | `--logout` | Forget this Mac's pairing. |
 | `--help`, `--version` | Show help or the version. |
 
-On start it checks whether Claude and ChatGPT are signed in for Orbit Agent (at least one must be), says so if either is using an API key rather than your plan, and tells Orbit which are signed in. It checks again every ten minutes and after `--login`. Settings lists each paired Mac as Running, or with when it was last seen, and says when it needs updating. Remove unpairs a Mac at once; the agent then stops and asks to be paired again. If no paired Mac is running, a Claude turn ends with "Start Orbit Agent on your Mac to use your Claude account." An Orbit Agent older than 2.7.0 gets no work: Orbit tells it, and the chat, to update. Tasks handed to Orbit Agent need 2.4.0 or later; an older agent still answers chats, and the task panel asks you to update it.
+On start it checks whether Claude and ChatGPT are signed in for Orbit Agent (at least one must be), says so if either is using an API key rather than your plan, and tells Orbit which are signed in. It checks again every ten minutes and after `--login`. Settings lists each paired Mac as Running, or with when it was last seen, and says when it needs updating. Remove unpairs a Mac at once; the agent then stops and asks to be paired again. If no paired Mac is running, a Claude turn ends with "Start Orbit Agent on your Mac to use your Claude account." An Orbit Agent older than 2.8.0 gets no work: Orbit tells it, and the chat, to update. Tasks handed to Orbit Agent need 2.4.0 or later; an older agent still answers chats, and the task panel asks you to update it.
 
 Claude in Orbit is Claude Code as it runs in a terminal. Each chat has its own Claude Code session and its own folder (`~/.config/orbit-agent/chats/<chat id>`), and the agent runs several chats at once. Orbit Agent keeps its own Claude Code settings folder, `~/.config/orbit-agent/claude` (`CLAUDE_CONFIG_DIR`), with your Claude login, your user settings and MCP servers, and `cleanupPeriodDays` set to 36,500 so sessions are kept. Claude Code uses its own system prompt with Orbit's instructions added, its built-in tools (Bash, file edits and the rest), Orbit's tools, and web search when it is on. Whenever Claude Code would ask permission in a terminal, Orbit shows the question as a card, and Orbit's own changes always ask. Orbit Agent removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY` from the environment it gives Claude Code, so Claude Code uses your Claude login. Bash runs as your user on the Mac, so cards are the only guard.
 
@@ -1001,7 +1001,7 @@ ChatGPT in Orbit is Codex as it runs in a terminal: each chat is one Codex threa
 | `POST` | `/api/companion/jobs/{id}/complete` | `Authorization: Bearer oa_…`, job claimed by this Mac | Ends the job |
 | `POST` | `/api/companion/jobs/{id}/fail` | `Authorization: Bearer oa_…`, job claimed by this Mac | Marks the job failed with a message |
 
-Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.7.0 (it sends its version in `x-orbit-agent-version`) with a 426, the command to update and the current package address (`error.details.packageUrl`, on the address the request came to).
+Every `/api/companion` route allows 1,200 requests a minute per Mac and answers with `cache-control: no-store`. Every route but `/pair` refuses an agent older than 2.8.0 (it sends its version in `x-orbit-agent-version`) with a 426, the command to update and the current package address (`error.details.packageUrl`, on the address the request came to).
 
 ### Agent mailbox (email Orbit)
 

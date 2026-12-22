@@ -399,7 +399,7 @@ describe("assistant conversations", () => {
     assert.ok(availableModels(["claude"]).some((model) => model.id === "claude/claude-opus-5-5"));
     assert.ok(!availableModels(["claude"]).some((model) => model.source === "chatgpt"));
     assert.deepEqual(settingsFor("chatgpt/gpt-6.1-sol", "high", ["claude"]), { model: "claude/claude-opus-5-5", reasoning: "high" });
-    assert.deepEqual(settingsFor("claude/claude-opus-5-5", "high", ["chatgpt"]), { model: "chatgpt/gpt-6.1-sol", reasoning: "high" });
+    assert.deepEqual(settingsFor("claude/claude-opus-5-5", "high", ["chatgpt"]), { model: "chatgpt/gpt-6.3-astra", reasoning: "high" });
     assert.deepEqual(settingsFor("claude/claude-opus-5-5", "high", []), { model: "claude/claude-opus-5-5", reasoning: "high" });
   });
 
