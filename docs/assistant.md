@@ -13,6 +13,7 @@ The Orbit assistant is the "Ask Orbit anything" dock on every CRM page. It answe
 | `lib/assistant/types.ts` | `AssistantError`, `ToolCall` and `Source` |
 | `lib/assistant/page-context.ts` | The page the person is on, checked and turned into a short note for their message |
 | `lib/assistant/models.ts` | The model list and reasoning levels |
+| `lib/assistant/active.ts` | Which of a person's chats are working, need them or have finished unread (`listActiveChats`), and `markChatSeen` |
 | `lib/assistant/files.ts` | Files attached in the chat: upload, the note the model gets, reading, adding to Knowledge and the sweep |
 | `companion/` | Orbit Agent, which runs Claude and ChatGPT account turns on the person's Mac |
 | `app/api/assistant/route.ts` | `POST /api/assistant`: send a message, steer a running turn or resume, streamed as NDJSON |
@@ -89,6 +90,16 @@ Stop still stops everything. The dock drops steering messages it hasn't sent yet
 - **One run at a time.** `assistant_conversations.turn_runner` and `turn_until` are a lease per conversation: a turn claims it until its deadline plus 15 seconds, a new message takes it over, and a steering message or `resume` only claims a free or expired one. Lease writes don't touch `updated_at` (the `set_updated_at` trigger skips them), so they never reorder the chat list. A steering request saves its message first and then tries to claim; a turn releases the lease first and then looks for waiting messages, so one of the two always answers it. Picking messages up locks the conversation row and the messages (`for update`) and only happens while `turn_runner` is still this run, so two runs can never take the same message. The lease uses a row rather than an advisory lock because the database may sit behind a transaction pooler.
 - **Nothing left behind.** If the dock's request ended first, the dock sends `resume: true` once it has nothing running and no cards waiting, which runs `resumeConversation`; it does the same when it opens a chat that still has waiting messages, after a dropped connection, and again after a resume that failed. `/api/cron/mail-due` also runs `sweepWaitingSteers`: `private.assistant_waiting_conversations` lists conversations with a message waiting over a minute, a free or expired lease, no Orbit Agent job and no pending or running cards, and each gets a follow-on job. `getConversation` puts waiting messages last and reports `working` while a job is queued or running (`where` `mac`) or the lease is held before the job is queued (`where` `orbit`).
 - Email turns (`headless`) and workflows never take the lease or pick anything up.
+
+### Active chats
+
+The dock shows which of your chats are busy, so several can run at once. `listActiveChats` reads your chats in every workspace you belong to (row-level security keeps it to your own, and the workspace's name is added for chats outside the current one) and gives each one a state:
+
+- **Working:** an Orbit Agent job is queued or running and not stale (`STALE_JOB` in `lib/companion/jobs.ts`, the same rule that expires jobs) and not stopped after it was queued, or the turn lease is held.
+- **Needs you:** an agent card is pending for a job that is still queued or running. It wins over Working.
+- **Done:** the latest assistant message is newer than `assistant_conversations.seen_at` and less than a day old.
+
+Chats on tasks are left out. The closed Ask Orbit bar shows "N working" (or "N done" when nothing is working) and the blue dot when a chat needs you. The open panel has a row of chips under the header, one per active chat, and Past chats lists them first under Active. A chip opens the chat; one in another workspace goes through `/open` to switch workspace first. With focus in the panel, `⌥↓` and `⌥↑` move between them. The dock asks every 4 seconds while anything is working or needs you, otherwise every 30 seconds and when the tab comes back into view. While a chat is on screen in the open panel and not working, the dock calls `markChatSeen`, which sets `seen_at` without touching `updated_at`, so Past chats keeps its order.
 
 ### The morning brief as a conversation
 

@@ -1,5 +1,6 @@
 "use server";
 
+import { listActiveChats, markChatSeen } from "@/lib/assistant/active";
 import type { ModelSource } from "@/lib/assistant/models";
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import { answerCard, chatDefaults, deleteConversation, getConversation, listConversations, openBrief, stopConversation, type AssistantAction } from "@/lib/assistant/chat";
@@ -11,6 +12,18 @@ export async function listConversationsAction() {
   const user = await getUserActor();
   if (!user) return [];
   return listConversations(user);
+}
+
+export async function activeChatsAction() {
+  const user = await getUserActor();
+  if (!user) return [];
+  return listActiveChats(user);
+}
+
+export async function markChatSeenAction(id: string) {
+  const user = await getUserActor();
+  if (!user) return;
+  await markChatSeen(user, id);
 }
 
 export async function getConversationAction(id: string) {
