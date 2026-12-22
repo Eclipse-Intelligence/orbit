@@ -25,9 +25,12 @@ function account(source: ModelSource, apiModel: string, label: string, reasoning
 export const ASSISTANT_MODELS: AssistantModel[] = [
   account("claude", "claude-fable-5-2", "Fable 5.2", REASONING_LEVELS),
   account("claude", "claude-fable-5-1", "Fable 5.1", REASONING_LEVELS),
+  account("claude", "claude-opus-5-6", "Opus 5.6", REASONING_LEVELS),
   account("claude", "claude-opus-5-5", "Opus 5.5", REASONING_LEVELS),
+  account("claude", "claude-sonnet-5-6", "Sonnet 5.6", REASONING_LEVELS),
   account("claude", "claude-sonnet-5-5", "Sonnet 5.5", REASONING_LEVELS),
   account("claude", "claude-haiku-5-5", "Haiku 5.5", REASONING_LEVELS),
+  account("chatgpt", "gpt-6.3-astra", "GPT-6.3 Astra", CODEX_LEVELS),
   account("chatgpt", "gpt-6.1-sol", "GPT-6.1 Sol", CODEX_LEVELS),
   account("chatgpt", "gpt-6.1-terra", "GPT-6.1 Terra", CODEX_LEVELS),
   account("chatgpt", "gpt-6-astra", "GPT-6 Astra", CODEX_LEVELS),
