@@ -40,9 +40,9 @@ export function bringBackChoices(now: Date, timeZone = appTimeZone()): BringBack
   ];
 }
 
-export function backLabel(task: Pick<Task, "parkedAt" | "completedAt" | "dueAt" | "backOnReply" | "contactEmail">, now: number, timeZone = appTimeZone()) {
+export function backLabel(task: Pick<Task, "parkedAt" | "completedAt" | "dueAt" | "backOnReply">, now: number, timeZone = appTimeZone()) {
   if (!isParked(task) || !task.dueAt) return null;
-  return `Back ${taskDueLabel({ dueAt: task.dueAt }, now, timeZone)}${task.backOnReply && task.contactEmail ? " or on reply" : ""}`;
+  return `Back ${taskDueLabel({ dueAt: task.dueAt }, now, timeZone)}${task.backOnReply ? " or on reply" : ""}`;
 }
 
 export function repliedLabel(task: Named & Pick<Task, "returnedAt" | "returnedOnReply" | "completedAt" | "status">, now: number, timeZone = appTimeZone()) {

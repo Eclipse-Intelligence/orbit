@@ -37,7 +37,7 @@ describe("bring back choices", () => {
     const now = Date.parse("2026-12-23T12:00:00Z");
     assert.equal(whenRepliesLabel(task), "When Tom replies");
     assert.equal(backLabel(task, now), "Back Tue 29 Dec or on reply");
-    assert.equal(backLabel({ ...task, contactEmail: null }, now), "Back Tue 29 Dec");
+    assert.equal(backLabel({ ...task, backOnReply: false }, now), "Back Tue 29 Dec");
     assert.equal(backLabel({ ...task, parkedAt: null }, now), null);
     assert.equal(followUpLabel(task), null);
     const back = { ...task, status: "todo" as const, followUps: 2, returnedAt: "2026-12-23T08:12:00Z", returnedOnReply: true };
