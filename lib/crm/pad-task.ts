@@ -2,10 +2,11 @@ import { createTaskWithClickUp } from "@/lib/crm/clickup";
 import { isUuid } from "@/lib/crm/mutate";
 import { isReminderMinutes } from "@/lib/crm/reminder-options";
 import { deleteReminder } from "@/lib/crm/reminders";
-import { deleteSeries } from "@/lib/crm/task-series";
+import { deleteSeriesInDb } from "@/lib/crm/task-series";
 import { isTaskDuration } from "@/lib/crm/task-time";
-import { archiveTask, getTask } from "@/lib/crm/tasks";
+import { archiveTaskInDb, getTask } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
+import { withActor } from "@/lib/crm/context";
 import { REMINDER_NOT_REMOVED } from "@/lib/reminders-card";
 import type { RepeatInput } from "@/lib/task-repeat";
 
@@ -81,6 +82,9 @@ export async function addPadTask(user: UserActor, input: PadTaskInput, options: 
 export async function undoPadTask(user: UserActor, id: string) {
   const task = await getTask(user, id, { direct: true });
   if (task.archivedAt) return;
-  if (task.seriesId) await deleteSeries(user, id, { provenance: { operation: "undo_create_task", source: "web" } });
-  else await archiveTask(user, id, { provenance: { operation: "undo_create_task", source: "web" } });
+  const provenance = { operation: "undo_create_task", source: "web" };
+  await withActor(user, async (db) => {
+    const gone = task.seriesId ? await deleteSeriesInDb(db, user, id, provenance) : (await archiveTaskInDb(db, user, id, provenance)).task;
+    if (gone.archivedAt && (gone.clickupTaskId || gone.clickupListId)) await db.query(`update crm.tasks set clickup_sync = clickup_sync || '{"deleteRemote": true}'::jsonb where id = $1`, [gone.id]);
+  });
 }

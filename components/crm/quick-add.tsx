@@ -310,7 +310,7 @@ export default function QuickAdd({ viewerId }: { viewerId: string }) {
   async function undoNotice(undo: () => Promise<string | null>) {
     setNotice(null);
     const failed = await undo();
-    if (failed) setNotice({ message: failed, id: Date.now() });
+    if (failed) setNotice({ message: failed, undo, id: Date.now() });
   }
 
   const prefill = quickAddPrefill(pathname, record, kind);

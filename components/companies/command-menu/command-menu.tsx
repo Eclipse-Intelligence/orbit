@@ -83,7 +83,10 @@ export default function CommandMenu({ multi }: { multi: boolean }) {
   const [seen, setSeen] = useState({ open, listMode });
   if (seen.open !== open || seen.listMode !== listMode) {
     setSeen({ open, listMode });
-    if (open) setQuery(listMode ? (listSearch?.value ?? "") : "");
+    if (open) {
+      setQuery(listMode ? (listSearch?.value ?? "") : "");
+      setSelected("");
+    }
   }
 
   useEffect(() => {

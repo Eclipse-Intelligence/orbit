@@ -39,6 +39,7 @@ function CommandDialog({
           className={cn(
             "border-line-subtle bg-popover text-popover-foreground data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.98] data-[state=closed]:ease-power3-in data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.98] data-[state=open]:ease-power3-out fixed top-[12dvh] left-1/2 z-50 w-[calc(100%-2rem)] max-w-[560px] -translate-x-1/2 overflow-hidden rounded-xl border shadow-overlay duration-200 outline-none data-[state=closed]:duration-150",
             "max-md:top-0 max-md:left-0 max-md:flex max-md:h-dvh max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:flex-col max-md:rounded-none max-md:border-0 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] max-md:data-[keyboard]:pb-0",
+            "max-md:[&_[data-slot=command]]:min-h-0 max-md:[&_[data-slot=command]]:flex-1 max-md:[&_[data-slot=scroll-area]]:min-h-0 max-md:[&_[data-slot=scroll-area]]:flex-1 max-md:[&_[data-slot=scroll-area-viewport]]:max-h-none",
             className,
           )}
         >
@@ -63,7 +64,7 @@ function Command({
     <CommandPrimitive
       data-slot="command"
       loop
-      className={cn("flex flex-col max-md:min-h-0 max-md:flex-1", className)}
+      className={cn("flex flex-col", className)}
       {...props}
     />
   );
@@ -99,7 +100,7 @@ function CommandList({
   ...props
 }: ComponentProps<typeof CommandPrimitive.List>) {
   return (
-    <ScrollArea className="max-md:min-h-0 max-md:flex-1" viewportClassName="max-h-[min(360px,50dvh)] max-md:max-h-none">
+    <ScrollArea viewportClassName="max-h-[min(360px,50dvh)]">
       <CommandPrimitive.List
         data-slot="command-list"
         className={cn("p-1.5", className)}

@@ -20,11 +20,15 @@ export function useTypedCreate({ text, setup, onAdded, onCard }: { text: string;
   const [busy, setBusy] = useState<TypedKind | null>(null);
   const [failure, setFailure] = useState<{ text: string; message: string } | null>(null);
   const saving = useRef(false);
+  const closing = useRef(false);
   const attempt = useRef<{ id: string; key: string } | null>(null);
   const latest = useRef(text);
   useEffect(() => {
     latest.current = text;
   });
+  useEffect(() => {
+    closing.current = false;
+  }, [text]);
 
   const task = useMemo(() => (text ? readTaskLine(text, setup) : null), [text, setup]);
   const reminder = useMemo(() => {
@@ -38,7 +42,7 @@ export function useTypedCreate({ text, setup, onAdded, onCard }: { text: string;
   }
 
   async function save(kind: TypedKind, input: unknown, send: (key: string) => Promise<{ message: string; href?: string; undo: () => Promise<string | null> } | { error: string; retry: boolean }>) {
-    if (saving.current) return;
+    if (saving.current || closing.current) return;
     saving.current = true;
     setBusy(kind);
     setFailure(null);
@@ -53,7 +57,10 @@ export function useTypedCreate({ text, setup, onAdded, onCard }: { text: string;
       return;
     }
     attempt.current = null;
-    if (latest.current === text) onAdded();
+    if (latest.current === text) {
+      closing.current = true;
+      onAdded();
+    }
     showAdded(result);
     router.refresh();
   }

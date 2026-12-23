@@ -133,6 +133,17 @@ describe("palette tasks", () => {
     assert.equal(series.rowCount, 0);
   });
 
+  it("undo asks ClickUp to remove its copy too, for one task and for a repeat", async () => {
+    const flagged = async (id: string) => (await getAdminPool().query("select archived_at is not null as archived, clickup_sync ? 'deleteRemote' as removed from crm.tasks where id = $1", [id])).rows[0];
+    for (const [text, linked] of [["Post the parcel", true], ["Check the meter every Monday", true], ["Local only", false]] as const) {
+      const line = readTaskLine(text, { found: null, clickup: null })!;
+      const { taskId } = await addPadTask(mark, { ...line.input, key: randomUUID() });
+      if (linked) await getAdminPool().query("update crm.tasks set clickup_task_id = $2, clickup_list_id = 'list-1' where id = $1", [taskId, `cu-${taskId}`]);
+      await undoPadTask(mark, taskId);
+      assert.deepEqual(await flagged(taskId), { archived: true, removed: linked }, text);
+    }
+  });
+
   it("nobody else can undo it", async () => {
     const { taskId } = await addPadTask(mark, { title: "Mine alone", dueAt: null, remindMinutes: null, clickupListId: null, key: randomUUID() });
     await assert.rejects(undoPadTask(sam, taskId), (error: unknown) => error instanceof CrmError);

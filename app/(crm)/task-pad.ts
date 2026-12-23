@@ -1,11 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { after } from "next/server";
 import { getUserActor } from "@/lib/auth/user";
-import { clickupToken } from "@/lib/clickup";
 import { actionError } from "@/lib/companies";
-import { pushClickUpTask } from "@/lib/crm/clickup";
 import { isUuid } from "@/lib/crm/mutate";
 import { addPadTask, undoPadTask, type PadTaskInput } from "@/lib/crm/pad-task";
 import {
@@ -71,7 +68,6 @@ export async function undoPadTaskAction(id: string): Promise<{ ok?: true; error?
   } catch (error) {
     return actionError(error);
   }
-  if (clickupToken()) after(() => pushClickUpTask(user, id).catch((error) => console.error("ClickUp push failed", error)));
   revalidateTaskPages();
   return { ok: true };
 }
