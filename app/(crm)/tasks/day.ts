@@ -21,14 +21,18 @@ function moved(actor: UserActor, ids: string[]) {
   revalidatePath("/calendar");
   revalidatePath("/");
   if (!clickupToken() || ids.length === 0) return;
-  after(async () => {
-    try {
-      const homes = await actorsForTasks(actor, ids);
-      for (const [index, id] of ids.entries()) await pushClickUpTask(homes[index], id);
-    } catch (error) {
-      console.error("ClickUp push failed", error);
-    }
-  });
+  try {
+    after(async () => {
+      try {
+        const homes = await actorsForTasks(actor, ids);
+        for (const [index, id] of ids.entries()) await pushClickUpTask(homes[index], id);
+      } catch (error) {
+        console.error("ClickUp push failed", error);
+      }
+    });
+  } catch (error) {
+    console.error("ClickUp push failed", error);
+  }
 }
 
 export async function moveTasksToDayAction(ids: string[], day: string): Promise<(MovedTasks & { error?: undefined }) | { error: string }> {

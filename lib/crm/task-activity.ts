@@ -8,6 +8,7 @@ import { iso, isUuid } from "@/lib/crm/mutate";
 import { assertScope } from "@/lib/crm/scopes";
 import { taskStatusLabel } from "@/lib/crm/task-status";
 import type { Actor } from "@/lib/crm/types";
+import { isDayKey, shortDay } from "@/lib/task-repeat";
 
 export type TaskActivityItem = {
   id: string;
@@ -155,7 +156,9 @@ function describe(row: AuditRow, names: Map<string, string>): string | null {
       if (fields.includes("archivedAt")) parts.push("Restored it");
       if (fields.includes("status") || fields.includes("columnId")) parts.push(movedText(changes, after));
       if (fields.includes("ownerId")) parts.push(after.ownerId ? `Assigned it to ${name(after.ownerId)}` : "Unassigned it");
-      const other = fields.filter((field) => field !== "status" && field !== "columnId" && field !== "ownerId" && field !== "archivedAt" && !TIMING.has(field)).map((field) => FIELD_WORDS[field] ?? null).filter((word): word is string => Boolean(word));
+      const bringBack = record(changes.bringBack);
+      if (typeof bringBack?.day === "string" && isDayKey(bringBack.day)) parts.push(`Set it to come back ${shortDay(bringBack.day)}${bringBack.onReply === true ? " or on reply" : ""}`);
+      const other = (bringBack ? [] : fields).filter((field) => field !== "status" && field !== "columnId" && field !== "ownerId" && field !== "archivedAt" && !TIMING.has(field)).map((field) => FIELD_WORDS[field] ?? null).filter((word): word is string => Boolean(word));
       if (other.length > 0) parts.push(`Changed ${listWords([...new Set(other)])}`);
       if (parts.length === 0) return fields.length > 0 ? "Changed the time" : null;
       return parts.map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(", ");
@@ -206,7 +209,7 @@ export async function taskActivityInDb(db: Db, actor: Actor, taskId: string, lim
     if (row.event_type === "task.completed" && closedByAgentOffer.has(new Date(row.created_at).getTime())) return [];
     const text = describe(row, names);
     if (!text) return [];
-    const { kind, who, askedBy } = record(record(row.changes)?.cameBack) ? { kind: "system" as const, who: "Orbit", askedBy: null } : auditWho(row);
+    const { kind, who, askedBy } = auditWho(row);
     return [{ id: row.id, at: iso(row.created_at) ?? new Date(0).toISOString(), who, kind, askedBy, text, ...(row.event_type === "task.created" ? { created: true as const } : {}) }];
   });
 }

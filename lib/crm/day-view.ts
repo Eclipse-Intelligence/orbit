@@ -16,7 +16,7 @@ export type DayTask = Pick<Task, "id" | "title" | "dueAt" | "dueHasTime" | "comp
 
 export type DayTasks = { tasks: DayTask[]; left: DayTask[] };
 
-export type TaskDue = { dueAt: string | null; dueHasTime: boolean };
+export type TaskDue = { dueAt: string | null; dueHasTime: boolean; remindMinutes?: number | null; scheduledBy?: Task["scheduledBy"] };
 export type MovedTask = { id: string; from: TaskDue; to: TaskDue };
 export type MovedTasks = { moved: MovedTask[]; failed: number; reason: string | null };
 
@@ -34,6 +34,12 @@ export type DayView = {
 
 function plural(count: number, one: string) {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
+}
+
+export function changedPlan(plan: DayPlan, change: (task: DayTask) => DayTask, day: string, isToday: boolean, timeZone = appTimeZone()): DayPlan {
+  const tasks = [...plan.tasks, ...plan.left].map(change);
+  const behind = (task: DayTask) => isToday && !task.completedAt && (taskDueDay(task.dueAt, timeZone) ?? day) < day;
+  return { ...plan, tasks: tasks.filter((task) => !behind(task)), left: tasks.filter(behind) };
 }
 
 export function nextDayChoice(today: string) {
@@ -84,7 +90,7 @@ export function dayView(input: { day: string; meetings: DayMeeting[]; tasks: Day
   const yesterday = shiftDay(today, -1);
   const allYesterday = box.every((task) => taskDueDay(task.dueAt, timeZone) === yesterday);
   return {
-    heading: headingFor(meetings.length, evening ? [...shown, ...box] : shown) || "No tasks today",
+    heading: headingFor(meetings.length, evening ? [...shown, ...box] : shown) || (isToday && box.length > 0 ? "No tasks today" : ""),
     rows,
     left:
       box.length === 0

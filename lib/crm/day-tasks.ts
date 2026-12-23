@@ -3,6 +3,7 @@ import { CrmError, notFound } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
 import { MOVE_DAY_LIMIT, type DayTask, type DayTasks, type MovedTask, type MovedTasks, type TaskDue } from "@/lib/crm/day-view";
 import { onDayKeepingKind } from "@/lib/crm/task-time";
+import { assertScope } from "@/lib/crm/scopes";
 import { canChangeTask } from "@/lib/crm/task-rights";
 import { listDayTasks, readTaskInDb, updateTaskInDb } from "@/lib/crm/tasks";
 import type { Task, UserActor } from "@/lib/crm/types";
@@ -37,8 +38,8 @@ export async function readDayTasks(actor: UserActor, day: string, now = Date.now
   return { tasks: pick("tasks"), left: pick("left") };
 }
 
-function dueOf(task: Pick<Task, "dueAt" | "dueHasTime">): TaskDue {
-  return { dueAt: task.dueAt, dueHasTime: Boolean(task.dueHasTime && task.dueAt) };
+function dueOf(task: Pick<Task, "dueAt" | "dueHasTime" | "remindMinutes" | "scheduledBy">): TaskDue {
+  return { dueAt: task.dueAt, dueHasTime: Boolean(task.dueHasTime && task.dueAt), remindMinutes: task.remindMinutes, scheduledBy: task.scheduledBy };
 }
 
 function sameDue(left: TaskDue, right: TaskDue) {
@@ -55,7 +56,7 @@ async function moveOne(actor: UserActor, id: string, day: string, now: number): 
     const kept = onDayKeepingKind(task, day);
     const write = "dueAt" in kept && kept.dueAt && new Date(kept.dueAt).getTime() <= now ? { dueDate: day } : kept;
     const { task: moved } = await updateTaskInDb(db, home, id, write, { operation: "move_task_day", source: "web" });
-    return { id, from: dueOf(task), to: dueOf(moved) };
+    return sameDue(dueOf(task), dueOf(moved)) ? null : { id, from: dueOf(task), to: dueOf(moved) };
   });
 }
 
@@ -77,6 +78,7 @@ async function eachTask<T>(ids: string[], run: (id: string) => Promise<T | null>
 }
 
 export async function moveTasksToDay(actor: UserActor, ids: string[], day: string, now = Date.now()): Promise<MovedTasks> {
+  assertScope(actor.scopes, "tasks:write");
   const today = dayKeyAt(new Date(now));
   if (!isDayKey(day) || day < today || day > shiftDay(today, FURTHEST_DAYS)) {
     throw new CrmError("invalid_input", "Choose today or a later day, within a year.", 400, { field: "day" });
@@ -87,6 +89,7 @@ export async function moveTasksToDay(actor: UserActor, ids: string[], day: strin
 }
 
 export async function undoTaskDays(actor: UserActor, moved: MovedTask[]): Promise<{ failed: number }> {
+  assertScope(actor.scopes, "tasks:write");
   const byId = new Map(moved.filter((item) => isUuid(item.id)).map((item) => [item.id, item]));
   const { failed } = await eachTask([...byId.keys()].slice(0, MOVE_DAY_LIMIT), async (id) => {
     const { from, to } = byId.get(id)!;
@@ -96,8 +99,8 @@ export async function undoTaskDays(actor: UserActor, moved: MovedTask[]): Promis
       const task = await readTaskInDb(db, home, id);
       if (!task || task.archivedAt) throw notFound("task");
       if (task.completedAt || !from.dueAt || !sameDue(dueOf(task), to)) return null;
-      const write = from.dueHasTime ? { dueAt: from.dueAt } : { dueDate: dayKeyAt(new Date(from.dueAt)) };
-      await updateTaskInDb(db, home, id, write, { operation: "undo_move_task_day", source: "web" });
+      const write = from.dueHasTime ? { dueAt: from.dueAt, remindMinutes: from.remindMinutes ?? null, ...(from.scheduledBy ? { scheduledBy: from.scheduledBy } : {}) } : { dueDate: dayKeyAt(new Date(from.dueAt)) };
+      await updateTaskInDb(db, home, id, write, { operation: "undo_move_task_day", source: "web" }, { restoring: true });
       return true;
     });
   });

@@ -685,7 +685,7 @@ async function describeEvent(
       else if (updateEntity === "task" && fields.fields.includes("docIds") && record(changes?.movedFrom)) check = movedDocsReason(record(changes?.movedFrom));
       else if (updateEntity === "task" && fields.fields.length === 1 && fields.fields[0] === "docIds") check = await docsUndoCheck(db, actor, current.values, fields.before);
     }
-    run = restoreFields(
+    const restore = restoreFields(
       db,
       actor,
       updateEntity,
@@ -698,6 +698,13 @@ async function describeEvent(
       series,
       updateEntity === "task" ? record(changes?.seriesLinks) : null,
     );
+    const unpark = updateEntity === "task" && record(changes?.bringBack)?.wasParked === false;
+    run = unpark
+      ? async () => {
+          await restore();
+          await db.query("update crm.tasks set parked_at = null where id = $1", [event.entity_id]);
+        }
+      : restore;
   } else if (updateEntity) {
     return refuse(`Changed ${noun} ${entityName}`, "This change can't be undone.");
   } else if (event.event_type === "opportunity.stage_changed" && before && after && typeof before.stageId === "string") {

@@ -6,11 +6,12 @@ import { completeTaskAction, reopenTaskAction } from "@/app/(crm)/records";
 import { moveTasksToDayAction, undoTaskDaysAction } from "@/app/(crm)/tasks/day";
 import Button from "@/components/_ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/_ui/dropdown-menu";
+import Tag from "@/components/_ui/tag";
 import UndoToast from "@/components/_ui/undo-toast";
 import { useToday } from "@/components/docs/use-docs";
 import { ReminderTick } from "@/components/reminders/reminder-row";
 import { taskPanelHref } from "@/lib/chat/discussions";
-import { dayView, LEFT_FULL, LEFT_SHOWN, MOVE_DAY_LIMIT, nextDayChoice, type DayPlan as Plan, type DayRow, type DayTask, type MovedTask } from "@/lib/crm/day-view";
+import { changedPlan, dayView, LEFT_FULL, LEFT_SHOWN, MOVE_DAY_LIMIT, nextDayChoice, type DayPlan as Plan, type DayRow, type DayTask, type MovedTask } from "@/lib/crm/day-view";
 import { followUpLabel } from "@/lib/crm/task-parking";
 import { dayStartIso, durationLabel, onDayKeepingKind } from "@/lib/crm/task-time";
 import { docsData } from "@/lib/docs/connection";
@@ -60,10 +61,6 @@ function meetingLength(start: string, end: string) {
   return minutes > 0 ? durationLabel(minutes) : null;
 }
 
-function withTasks(plan: Plan, change: (task: DayTask) => DayTask): Plan {
-  return { ...plan, tasks: plan.tasks.map(change), left: plan.left.map(change) };
-}
-
 function movedLocally(plan: Plan, ids: Set<string>, from: string, to: string): Plan {
   const kept = (task: DayTask) => !ids.has(task.id);
   if (from !== to) return { ...plan, tasks: plan.tasks.filter(kept), left: plan.left.filter(kept) };
@@ -99,11 +96,12 @@ function TaskName({ task, className }: { task: DayTask; className?: string }) {
 }
 
 function PlanRow({ row, onToggle }: { row: DayRow; onToggle: (task: DayTask) => void }) {
+  const followUp = row.task ? followUpLabel(row.task) : null;
   const meta = row.meeting
     ? meetingLength(row.meeting.start, row.meeting.end)
     : row.task.completedAt
       ? null
-      : [followUpLabel(row.task) ?? row.task.companyName, row.task.workspaceName].filter(Boolean).join(" · ");
+      : [followUp ? null : row.task.companyName, row.task.workspaceName].filter(Boolean).join(" · ");
   return (
     <li className="border-border grid min-h-9 grid-cols-[calc(4.75rem-26px)_16px_minmax(0,1fr)_auto] items-center gap-x-2.5 border-t text-[14px] leading-[1.3] [@media(pointer:coarse)]:min-h-11">
       <span className="text-subtle text-[13px] tabular-nums">{row.clock}</span>
@@ -123,7 +121,14 @@ function PlanRow({ row, onToggle }: { row: DayRow; onToggle: (task: DayTask) => 
           <TaskName task={row.task} />
         </>
       )}
-      <span className="caption-style text-subtle max-w-[12em] truncate max-md:hidden">{meta}</span>
+      <span className="flex items-center gap-2 max-md:hidden">
+        {meta && <span className="caption-style text-subtle max-w-[12em] truncate">{meta}</span>}
+        {followUp && (
+          <Tag size="sm" tone="neutral" className="text-[12px]">
+            {followUp}
+          </Tag>
+        )}
+      </span>
     </li>
   );
 }
@@ -135,9 +140,9 @@ function LeftRow({ task, choices, onToggle, onMove }: { task: DayTask; choices: 
       <TaskName task={task} className="flex-1" />
       {task.canChange && (
         <>
-          <span className="flex max-md:hidden">
+          <span className="flex max-md:hidden [@media(pointer:coarse)]:gap-1">
             {choices.map((choice) => (
-              <Button key={choice.day} variant="ghost" size="sm" className="h-7 px-2 py-0" aria-label={`Move “${task.title}” to ${choice.label}`} onClick={() => onMove(choice.day)}>
+              <Button key={choice.day} variant="ghost" size="sm" className="h-7 px-2 py-0 [@media(pointer:coarse)]:h-11" aria-label={`Move “${task.title}” to ${choice.label}`} onClick={() => onMove(choice.day)}>
                 {choice.label}
               </Button>
             ))}
@@ -239,7 +244,7 @@ export default function DayPlan({ day, showTasks, active, aside }: { day: string
   async function toggle(task: DayTask) {
     const done = !task.completedAt;
     const completedAt = done ? new Date().toISOString() : null;
-    setPlan((current) => current && withTasks(current, (item) => (item.id === task.id ? { ...item, completedAt } : item)));
+    setPlan((current) => current && changedPlan(current, (item) => (item.id === task.id ? { ...item, completedAt } : item), day, isToday));
     const work = write(() => (done ? completeTaskAction(task.id) : reopenTaskAction(task.id)));
     if (done) {
       const id = Date.now();

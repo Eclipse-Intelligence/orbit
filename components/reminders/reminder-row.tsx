@@ -20,7 +20,7 @@ export function ReminderTick({ reminder, done, large, disabled, className, onTog
       aria-label={done ? `Undo “${reminder.title}”` : `Mark “${reminder.title}” done`}
       title={done ? "Undo" : "Done"}
       className={cn(
-        "hit z-[1] focus-visible:ring-ring/60 ease-power3-out relative mt-px flex shrink-0 cursor-pointer items-center justify-center rounded-full text-white outline-none transition-[background-color,box-shadow] duration-150 focus-visible:ring-2 disabled:pointer-events-none",
+        "hit z-[1] focus-visible:ring-ring/60 ease-power3-out relative mt-px flex shrink-0 cursor-pointer items-center justify-center rounded-full text-white outline-none transition-[background-color,box-shadow] duration-150 focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50",
         large ? "size-5" : "size-4",
         done ? "bg-primary" : "shadow-[inset_0_0_0_1.5px_#5a5a5a] hover:shadow-[inset_0_0_0_1.5px_var(--primary)]",
         className,

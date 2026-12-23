@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { before, beforeEach, describe, it } from "node:test";
-import { createContact } from "@/lib/crm/contacts";
+import { createContact, updateContact } from "@/lib/crm/contacts";
+import { withActor } from "@/lib/crm/context";
 import { getDueActions, countTaskViews } from "@/lib/crm/relationships";
 import { scopesForRole } from "@/lib/crm/scopes";
 import { taskActivity } from "@/lib/crm/task-activity";
@@ -9,6 +10,7 @@ import { backLabel, bringBackChoices, canWatchReplies, followUpLabel, repliedLab
 import { bringBackWaiting, parkTask } from "@/lib/crm/task-waiting";
 import { completeTask, createTask, getTask, updateTask } from "@/lib/crm/tasks";
 import type { TaskWrite, UserActor } from "@/lib/crm/types";
+import { undoAuditEvent } from "@/lib/crm/undo";
 import { dayKeyAt, shiftDay } from "@/lib/crm/working-days";
 import { getAdminPool } from "@/lib/db/pool";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
@@ -114,6 +116,60 @@ describe("waiting that comes back", () => {
     await parkTask(mark, mine.id, { day: later, onReply: true });
     const handed = (await updateTask(mark, mine.id, { ownerId: sam.userId })).body.task;
     assert.deepEqual([handed.backOnReply, handed.dueDate], [false, later]);
+  });
+
+  it("keeps waiting for the address it was set to, whatever the contact becomes", async () => {
+    const given = await made({ ownerId: sam.userId });
+    await parkTask(sam, given.id, { day: later, onReply: true });
+    const stored = async () => (await admin().query<{ reply_from: string | null }>("select reply_from from crm.tasks where id = $1", [given.id])).rows[0].reply_from;
+    await updateContact(mark, tom, { email: "someone@elsewhere.test" });
+    assert.equal(await stored(), "tom@brightwater.test");
+    await parkTask(mark, given.id, { day: shiftDay(later, 1), onReply: true });
+    assert.equal(await stored(), "tom@brightwater.test");
+    await updateContact(mark, tom, { email: "tom@brightwater.test" });
+  });
+
+  it("refuses a watch switched on by anyone but the person whose mailbox is read", async () => {
+    const given = await made({ ownerId: sam.userId });
+    const watched = await withActor(mark, (db) =>
+      db.query<{ back_on_reply: boolean; reply_from: string | null }>("update crm.tasks set status = 'waiting', parked_at = now(), back_on_reply = true, reply_from = 'x@y.test' where id = $1 returning back_on_reply, reply_from", [given.id]),
+    );
+    assert.deepEqual(watched.rows, [{ back_on_reply: false, reply_from: null }]);
+  });
+
+  it("goes back to plain Waiting when setting the day is undone", async () => {
+    const task = await made({ status: "waiting" });
+    await parkTask(mark, task.id, { day: later, onReply: false });
+    const event = (await admin().query<{ id: string }>("select id from crm.audit_events where entity_id = $1 and operation = 'park_task'", [task.id])).rows[0].id;
+    await undoAuditEvent(mark, event, { operation: "undo", source: "web" });
+    const undone = await getTask(mark, task.id);
+    assert.deepEqual([undone.status, undone.dueDate, undone.parkedAt], ["waiting", today, null]);
+    assert.equal((await run()).returned, 0);
+  });
+
+  it("records a change to the reply switch alone, and says Orbit brought it back", async () => {
+    const task = await made();
+    await parkTask(mark, task.id, { day: later, onReply: true });
+    await parkTask(mark, task.id, { day: later, onReply: false });
+    await parkTask(mark, task.id, { day: later, onReply: false });
+    await run(now + 6 * DAY);
+    const shown = (await taskActivity(mark, task.id)).map((item) => [item.who, item.text]);
+    assert.deepEqual(shown[0], ["Orbit", "Brought it back"]);
+    assert.match(shown[1][1], /^Set it to come back [^,]+ \d+ \w+$/);
+    assert.match(shown[2][1], /or on reply$/);
+    assert.equal(shown.length, 4);
+  });
+
+  it("doesn't count a calendar answer or a read receipt as a reply", async () => {
+    const task = await made();
+    await parkTask(mark, task.id, { day: later, onReply: true });
+    for (const subject of ["Accepted: Review", "Declined: Review", "Tentative: Review", "Read: Terms"]) await mailTo(mark, { subject });
+    assert.equal((await run()).returned, 0);
+    await mailTo(mark, { subject: "Accepted with thanks" });
+    assert.equal((await run()).returned, 1);
+    const back = (await getTask(mark, task.id));
+    assert.equal(back.returnedOnReply, true);
+    assert.equal((await updateTask(mark, task.id, { contactId: noEmail })).body.task.returnedOnReply, false);
   });
 
   it("comes back on the day as a counted follow-up, once", async () => {

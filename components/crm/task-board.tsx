@@ -293,6 +293,7 @@ export default function TaskBoard({
       key={task.id}
       task={task}
       finished={column === DONE_COLUMN}
+      leaving={Boolean(pending[task.id]) && pending[task.id] !== task.columnId}
       desktop={desktop}
       viewer={viewer}
       members={members}
@@ -445,6 +446,7 @@ function doneOrder(tasks: Task[]) {
 function BoardTaskCard({
   task,
   finished,
+  leaving,
   desktop,
   viewer,
   members,
@@ -457,6 +459,7 @@ function BoardTaskCard({
 }: {
   task: Task;
   finished: boolean;
+  leaving: boolean;
   desktop: boolean;
   viewer: Viewer;
   members: AssignableMember[];
@@ -470,7 +473,7 @@ function BoardTaskCard({
   const agent = finished ? null : (task.withAgent ?? null);
   const due = task.dueAt && !finished ? taskDueState(task.dueAt, now) : null;
   const owner = task.ownerId ? (members.find((member) => member.id === task.ownerId) ?? { id: task.ownerId, name: task.ownerName ?? "Former member" }) : null;
-  const back = finished ? null : backLabel(task, now);
+  const back = finished || leaving ? null : backLabel(task, now);
   const followUp = finished ? null : followUpLabel(task);
   const shownTags = tags.slice(0, 3);
   const hidden = tags.length - shownTags.length;

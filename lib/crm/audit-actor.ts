@@ -9,13 +9,15 @@ export type AuditActorRow = {
   agent_name: string | null;
 };
 
+export const BACKGROUND_SOURCE = "background";
+
 export type AuditWho = { kind: ActorKind; who: string; askedBy: string | null };
 
 export const AUDIT_ACTOR_COLUMNS = "e.actor_type, e.source, e.actor_token_name";
 
 export function auditWho(row: AuditActorRow): AuditWho {
   if (row.actor_type === "agent") return { kind: "agent", who: row.agent_name?.trim() || "An agent", askedBy: null };
-  if (row.actor_type === "system") return { kind: "system", who: "Orbit", askedBy: null };
+  if (row.actor_type === "system" || row.source === BACKGROUND_SOURCE) return { kind: "system", who: "Orbit", askedBy: null };
   const person = row.user_name?.trim() || "Someone";
   if (isAssistantSource(row.source)) return { kind: "assistant", who: ORBIT_AGENT_NAME, askedBy: person };
   const token = row.actor_token_name?.trim();

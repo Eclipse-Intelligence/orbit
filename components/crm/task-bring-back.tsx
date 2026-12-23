@@ -13,7 +13,7 @@ import type { Task } from "@/lib/crm/types";
 import { dayKeyAt, shiftDay } from "@/lib/crm/working-days";
 import { cn } from "@/lib/utils";
 import CalendarIcon from "@/public/assets/images/_common/calendar.svg";
-import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
+import MailIcon from "@/public/assets/images/mail/mail-open.svg";
 
 export type Park = (input: { day: string; onReply: boolean }) => void;
 
@@ -37,10 +37,10 @@ function PickDay({ start, min, onSave, onCancel }: { start: string; min: string;
       </label>
       <Input id={id} type="date" autoFocus min={min} value={day} onChange={(event) => setDay(event.target.value)} className="h-8" />
       <div className="flex justify-end gap-2">
-        <Button variant="secondary" size="sm" type="button" onClick={onCancel} className="hit">
+        <Button variant="secondary" size="sm" type="button" onClick={onCancel} className="[@media(pointer:coarse)]:h-11">
           Cancel
         </Button>
-        <Button variant="primary" size="sm" type="submit" disabled={!ready} className="hit">
+        <Button variant="primary" size="sm" type="submit" disabled={!ready} className="[@media(pointer:coarse)]:h-11">
           Save
         </Button>
       </div>
@@ -86,9 +86,8 @@ export function BringBackMenu({ task, viewerId, onPark, children }: { task: Task
           <PickDay start={day && day >= tomorrow ? day : tomorrow} min={tomorrow} onSave={choose} onCancel={() => setPicking(false)} />
         ) : (
           <>
-            <span className="eyebrow-style text-subtle block px-2.5 pt-2 pb-1">Bring back</span>
             {bringBackChoices(new Date(now)).map((choice) => (
-              <Button key={choice.id} variant="ghost" size="none" onClick={() => choose(choice.day)} className={OPTION}>
+              <Button key={choice.id} variant="ghost" size="none" onClick={() => choose(choice.day)} aria-pressed={parked && day === choice.day} className={cn(OPTION, parked && day === choice.day && "text-foreground bg-white/[0.06]")}>
                 <span className="min-w-0 flex-1 truncate text-left">{choice.label}</span>
                 <span className="caption-style text-subtle shrink-0 tabular-nums">{choice.detail}</span>
               </Button>
@@ -98,8 +97,7 @@ export function BringBackMenu({ task, viewerId, onPark, children }: { task: Task
             </Button>
             {canWatch && (
               <>
-                <div aria-hidden className="bg-line-subtle mx-1 my-1 h-px" />
-                <div className="ui-style flex items-center gap-2.5 px-2.5 py-1.5 [@media(pointer:coarse)]:min-h-11">
+                <div className="ui-style mt-1.5 flex items-center gap-2.5 px-2.5 py-1.5 [@media(pointer:coarse)]:min-h-11">
                   <span aria-hidden className="min-w-0 flex-1 truncate">
                     {whenRepliesLabel(task)}
                   </span>
@@ -125,7 +123,6 @@ export function BringBackChips({ task, viewerId, now, canChange, onPark }: { tas
           <Button variant="chip" size="none" aria-label={parked ? `Bring back ${label}. Change` : "Pick a date to bring it back"} className={cn(TASK_CHIP, "hit")}>
             <CalendarIcon aria-hidden className="size-3.5 shrink-0" />
             <span className="truncate">{label}</span>
-            <ChevronDownIcon aria-hidden className="text-subtle size-3 shrink-0" />
           </Button>
         </BringBackMenu>
       ) : (
@@ -140,6 +137,7 @@ export function BringBackChips({ task, viewerId, now, canChange, onPark }: { tas
           onClick={() => onPark({ day, onReply: !task.backOnReply })}
           className={cn(TASK_CHIP, "hit disabled:opacity-100", !task.backOnReply && "text-subtle bg-transparent")}
         >
+          <MailIcon aria-hidden className="size-3.5 shrink-0" />
           {whenRepliesLabel(task)}
         </Button>
       )}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { before, beforeEach, describe, it } from "node:test";
 import { moveTasksToDay, readDayTasks, undoTaskDays } from "@/lib/crm/day-tasks";
-import { dayView, nextDayChoice, type DayMeeting, type DayTask } from "@/lib/crm/day-view";
+import { changedPlan, dayView, nextDayChoice, type DayMeeting, type DayTask } from "@/lib/crm/day-view";
 import { scopesForRole } from "@/lib/crm/scopes";
 import { wallInstant } from "@/lib/crm/task-time";
 import { completeTask, createTask, getTask } from "@/lib/crm/tasks";
@@ -76,6 +76,21 @@ describe("the day as shown on the daily note", () => {
   it("names the next working day when it isn't tomorrow", () => {
     assert.deepEqual(nextDayChoice("2026-11-20"), { day: "2026-11-23", label: "Mon 23 Nov", inSentence: "Mon 23 Nov" });
     assert.equal(nextDayChoice("2026-12-23").inSentence, "Mon 4 Jan");
+  });
+
+  it("keeps a ticked task in view, and puts it back when it is unticked", () => {
+    const plan = { meetings: [], tasks: [], left: [row("old", { dueAt: at("2026-11-17", 0) })] };
+    const set = (completedAt: string | null) => (task: DayTask) => ({ ...task, completedAt });
+    const ticked = changedPlan(plan, set(at(day, 10)), day, true);
+    assert.deepEqual([ticked.tasks.length, ticked.left.length], [1, 0]);
+    const back = changedPlan(ticked, set(null), day, true);
+    assert.deepEqual([back.tasks.length, back.left.length], [0, 1]);
+  });
+
+  it("says nothing on a day with nothing", () => {
+    const empty = { meetings: [], tasks: [], left: [], now: Date.parse(at(day, 10)) };
+    assert.equal(dayView({ ...empty, day: "2026-11-17" }).heading, "");
+    assert.equal(dayView({ ...empty, day }).heading, "");
   });
 
   it("shows no box on another day's note", () => {
@@ -156,6 +171,18 @@ describe("the day's tasks", () => {
     await moveTasksToDay(mark, [timed.id], today, Date.parse(at(today, 12)));
     const moved = await getTask(mark, timed.id);
     assert.deepEqual([moved.dueDate, moved.dueHasTime], [today, false]);
+  });
+
+  it("gives back the time and reminder it dropped, and moves nothing twice", async () => {
+    const timed = await made(mark, "Timed", { dueDate: undefined, dueAt: at(shiftDay(today, 1), 9), remindMinutes: 10 });
+    await admin().query("update crm.tasks set due_at = $2 where id = $1", [timed.id, at(yesterday, 9)]);
+    const noon = Date.parse(at(today, 12));
+    const result = await moveTasksToDay(mark, [timed.id], today, noon);
+    assert.equal((await getTask(mark, timed.id)).remindMinutes, null);
+    assert.deepEqual((await moveTasksToDay(mark, [timed.id], today, noon)).moved, []);
+    assert.deepEqual(await undoTaskDays(mark, result.moved), { failed: 0 });
+    const back = await getTask(mark, timed.id);
+    assert.deepEqual([back.dueAt, back.remindMinutes], [at(yesterday, 9), 10]);
   });
 
   it("leaves a task alone when undo finds it was moved again", async () => {

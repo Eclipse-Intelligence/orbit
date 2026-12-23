@@ -17,6 +17,7 @@ import TaskAskButton from "@/components/crm/task-ask";
 import TaskAgent, { AgentAssignee, AgentAssigneeTrail, TaskAgentRuns, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
+import { dayStartIso } from "@/lib/crm/task-time";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
 import { TaskWorkspace } from "@/components/crm/task-workspace";
 import TaskOutcomeForm, { type OutcomeHandlers } from "@/components/crm/task-outcome";
@@ -195,12 +196,19 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
     moving.current = moving.current.then(() => moveToColumn(next));
   }
 
+  const [parking, setParking] = useState<{ day: string; onReply: boolean; from: string } | null>(null);
+  const shownParked: Task =
+    parking && parking.from === task.updatedAt ? { ...task, parkedAt: task.parkedAt ?? task.updatedAt, dueAt: dayStartIso(parking.day), dueHasTime: false, backOnReply: parking.onReply } : task;
+
   const park: Park = (input) => {
+    setParking({ ...input, from: task.updatedAt });
     moving.current = moving.current.then(async () => {
       setError(null);
       const result = await parkTaskAction(task.id, input).catch((): MoveResult => ({ error: moveFailed(task.title) }));
-      if (result.error) setError(moveError(task.title, result));
-      else extras.reload();
+      if (result.error) {
+        setParking(null);
+        setError(moveError(task.title, result));
+      } else extras.reload();
       router.refresh();
     });
   };
@@ -404,7 +412,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                           </FilterChip>
                         );
                         return option.kind === "waiting" && canChange ? (
-                          <BringBackMenu key={option.id} task={task} viewerId={viewer.id} onPark={park}>
+                          <BringBackMenu key={option.id} task={shownParked} viewerId={viewer.id} onPark={park}>
                             {chip}
                           </BringBackMenu>
                         ) : (
@@ -455,7 +463,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     done={done}
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
-                    bringBack={!done && isWaiting && (canChange || task.parkedAt) ? <BringBackChips task={task} viewerId={viewer.id} now={openedAt} canChange={canChange} onPark={park} /> : undefined}
+                    bringBack={!done && isWaiting && (canChange || task.parkedAt) ? <BringBackChips task={shownParked} viewerId={viewer.id} now={openedAt} canChange={canChange} onPark={park} /> : undefined}
                     assigneeExtra={agent && agentHasIt ? <AgentAssignee agent={agent} control={agentRun} viewerId={viewer.id} /> : undefined}
                     assigneeAfter={outcome ? undefined : <AgentAssigneeTrail task={task} done={done} agent={agent} control={agentRun} viewerId={viewer.id} stateShown={Boolean(agent && agentHasIt)} />}
                     assigneeFor={agent && agentHasIt && !task.ownerId ? (agent.forUserId === viewer.id ? "you" : agent.forName) : null}

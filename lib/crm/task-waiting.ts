@@ -1,10 +1,11 @@
+import { BACKGROUND_SOURCE } from "@/lib/crm/audit-actor";
 import { withActor } from "@/lib/crm/context";
 import { memberActor } from "@/lib/crm/conversations";
 import { CrmError, notFound } from "@/lib/crm/errors";
-import { isUuid } from "@/lib/crm/mutate";
+import { isUuid, recordAudit } from "@/lib/crm/mutate";
 import { isDayKey } from "@/lib/task-repeat";
 import { onDayKeepingKind } from "@/lib/crm/task-time";
-import { BRING_BACK_OPERATION, canWatchReplies } from "@/lib/crm/task-parking";
+import { BRING_BACK_OPERATION, canWatchReplies, isParked } from "@/lib/crm/task-parking";
 import { readTaskInDb, updateTaskInDb } from "@/lib/crm/tasks";
 import type { Task, UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { dayKeyAt, shiftDay } from "@/lib/crm/working-days";
@@ -24,21 +25,28 @@ export async function parkTask(actor: UserActor, id: string, input: { day: strin
     const task = await readTaskInDb(db, actor, id);
     if (!task || task.archivedAt || task.workspaceId !== actor.workspaceId) throw notFound("task");
     if (task.completedAt) throw new CrmError("invalid_input", "This task is done. Reopen it first.", 400);
-    const onReply = input.onReply === true && (canWatchReplies(task, actor.userId) || (task.backOnReply && Boolean(task.contactEmail)));
-    await updateTaskInDb(
+    const watching = canWatchReplies(task, actor.userId);
+    const onReply = input.onReply === true && (watching || task.backOnReply);
+    const bringBack = { day: input.day, onReply, wasParked: isParked(task) };
+    const { changed } = await updateTaskInDb(
       db,
       actor,
       id,
       { ...(task.status === "waiting" ? {} : { status: "waiting" as const }), ...onDayKeepingKind(task, input.day) },
       { operation: "park_task", source: "web" },
-      { auditExtra: { bringBack: { day: input.day, onReply } } },
+      { auditExtra: { bringBack } },
     );
     const parked = await db.query(
-      `update crm.tasks set back_on_reply = $2, parked_at = case when parked_at is not null and back_on_reply = $2 then parked_at else now() end
+      `update crm.tasks set back_on_reply = $2,
+         reply_from = case when not $2 then null when $3::text is null then reply_from else $3 end,
+         parked_at = case when parked_at is not null and back_on_reply = $2 and ($3::text is null or reply_from is not distinct from $3) then parked_at else now() end
        where id = $1`,
-      [id, onReply],
+      [id, onReply, onReply && watching ? task.contactEmail!.trim().toLowerCase() : null],
     );
     if ((parked.rowCount ?? 0) === 0) throw new CrmError("forbidden", "Only the assignee or the task's creator can change it.", 403);
+    if (!changed && (!bringBack.wasParked || task.backOnReply !== onReply)) {
+      await recordAudit(db, actor, "task.updated", "task", id, { operation: "park_task", source: "web" }, { fields: [], before: {}, after: { title: task.title }, bringBack });
+    }
     return (await readTaskInDb(db, actor, id))!;
   });
 }
@@ -69,7 +77,7 @@ async function bringBack(actor: UserActor, row: ReturningRow, now: number) {
       actor,
       task.id,
       { status: "todo", ...(task.dueDate === today ? {} : due) },
-      { operation: BRING_BACK_OPERATION, source: "background" },
+      { operation: BRING_BACK_OPERATION, source: BACKGROUND_SOURCE },
       { auditExtra: { cameBack: { repliedAt, name: repliedAt ? (task.contactFirstName ?? task.contactName) : null } } },
     );
     await db.query("update crm.tasks set follow_ups = follow_ups + 1, returned_at = $2, returned_on_reply = $3 where id = $1", [task.id, repliedAt ?? new Date(now).toISOString(), Boolean(repliedAt)]);
