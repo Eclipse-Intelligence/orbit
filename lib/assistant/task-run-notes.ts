@@ -17,6 +17,7 @@ const NOTED_FIELDS: Record<string, string> = {
   description: "detail",
   dueAt: "due date",
   dueHasTime: "due time",
+  deadline: "deadline",
   companyId: "linked company",
   contactId: "linked person",
   opportunityId: "linked opportunity",

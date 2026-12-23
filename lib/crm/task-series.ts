@@ -13,7 +13,7 @@ import { withoutViewerLinks } from "@/lib/crm/task-docs";
 import { clockLabel, dayStartIso, isTaskDuration, taskDueDay } from "@/lib/crm/task-time";
 import type { SeriesRights } from "@/lib/crm/task-rights";
 import { currentLinksInDb } from "@/lib/crm/links";
-import { addTaskParticipantsInDb, archiveTaskInDb, canChangeTask, checkTaskWrite, createTaskInDb, OWNER_SETS_LENGTH, readDue, readTaskInDb, unarchiveTaskInDb, updateTaskInDb, workspaceOwner } from "@/lib/crm/tasks";
+import { addTaskParticipantsInDb, archiveTaskInDb, canChangeTask, checkTaskWrite, createTaskInDb, OWNER_SETS_LENGTH, readDue, readTaskInDb, REPEATS_HAVE_NO_DEADLINE, unarchiveTaskInDb, updateTaskInDb, workspaceOwner } from "@/lib/crm/tasks";
 import { dayKeyAt, shiftDay } from "@/lib/crm/working-days";
 import {
   MAX_EXPANSION,
@@ -1794,6 +1794,8 @@ export async function updateOccurrenceInDb(db: Db, actor: Actor, target: Occurre
   }
   const plain = !row || !found.occursOn || (!found.future && (stopped(row) || task.completedAt || row.current_task_id !== task.id));
   if (plain) return (await updateTaskInDb(db, actor, task.id, input, provenance)).task;
+  if (input.deadline) throw new CrmError("invalid_input", REPEATS_HAVE_NO_DEADLINE, 400, { field: "deadline" });
+  if (input.deadline !== undefined) input = { ...input, deadline: undefined };
   if (input.dueAt === null || input.dueDate === null || input.dueAt === "" || input.dueDate === "") {
     throw new CrmError("invalid_input", "A repeating task needs a day. Stop repeating first.", 400, { field: "dueAt" });
   }
@@ -2016,6 +2018,7 @@ async function repeatTaskInDb(
   provenance: Provenance,
   now: number,
 ) {
+  if (task.deadline) throw new CrmError("invalid_input", "Remove the deadline first.", 400, { field: "repeat" });
   await assertRoom(db, actor, task.ownerId);
   checkLengths(task);
   const first = firstDay(read.rule, start.at, start.day, now);

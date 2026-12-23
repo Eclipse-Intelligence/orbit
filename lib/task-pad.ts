@@ -1,7 +1,8 @@
 import { REMINDER_MINUTES } from "@/lib/crm/reminder-options";
 import { MAX_TASK_DURATION } from "@/lib/crm/task-time";
+import { passesDeadline } from "@/lib/crm/task-deadline";
 import { onWorkingDay, snoozeDetail } from "@/lib/crm/task-snooze";
-import { dayKey, dayParts, shiftDay } from "@/lib/crm/working-days";
+import { dayKey, dayKeyAt, dayParts, shiftDay } from "@/lib/crm/working-days";
 import {
   checkEnds,
   checkRule,
@@ -660,6 +661,34 @@ export function parseTaskText(text: string, now = new Date()): PadParse {
     marks,
     guess: hardDoubt ? null : due,
   };
+}
+
+const BY_DATE = `(?:\\d{1,2}(?:st|nd|rd|th)?(?:\\s+of)?\\s+${MONTH}(?:,?\\s+\\d{4})?|${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?)`;
+const BY_DAY = new RegExp(
+  `(?:,\\s*)?\\b(?:(?:and|but|due)\\s+)?(by\\s+(?:today|tomorrow|tmrw|tmr|(?:${WEEKDAY_ANY},?\\s+)?${BY_DATE}|(?:(?:this|next|coming)\\s+)?${WEEKDAY_ANY}))\\b(?!['’/-])(?:\\s*,)?`,
+  "i",
+);
+const NAMES_A_DAY = new RegExp(`\\b(?:${DAY_WORD}|weekend|weeks?|months?|days?|${MONTH})\\b|\\d\\/\\d`, "i");
+const BY_WEEKDAY = new RegExp(`^by\\s+${WEEKDAY_ANY}$`, "i");
+
+export type PadTaskParse = PadParse & { deadline: string | null };
+
+export function parseTaskWithDeadline(text: string, now = new Date()): PadTaskParse {
+  const whole = parseTaskText(text, now);
+  const plain = { ...whole, deadline: null };
+  const by = whole.repeat ? null : BY_DAY.exec(text.replace(DOC_REFERENCE, (found) => " ".repeat(found.length)));
+  if (!by) return plain;
+  if (!whole.unsure) return { ...whole, deadline: whole.due?.slice(0, 10) ?? null };
+  const end = by.index + by[0].length;
+  if (TIME_AFTER.test(text.slice(end))) return plain;
+  const rest = parseTaskText(`${text.slice(0, by.index)}${" ".repeat(by[0].length)}${text.slice(end)}`, now);
+  const deadline = parseTaskText(`Task ${by[1]}`, now);
+  if (rest.unsure || rest.repeat || !rest.due || deadline.unsure || !deadline.due) return plain;
+  if (!rest.marks.some((mark) => mark.kind === "when" && NAMES_A_DAY.test(text.slice(mark.start, mark.end)))) return plain;
+  const day = BY_WEEKDAY.test(by[1]) && deadline.due < rest.due.slice(0, 10) ? shiftDay(deadline.due, 7) : deadline.due;
+  const start = by.index + by[0].indexOf(by[1]);
+  const marks = [...rest.marks, { start, end: start + by[1].length, kind: "when" as const }].sort((a, b) => a.start - b.start);
+  return { ...rest, marks, deadline: day };
 }
 
 export type PadRepeat = { rule: RepeatRule; ends: RepeatEnds };
@@ -1753,13 +1782,14 @@ export function dayOnlyNote(ownerName: string | null | undefined) {
 }
 
 export function movedMessage(
-  task: { dueHasTime: boolean; ownerName: string | null },
+  task: { dueHasTime: boolean; ownerName: string | null; deadline?: string | null },
   at: string,
   saved: { dueAt: string | null; dueHasTime: boolean } | undefined,
   now: number,
 ) {
   const timed = saved ? saved.dueHasTime : task.dueHasTime;
-  const when = snoozeDetail(saved?.dueAt ? new Date(saved.dueAt) : onWorkingDay(new Date(at)), timed, now);
+  const moved = saved?.dueAt ? new Date(saved.dueAt) : onWorkingDay(new Date(at));
+  const when = `${snoozeDetail(moved, timed, now)}${passesDeadline(task.deadline, dayKeyAt(moved)) ? ", after its deadline" : ""}`;
   return task.dueHasTime && !timed ? `Due ${when}. ${ownerTimeLine(task.ownerName)}` : `Due ${when}.`;
 }
 

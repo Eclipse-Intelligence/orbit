@@ -43,6 +43,7 @@ function task(overrides: Partial<Task>): Task {
     dueAt: null,
     dueDate: null,
     dueHasTime: false,
+    deadline: null,
     durationMinutes: 15,
     scheduledBy: null,
     remindMinutes: null,

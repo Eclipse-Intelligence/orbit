@@ -8,6 +8,7 @@ import AssigneePicker, { MemberAvatar, type AssignableMember } from "@/component
 import { ClickUpBadge } from "@/components/crm/clickup";
 import Button from "@/components/_ui/button";
 import { TaskAct } from "@/components/crm/task-actions";
+import TaskDeadline, { OnDeadline } from "@/components/crm/task-deadline";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { RowTaskAgent } from "@/components/crm/task-agent";
 import { seesTaskRun } from "@/lib/assistant/task-run-labels";
@@ -25,6 +26,7 @@ import { swipeCommit, watchSwipe, type SwipeHandlers } from "@/components/mail/s
 import { relativeWhen } from "@/lib/companies";
 import { companyHref, contactHref, dealHref } from "@/lib/crm/hrefs";
 import type { TitleColleague, TitleHere } from "@/lib/crm/task-title";
+import { deadlineState } from "@/lib/crm/task-deadline";
 import { durationLabel, isTaskOverdue } from "@/lib/crm/task-time";
 import { backLabel, followUpLabel, repliedLabel } from "@/lib/crm/task-parking";
 import { taskDueLabel, taskDueState } from "@/lib/crm/task-views";
@@ -242,6 +244,8 @@ function ActionTask({
     wasExpanded.current = expanded;
   }, [expanded]);
   const preview = descriptionPreview(task.description);
+  const deadline = completed ? null : deadlineState(task, now);
+  const onDate = Boolean(deadline?.onWhen && due && !back);
   const repeats = Boolean(task.repeat?.current && !task.repeat.ended && !completed);
   const expansion = useExpansion(expanded);
   usePageFocus("task", task.id, expanded);
@@ -426,6 +430,7 @@ function ActionTask({
                     {followUp}
                   </Tag>
                 )}
+                {deadline && !onDate && <TaskDeadline deadline={deadline} words="wide" className="text-[12px]" />}
                 {back ? (
                   <Tag size="sm" tone="neutral" className="text-[12px]">
                     {back}
@@ -433,6 +438,7 @@ function ActionTask({
                 ) : due ? (
                   <Tag size="sm" tone={due.kind === "overdue" ? "red" : due.kind === "today" ? "amber" : "neutral"} className="text-[12px]">
                     {task.dueHasTime && due.kind !== "none" && <ClockIcon aria-hidden className="size-3 shrink-0" />}
+                    {onDate && <OnDeadline />}
                     {due.label}
                   </Tag>
                 ) : (

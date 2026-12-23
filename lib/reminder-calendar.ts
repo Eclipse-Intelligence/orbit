@@ -54,6 +54,7 @@ export function reminderTask(reminder: Reminder, viewerId: string, workspaceId: 
     dueAt: reminder.dueAt,
     dueDate: reminder.dueOn,
     dueHasTime: Boolean(reminder.dueAt),
+    deadline: null,
     durationMinutes: reminder.durationMinutes,
     scheduledBy: reminder.dueAt ? "person" : null,
     remindMinutes: null,

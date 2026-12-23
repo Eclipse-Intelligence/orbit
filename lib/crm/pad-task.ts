@@ -15,6 +15,7 @@ export { REMINDER_NOT_REMOVED };
 export type PadTaskInput = {
   title: string;
   dueAt: string | null;
+  deadline?: string | null;
   remindMinutes: number | null;
   companyId?: string | null;
   contactId?: string | null;
@@ -51,6 +52,7 @@ export async function addPadTask(user: UserActor, input: PadTaskInput, options: 
     {
       title: typeof input.title === "string" ? input.title : "",
       ...(timed ? { dueAt: due } : { dueDate: due }),
+      ...(typeof input.deadline === "string" && input.deadline ? { deadline: input.deadline } : {}),
       remindMinutes: due && isReminderMinutes(input.remindMinutes) ? input.remindMinutes : null,
       ...(isTaskDuration(input.durationMinutes) ? { durationMinutes: input.durationMinutes } : {}),
       ...padLinks(input),

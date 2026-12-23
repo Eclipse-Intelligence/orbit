@@ -134,6 +134,7 @@ const FIELDS: Record<EntityType, Record<string, string>> = {
     description: "Description",
     dueAt: "Due",
     dueHasTime: "Due time",
+    deadline: "Deadline",
     scheduledBy: "Placed by",
     durationMinutes: "Duration",
     remindMinutes: "Reminder",
@@ -162,7 +163,7 @@ const UPDATE_EVENTS: Record<string, EntityType> = {
 
 const RELATIONSHIP_FIELDS = new Set(["relationshipOverride", "relationshipOverrideReason"]);
 const ID_FIELDS = new Set(["ownerId", "companyId", "contactId", "primaryContactId", "opportunityId", "columnId"]);
-const DATE_FIELDS = new Set(["dueAt", "completedAt", "archivedAt", "expectedCloseDate"]);
+const DATE_FIELDS = new Set(["dueAt", "deadline", "completedAt", "archivedAt", "expectedCloseDate"]);
 const DATE_TIME_FIELDS = new Set(["occurredAt"]);
 const TIMING_DETAILS = new Set(["dueHasTime", "scheduledBy"]);
 const AUTOMATIC_SOURCES = ["microsoft", "microsoft_teams", "granola", "communication"];

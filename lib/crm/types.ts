@@ -430,6 +430,7 @@ export type Task = {
   dueAt: string | null;
   dueDate: string | null;
   dueHasTime: boolean;
+  deadline: string | null;
   durationMinutes: number;
   scheduledBy: TaskScheduledBy | null;
   remindMinutes: number | null;
@@ -537,6 +538,7 @@ export type TaskWrite = {
   dueAt?: string | null;
   dueDate?: string | null;
   dueHasTime?: boolean;
+  deadline?: string | null;
   durationMinutes?: number;
   scheduledBy?: TaskScheduledBy | null;
   remindMinutes?: number | null;

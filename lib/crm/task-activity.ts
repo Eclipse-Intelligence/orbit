@@ -36,6 +36,7 @@ const FIELD_WORDS: Record<string, string> = {
   title: "the title",
   description: "the detail",
   dueAt: "the due date",
+  deadline: "the deadline",
   durationMinutes: "the length",
   remindMinutes: "the reminder",
   priority: "the priority",

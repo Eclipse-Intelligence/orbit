@@ -42,11 +42,11 @@ export async function openDiscussionAction(subject: ChatSubject): Promise<ChatRe
   }
 }
 
-export type TaskDetails = Pick<TaskWrite, "title" | "description" | "dueAt" | "dueDate" | "dueHasTime" | "remindMinutes" | "durationMinutes">;
-export type SavedTiming = Pick<Task, "dueAt" | "dueDate" | "dueHasTime" | "remindMinutes" | "durationMinutes">;
+export type TaskDetails = Pick<TaskWrite, "title" | "description" | "dueAt" | "dueDate" | "dueHasTime" | "deadline" | "remindMinutes" | "durationMinutes">;
+export type SavedTiming = Pick<Task, "dueAt" | "dueDate" | "dueHasTime" | "deadline" | "remindMinutes" | "durationMinutes">;
 
 function timingOf(task: Task): SavedTiming {
-  return { dueAt: task.dueAt, dueDate: task.dueDate, dueHasTime: task.dueHasTime, remindMinutes: task.remindMinutes, durationMinutes: task.durationMinutes };
+  return { dueAt: task.dueAt, dueDate: task.dueDate, dueHasTime: task.dueHasTime, deadline: task.deadline, remindMinutes: task.remindMinutes, durationMinutes: task.durationMinutes };
 }
 
 function details(input: TaskDetails): TaskDetails {
@@ -57,6 +57,7 @@ function details(input: TaskDetails): TaskDetails {
     write.dueAt = input.dueAt;
     if (typeof input.dueAt === "string" && input.dueHasTime === true) write.dueHasTime = true;
   } else if (input?.dueDate === null || typeof input?.dueDate === "string") write.dueDate = input.dueDate;
+  if (input?.deadline === null || typeof input?.deadline === "string") write.deadline = input.deadline;
   if (typeof input?.durationMinutes === "number") write.durationMinutes = input.durationMinutes;
   if (input?.remindMinutes === null || typeof input?.remindMinutes === "number") write.remindMinutes = input.remindMinutes;
   return write;
@@ -76,6 +77,7 @@ function changed(task: Task, write: TaskDetails): TaskDetails {
     if (write.dueHasTime) next.dueHasTime = true;
   }
   if (write.dueDate !== undefined && (write.dueDate === null ? task.dueAt !== null : task.dueHasTime || write.dueDate !== task.dueDate)) next.dueDate = write.dueDate;
+  if (write.deadline !== undefined && write.deadline !== task.deadline) next.deadline = write.deadline;
   if (write.durationMinutes !== undefined && write.durationMinutes !== task.durationMinutes) next.durationMinutes = write.durationMinutes;
   if (write.remindMinutes !== undefined && write.remindMinutes !== task.remindMinutes) next.remindMinutes = write.remindMinutes;
   return next;

@@ -72,6 +72,7 @@ function task(id: string, title: string, overrides: Partial<Task> = {}): Task {
     dueAt: "2026-11-16T00:00:00.000Z",
     dueDate: "2026-11-16",
     dueHasTime: false,
+    deadline: null,
     durationMinutes: 15,
     scheduledBy: null,
     remindMinutes: null,

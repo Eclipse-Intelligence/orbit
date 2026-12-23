@@ -177,6 +177,7 @@ export function upcomingTask(series: UpcomingSeries, occurrence: UpcomingOccurre
     dueAt: occurrence.dueAt,
     dueDate: occurrence.day,
     dueHasTime: occurrence.dueHasTime,
+    deadline: null,
     durationMinutes: occurrence.durationMinutes,
     scheduledBy: occurrence.dueHasTime ? "person" : null,
     remindMinutes: null,
