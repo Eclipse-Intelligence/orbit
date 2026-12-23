@@ -76,6 +76,7 @@ async function ingestLeadInDb(
   assertCalendarDate(input.opportunity?.expectedCloseDate, "opportunity.expectedCloseDate");
   assertCalendarDate(input.task?.dueAt, "task.dueAt");
   assertCalendarDate(input.task?.dueDate, "task.dueDate");
+  assertCalendarDate(input.task?.deadline, "task.deadline");
   if (input.task?.remindMinutes !== undefined && input.task.remindMinutes !== null && !isReminderMinutes(input.task.remindMinutes)) {
     throw new CrmError("invalid_input", "task.remindMinutes: choose a reminder, such as 15 or 60 minutes.", 400, { field: "task.remindMinutes" });
   }

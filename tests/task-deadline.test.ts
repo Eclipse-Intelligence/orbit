@@ -152,6 +152,17 @@ describe("repeating tasks have no deadline", () => {
     assert.ok(swapped.repeat?.current && swapped.deadline === null);
   });
 
+  it("won't undo a stopped repeat while its task has a deadline", async () => {
+    const repeating = (await createTaskFromApi(mark, { title: "Weekly review", dueDate: inDays(1), repeat: { every: "week" } })).body.task;
+    await updateTaskFromApi(mark, { taskId: repeating.id }, { repeat: null });
+    const stopped = await lastEvent(repeating);
+    await change(repeating, { deadline: inDays(3) });
+    await assert.rejects(undoAuditEvent(mark, stopped, WEB), /remove the deadline first/);
+    await change(repeating, { deadline: null });
+    await undoAuditEvent(mark, stopped, WEB);
+    assert.equal((await updateTaskFromApi(mark, { taskId: repeating.id }, { repeatScope: "all", title: "Weekly review again" })).body.task.repeat?.ended, false);
+  });
+
   it("allows one once the repeat has stopped", async () => {
     const repeating = (await createTaskFromApi(mark, { title: "Weekly call", dueDate: inDays(1), repeat: { every: "week" } })).body.task;
     const stopped = (await updateTaskFromApi(mark, { taskId: repeating.id }, { repeat: null, deadline: inDays(3) })).body.task;
@@ -175,6 +186,7 @@ describe("typing two dates", () => {
     ["Draft the deck Thursday 3pm by Friday", "Draft the deck", "2027-01-14T15:00", "2027-01-15"],
     ["Draft the deck Monday by Friday", "Draft the deck", "2027-01-18", "2027-01-22"],
     ["Draft the deck tomorrow by 22 January", "Draft the deck", "2027-01-14", "2027-01-22"],
+    ["Send the deck 26 January by Friday", "Send the deck", "2027-01-26", "2027-01-29"],
     ["Draft the deck tomorrow by Friday 22 January", "Draft the deck", "2027-01-14", "2027-01-22"],
     ["Draft the deck tomorrow by 3 Feb 2028", "Draft the deck", "2027-01-14", "2028-02-03"],
     ["Pay the invoice today by tomorrow", "Pay the invoice", "2027-01-13", "2027-01-14"],
@@ -190,7 +202,7 @@ describe("typing two dates", () => {
   }
 
   it("still asks when the words could mean something else", () => {
-    for (const text of ["Draft the deck by 5pm", "Draft the deck by Friday or Monday", "Book the cab tomorrow by Friday noon", "Ring Jo Monday by Friday at 5pm", "Draft the deck by Friday tomorrow?"]) {
+    for (const text of ["Draft the deck by 5pm", "Draft the deck by Friday or Monday", "Book the cab tomorrow by Friday noon", "Ring Jo Monday by Friday at 5pm", "Draft the deck by Friday tomorrow?", "Book flights by Friday for the trip on 3 March", "Jane to send the deck by Friday, chase Monday"]) {
       const parsed = parseTaskWithDeadline(text, now);
       assert.deepEqual([parsed.unsure, parsed.deadline], [true, null], text);
       assert.deepEqual(parsed, { ...parseTaskText(text, now), deadline: null });

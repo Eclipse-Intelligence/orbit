@@ -684,8 +684,14 @@ export function parseTaskWithDeadline(text: string, now = new Date()): PadTaskPa
   const rest = parseTaskText(`${text.slice(0, by.index)}${" ".repeat(by[0].length)}${text.slice(end)}`, now);
   const deadline = parseTaskText(`Task ${by[1]}`, now);
   if (rest.unsure || rest.repeat || !rest.due || deadline.unsure || !deadline.due) return plain;
-  if (!rest.marks.some((mark) => mark.kind === "when" && NAMES_A_DAY.test(text.slice(mark.start, mark.end)))) return plain;
-  const day = BY_WEEKDAY.test(by[1]) && deadline.due < rest.due.slice(0, 10) ? shiftDay(deadline.due, 7) : deadline.due;
+  const named = rest.marks.find((mark) => mark.kind === "when" && NAMES_A_DAY.test(text.slice(mark.start, mark.end)));
+  if (!named) return plain;
+  const when = rest.due.slice(0, 10);
+  let day = deadline.due;
+  if (BY_WEEKDAY.test(by[1]) && day < when) {
+    if (named.start > by.index) return plain;
+    while (day < when) day = shiftDay(day, 7);
+  }
   const start = by.index + by[0].indexOf(by[1]);
   const marks = [...rest.marks, { start, end: start + by[1].length, kind: "when" as const }].sort((a, b) => a.start - b.start);
   return { ...rest, marks, deadline: day };

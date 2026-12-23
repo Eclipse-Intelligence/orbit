@@ -2207,6 +2207,7 @@ export async function restoreSeriesInDb(db: Db, actor: Actor, changes: Record<st
   const before = series.before;
   const revives = Boolean(before && ((row.archived_at && !before.archivedAt) || (row.ended_at && !before.endedAt)));
   if (revives && !row.current_task_id) throw new CrmError("cannot_undo", "Can't undo: its open task has left the repeating task.", 409);
+  if (revives && row.current_task_id && (await readTaskInDb(db, actor, row.current_task_id))?.deadline) throw new CrmError("cannot_undo", "Can't undo: remove the deadline first.", 409);
   if (revives && before) await assertRoom(db, actor, (await memberOrNull(db, row.workspace_id, before.ownerId)) ?? row.owner_id);
   if (!before) {
     await db.query("update crm.task_series set archived_at = coalesce(archived_at, now()), roll_at = null, roll_pending = false, roll_retry_at = null where id = $1", [row.id]);
