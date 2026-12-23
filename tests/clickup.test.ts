@@ -29,8 +29,8 @@ import { syncTargets } from "@/lib/crm/scheduler";
 import { scopesForRole } from "@/lib/crm/scopes";
 import { withActor } from "@/lib/crm/context";
 import { completeTask, createTask, getTask, unarchiveTaskInDb, updateTask } from "@/lib/crm/tasks";
-import type { UserActor } from "@/lib/crm/types";
-import { createTaskFromApi } from "@/lib/crm/task-series";
+import type { TaskWrite, UserActor } from "@/lib/crm/types";
+import { createTaskFromApi, updateTaskFromApi } from "@/lib/crm/task-series";
 import { createWorkspace } from "@/lib/crm/workspaces";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { runWorkflowTick } from "@/lib/workflows/engine";
@@ -1233,6 +1233,84 @@ describe("clickup sync", () => {
     const open = await getAdminPool().query<{ n: number }>("select count(*)::int as n from crm.tasks where series_id = $1 and completed_at is null and archived_at is null", [task.seriesId]);
     assert.equal(open.rows[0].n, 1);
     assert.equal(await pushClickUpTask(owner, task.id, { fetchImpl }), "unchanged");
+  });
+
+  describe("a task with a deadline", () => {
+    const queued = async (id: string) => (await getPool().query<{ id: string }>("select id from private.clickup_push_queue($1, 1000) as id", [owner.workspaceId])).rows.some((row) => row.id === id);
+    const push = (id: string) => pushClickUpTask(owner, id, { fetchImpl });
+    const dates = async (id: string) => {
+      const task = await getTask(owner, id);
+      return [task.dueDate, task.dueHasTime, task.deadline];
+    };
+    const dueInClickUp = async (id: string) => (await remoteOf(id)).remote.due_date;
+    const london = (day: string) => String(Date.parse(`${day}T00:00:00Z`));
+    let later = 600_000;
+    async function editInClickUp(id: string, change: Partial<ClickUpTask>) {
+      const { clickupId, remote } = await remoteOf(id);
+      const editedAt = Date.now() + (later += 2_000);
+      Object.assign(remote, change, { date_updated: String(editedAt) });
+      const before = puts(fake, clickupId).length;
+      await processClickUpEvent(owner, { event: "taskUpdated", taskId: clickupId, newestAt: editedAt }, { fetchImpl });
+      return puts(fake, clickupId).length - before;
+    }
+    const make = async (input: Partial<TaskWrite>) => (await createTaskWithClickUp(owner, { title: "Send the terms", contactId: janeId, ...input }, RELATIONSHIPS, { fetchImpl })).task;
+
+    it("shows the deadline as the due date, and stays put when the task moves", async () => {
+      const task = await make({ dueAt: "2027-01-12T10:00", deadline: "2027-01-15" });
+      assert.equal(await dueInClickUp(task.id), london("2027-01-15"));
+      assert.equal(await queued(task.id), false);
+      await updateTask(owner, task.id, { dueAt: "2027-01-13T11:00" });
+      assert.equal(await queued(task.id), false);
+      assert.equal(await push(task.id), "unchanged");
+      assert.equal(await dueInClickUp(task.id), london("2027-01-15"));
+    });
+
+    it("sends a deadline when it is added, changed and removed", async () => {
+      const task = await make({ dueDate: "2027-01-12" });
+      for (const [deadline, due] of [["2027-01-15", "2027-01-15"], ["2027-01-18", "2027-01-18"], [null, "2027-01-12"]] as const) {
+        await updateTask(owner, task.id, { deadline });
+        assert.equal(await queued(task.id), true);
+        await push(task.id);
+        assert.equal(await dueInClickUp(task.id), london(due));
+        assert.equal(await queued(task.id), false);
+      }
+    });
+
+    it("counts the summer day the way ClickUp does", async () => {
+      const task = await make({ dueDate: "2027-07-01", deadline: "2027-07-09" });
+      assert.equal(await dueInClickUp(task.id), String(Date.parse("2027-07-08T23:00:00Z")));
+      assert.equal(await queued(task.id), false);
+    });
+
+    it("changes only the deadline when the due date changes in ClickUp, and sends nothing back", async () => {
+      const task = await make({ dueDate: "2027-01-12", deadline: "2027-01-15" });
+      assert.equal(await editInClickUp(task.id, { due_date: london("2027-01-20"), due_date_time: false }), 0);
+      assert.deepEqual(await dates(task.id), ["2027-01-12", false, "2027-01-20"]);
+      assert.equal(await editInClickUp(task.id, { due_date: String(Date.parse("2027-01-21T16:00:00Z")), due_date_time: true }), 0);
+      assert.deepEqual(await dates(task.id), ["2027-01-12", false, "2027-01-21"]);
+      assert.equal(await queued(task.id), false);
+      assert.equal(await editInClickUp(task.id, { name: "Send the new terms" }), 0);
+      assert.deepEqual(await dates(task.id), ["2027-01-12", false, "2027-01-21"]);
+    });
+
+    it("removes the deadline when the due date is cleared in ClickUp, then shows When there", async () => {
+      const task = await make({ dueDate: "2027-01-12", deadline: "2027-01-15" });
+      await editInClickUp(task.id, { due_date: null, due_date_time: false });
+      assert.deepEqual(await dates(task.id), ["2027-01-12", false, null]);
+      await push(task.id);
+      assert.equal(await dueInClickUp(task.id), london("2027-01-12"));
+      assert.equal(await queued(task.id), false);
+    });
+
+    it("keeps a done task of a stopped repeat as it is when ClickUp changes its date", async () => {
+      const task = await make({ dueDate: "2027-01-12", repeat: { every: "week" } } as Partial<TaskWrite>);
+      await updateTaskFromApi(owner, { taskId: task.id }, { repeat: null, deadline: "2027-01-15" });
+      await updateTask(owner, task.id, { completed: true });
+      await push(task.id);
+      await editInClickUp(task.id, { due_date: london("2027-01-14"), due_date_time: false });
+      assert.deepEqual(await dates(task.id), ["2027-01-12", false, "2027-01-15"]);
+      assert.equal((await taskRow(task.id)).clickup_error, null);
+    });
   });
 
   it("sends a replayed save to its ClickUp list when the first try stopped before that step", async () => {
