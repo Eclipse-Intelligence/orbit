@@ -2,8 +2,11 @@ import { createTaskWithClickUp } from "@/lib/crm/clickup";
 import { isUuid } from "@/lib/crm/mutate";
 import { isReminderMinutes } from "@/lib/crm/reminder-options";
 import { deleteReminder } from "@/lib/crm/reminders";
+import { deleteSeriesInDb } from "@/lib/crm/task-series";
 import { isTaskDuration } from "@/lib/crm/task-time";
+import { archiveTaskInDb, getTask } from "@/lib/crm/tasks";
 import type { UserActor } from "@/lib/crm/types";
+import { withActor } from "@/lib/crm/context";
 import { REMINDER_NOT_REMOVED } from "@/lib/reminders-card";
 import type { RepeatInput } from "@/lib/task-repeat";
 
@@ -27,7 +30,7 @@ export type PadTaskInput = {
   fromReminderId?: string | null;
 };
 
-export type PadTaskResult = { ok: true; warning?: string; reminderError?: string };
+export type PadTaskResult = { ok: true; taskId: string; warning?: string; reminderError?: string };
 
 function padLink(value: unknown) {
   return typeof value === "string" && isUuid(value) ? value : null;
@@ -61,7 +64,11 @@ export async function addPadTask(user: UserActor, input: PadTaskInput, options: 
     input.clickupListId || null,
     { provenance: { operation: "create_task", source: "web" }, ...(typeof input.key === "string" && isUuid(input.key) ? { idempotencyKey: input.key } : {}) },
   );
-  const result: PadTaskResult = created.clickupError ? { ok: true, warning: `Saved. ClickUp sync failed and will retry: ${created.clickupError}` } : { ok: true };
+  const result: PadTaskResult = {
+    ok: true,
+    taskId: created.task.id,
+    ...(created.clickupError ? { warning: `Saved. ClickUp sync failed and will retry: ${created.clickupError}` } : {}),
+  };
   if (!reminderId) return result;
   try {
     await (options.removeReminder ?? deleteReminder)(user, reminderId);
@@ -70,4 +77,14 @@ export async function addPadTask(user: UserActor, input: PadTaskInput, options: 
     console.error("Removing the reminder after Turn into task failed", error instanceof Error ? error.message : error);
     return { ...result, reminderError: REMINDER_NOT_REMOVED };
   }
+}
+
+export async function undoPadTask(user: UserActor, id: string) {
+  const task = await getTask(user, id, { direct: true });
+  if (task.archivedAt) return;
+  const provenance = { operation: "undo_create_task", source: "web" };
+  await withActor(user, async (db) => {
+    const gone = task.seriesId ? await deleteSeriesInDb(db, user, id, provenance) : (await archiveTaskInDb(db, user, id, provenance)).task;
+    if (gone.archivedAt && (gone.clickupTaskId || gone.clickupListId)) await db.query(`update crm.tasks set clickup_sync = clickup_sync || '{"deleteRemote": true}'::jsonb where id = $1`, [gone.id]);
+  });
 }

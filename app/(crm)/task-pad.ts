@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { getUserActor } from "@/lib/auth/user";
 import { actionError } from "@/lib/companies";
 import { isUuid } from "@/lib/crm/mutate";
-import { addPadTask, type PadTaskInput } from "@/lib/crm/pad-task";
+import { addPadTask, undoPadTask, type PadTaskInput } from "@/lib/crm/pad-task";
 import {
   detectPadRecords,
   NO_PAD_DETECTION,
@@ -14,7 +14,7 @@ import {
   type PadSearchKind,
 } from "@/lib/crm/task-pad";
 import { TASKS_PATH } from "@/lib/crm/task-views";
-import { revalidateRecordPages } from "@/lib/revalidate";
+import { revalidateRecordPages, revalidateTaskPages } from "@/lib/revalidate";
 import { taskActorOrError } from "@/lib/crm/workspaces";
 
 export async function detectTaskRecordsAction(text: string, companyId: string | null = null): Promise<PadDetection> {
@@ -44,7 +44,7 @@ export async function searchLinksForTaskAction(taskId: string, kind: PadSearchKi
   }
 }
 
-export async function addPadTaskAction(input: PadTaskInput): Promise<{ ok?: boolean; error?: string; warning?: string; reminderError?: string }> {
+export async function addPadTaskAction(input: PadTaskInput): Promise<{ ok?: boolean; taskId?: string; error?: string; warning?: string; reminderError?: string }> {
   const user = await getUserActor();
   if (!user) return { error: "Sign in again." };
   try {
@@ -55,4 +55,19 @@ export async function addPadTaskAction(input: PadTaskInput): Promise<{ ok?: bool
   } catch (error) {
     return actionError(error);
   }
+}
+
+export async function undoPadTaskAction(id: string): Promise<{ ok?: true; error?: string }> {
+  const viewer = await getUserActor();
+  if (!viewer) return { error: "Sign in again." };
+  const resolved = await taskActorOrError(viewer, id);
+  if (!resolved.actor) return { error: resolved.error };
+  const user = resolved.actor;
+  try {
+    await undoPadTask(user, id);
+  } catch (error) {
+    return actionError(error);
+  }
+  revalidateTaskPages();
+  return { ok: true };
 }

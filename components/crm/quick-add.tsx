@@ -24,7 +24,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/_ui/dropdown-menu";
 import { Kbd } from "@/components/_ui/command";
-import { ADD_TASK_EVENT, type AddTaskSeed } from "@/components/crm/add-task-event";
+import { ADD_TASK_EVENT, ADDED_EVENT, type AddedNotice, type AddTaskSeed } from "@/components/crm/add-task-event";
 import {
   QuickCompanyForm,
   QuickContactForm,
@@ -44,6 +44,7 @@ import {
 } from "@/lib/crm/quick-add";
 import { useComposer } from "@/components/mail/compose-dock";
 import { useKeyboardLift } from "@/hooks/use-keyboard-lift";
+import Button from "@/components/_ui/button";
 import { cn } from "@/lib/utils";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
 import BookClosedIcon from "@/public/assets/images/companies/sidebar/book-closed.svg";
@@ -267,8 +268,15 @@ export default function QuickAdd({ viewerId }: { viewerId: string }) {
       event.preventDefault();
       starting.current("task", detail);
     }
+    function added(event: Event) {
+      setNotice({ ...(event as CustomEvent<AddedNotice>).detail, id: Date.now() });
+    }
     window.addEventListener(ADD_TASK_EVENT, add);
-    return () => window.removeEventListener(ADD_TASK_EVENT, add);
+    window.addEventListener(ADDED_EVENT, added);
+    return () => {
+      window.removeEventListener(ADD_TASK_EVENT, add);
+      window.removeEventListener(ADDED_EVENT, added);
+    };
   }, []);
 
   useShortcut("quick-add", () => changeMenu(!menuOpen));
@@ -297,6 +305,12 @@ export default function QuickAdd({ viewerId }: { viewerId: string }) {
     setDialogOpen(false);
     setNotice({ ...next, id: Date.now() });
     router.refresh();
+  }
+
+  async function undoNotice(undo: () => Promise<string | null>) {
+    setNotice(null);
+    const failed = await undo();
+    if (failed) setNotice({ message: failed, undo, id: Date.now() });
   }
 
   const prefill = quickAddPrefill(pathname, record, kind);
@@ -331,6 +345,11 @@ export default function QuickAdd({ viewerId }: { viewerId: string }) {
                   {notice.link ?? "Open"}
                 </Link>
               </>
+            )}
+            {notice.undo && (
+              <Button variant="secondary" size="sm" className="hit h-7 py-0" onClick={() => void undoNotice(notice.undo!)}>
+                Undo
+              </Button>
             )}
           </div>
         )}

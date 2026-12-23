@@ -42,7 +42,7 @@ describe("Turn into task", () => {
   it("saves the task, then removes the reminder", async () => {
     const { reminder } = await createReminder(mark, { title: "Washing machine repair", dueOn: "2030-03-04" });
     const result = await addPadTask(mark, { title: "Washing machine repair", dueAt: "2030-03-04", remindMinutes: null, clickupListId: null, durationMinutes: 30, key: randomUUID(), fromReminderId: reminder.id });
-    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(result, { ok: true, taskId: result.taskId });
     const tasks = await tasksTitled("Washing machine repair");
     assert.equal(tasks.length, 1);
     assert.equal(tasks[0].due_has_time, false);
@@ -59,9 +59,9 @@ describe("Turn into task", () => {
     const description = orbitLink(chip!.label, chip!.href);
     const key = randomUUID();
     const input = { title: "Chat message from Lena", dueAt: "2030-03-06", remindMinutes: null, clickupListId: null, key, description, fromReminderId: reminder.id };
-    assert.deepEqual(await addPadTask(mark, input), { ok: true });
+    const added = await addPadTask(mark, input);
     await gone(mark, reminder.id);
-    assert.deepEqual(await addPadTask(mark, input), { ok: true });
+    assert.deepEqual(await addPadTask(mark, input), added);
     const rows = (await getAdminPool().query<{ description: string | null }>("select description from crm.tasks where title = 'Chat message from Lena'")).rows;
     assert.equal(rows.length, 1);
     assert.equal(rows[0].description, `[Open message](${link})`);
@@ -91,12 +91,12 @@ describe("Turn into task", () => {
         throw new Error("connection reset");
       },
     });
-    assert.deepEqual(failing, { ok: true, reminderError: REMINDER_NOT_REMOVED });
+    assert.deepEqual(failing, { ok: true, taskId: failing.taskId, reminderError: REMINDER_NOT_REMOVED });
     assert.equal((await tasksTitled("Book flights")).length, 1);
     assert.equal((await getReminder(mark, reminder.id)).reminder.title, "Book flights");
 
     const retried = await addPadTask(mark, input);
-    assert.deepEqual(retried, { ok: true });
+    assert.deepEqual(retried, { ok: true, taskId: failing.taskId });
     const tasks = await tasksTitled("Book flights");
     assert.equal(tasks.length, 1);
     assert.equal(tasks[0].duration_minutes, 45);
@@ -108,14 +108,14 @@ describe("Turn into task", () => {
     const { reminder } = await createReminder(mark, { title: "Renew car tax" });
     await deleteReminder(mark, reminder.id);
     const result = await addPadTask(mark, { title: "Renew car tax", dueAt: null, remindMinutes: null, clickupListId: null, key: randomUUID(), fromReminderId: reminder.id });
-    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(result, { ok: true, taskId: result.taskId });
     assert.equal((await tasksTitled("Renew car tax")).length, 1);
   });
 
   it("never removes someone else's reminder", async () => {
     const { reminder } = await createReminder(sam, { title: "Sam's dentist" });
     const result = await addPadTask(mark, { title: "Sam's dentist", dueAt: null, remindMinutes: null, clickupListId: null, key: randomUUID(), fromReminderId: reminder.id });
-    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(result, { ok: true, taskId: result.taskId });
     assert.equal((await getReminder(sam, reminder.id)).reminder.title, "Sam's dentist");
   });
 
@@ -136,7 +136,7 @@ describe("Turn into task", () => {
 
   it("adds a task without a reminder exactly as before", async () => {
     const result = await addPadTask(mark, { title: "Plain task", dueAt: null, remindMinutes: null, clickupListId: null, key: randomUUID() });
-    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(result, { ok: true, taskId: result.taskId });
     assert.equal((await tasksTitled("Plain task")).length, 1);
   });
 });
