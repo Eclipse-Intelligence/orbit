@@ -490,6 +490,7 @@ export type TaskRepeat = {
   rule: RepeatRule;
   ends: RepeatEnds;
   current: boolean;
+  stopped: boolean;
   ended: boolean;
   next: { occursOn: string; dueAt: string; dueHasTime: boolean } | null;
   text: string;

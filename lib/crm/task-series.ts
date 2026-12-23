@@ -811,7 +811,7 @@ export async function seriesBeforeReopen(db: Db, actor: Actor, task: Task, prove
     return;
   }
   if (row.current_task_id === task.id) {
-    if (row.ended_at && !row.archived_at && task.occursOn && ownsSeries(actor, row) && !nextOccurrence(patternOf(row), await changesOf(db, row.id, task.occursOn), task.occursOn)) {
+    if (row.ended_at && !row.archived_at && !task.deadline && task.occursOn && ownsSeries(actor, row) && !nextOccurrence(patternOf(row), await changesOf(db, row.id, task.occursOn), task.occursOn)) {
       if (!(await hasRoom(db, actor, row.owner_id))) return;
       if (await unstartParts(db, actor, row, provenance)) await db.query("update crm.task_series set ended_at = null where id = $1", [row.id]);
       else await db.query("update crm.tasks set series_id = null, occurs_on = null where id = $1", [task.id]);
@@ -2207,7 +2207,7 @@ export async function restoreSeriesInDb(db: Db, actor: Actor, changes: Record<st
   const before = series.before;
   const revives = Boolean(before && ((row.archived_at && !before.archivedAt) || (row.ended_at && !before.endedAt)));
   if (revives && !row.current_task_id) throw new CrmError("cannot_undo", "Can't undo: its open task has left the repeating task.", 409);
-  if (revives && row.current_task_id && (await readTaskInDb(db, actor, row.current_task_id))?.deadline) throw new CrmError("cannot_undo", "Can't undo: remove the deadline first.", 409);
+  if (before && !before.endedAt && !before.archivedAt && row.current_task_id && (await readTaskInDb(db, actor, row.current_task_id))?.deadline) throw new CrmError("cannot_undo", "Can't undo: remove the deadline first.", 409);
   if (revives && before) await assertRoom(db, actor, (await memberOrNull(db, row.workspace_id, before.ownerId)) ?? row.owner_id);
   if (!before) {
     await db.query("update crm.task_series set archived_at = coalesce(archived_at, now()), roll_at = null, roll_pending = false, roll_retry_at = null where id = $1", [row.id]);

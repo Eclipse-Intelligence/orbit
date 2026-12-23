@@ -7,7 +7,7 @@ import { moveTasksToDay, readDayTasks, undoTaskDays } from "@/lib/crm/day-tasks"
 import { scheduleTasks } from "@/lib/crm/plan-schedule";
 import { addPadTask } from "@/lib/crm/pad-task";
 import { deadlineState } from "@/lib/crm/task-deadline";
-import { createTaskFromApi, updateTaskFromApi } from "@/lib/crm/task-series";
+import { createTaskFromApi, deleteSeries, updateTaskFromApi } from "@/lib/crm/task-series";
 import { createTask, getTask, placeTask, updateTask } from "@/lib/crm/tasks";
 import type { Task, TaskWrite, UserActor } from "@/lib/crm/types";
 import { undoAuditEvent } from "@/lib/crm/undo";
@@ -161,6 +161,27 @@ describe("repeating tasks have no deadline", () => {
     await change(repeating, { deadline: null });
     await undoAuditEvent(mark, stopped, WEB);
     assert.equal((await updateTaskFromApi(mark, { taskId: repeating.id }, { repeatScope: "all", title: "Weekly review again" })).body.task.repeat?.ended, false);
+  });
+
+  it("undoes a deleted repeat that had already stopped, deadline and all", async () => {
+    const repeating = (await createTaskFromApi(mark, { title: "Weekly sum", dueDate: inDays(1), repeat: { every: "week" } })).body.task;
+    const stopped = (await updateTaskFromApi(mark, { taskId: repeating.id }, { repeat: null, deadline: inDays(3) })).body.task;
+    await deleteSeries(mark, repeating.id, { provenance: WEB });
+    const deleted = await getAdminPool().query<{ id: string }>("select id from crm.audit_events where event_type = 'task_series.deleted' order by created_at desc limit 1");
+    await undoAuditEvent(mark, deleted.rows[0].id, WEB);
+    const back = (await getTask(mark, repeating.id))!;
+    assert.deepEqual([back.deadline, back.repeat?.stopped, back.archivedAt], [stopped.deadline, true, null]);
+  });
+
+  it("keeps a stopped repeat stopped when its last one is reopened with a deadline", async () => {
+    const repeating = (await createTaskFromApi(mark, { title: "One more", dueDate: inDays(1), repeat: { every: "week", ends: { after: 1 } } })).body.task;
+    assert.equal(repeating.repeat?.stopped, false);
+    await updateTaskFromApi(mark, { taskId: repeating.id }, { repeat: null, deadline: inDays(3) });
+    await change(repeating, { completed: true });
+    await change(repeating, { completed: false });
+    const open = (await getTask(mark, repeating.id))!;
+    assert.deepEqual([open.deadline, open.repeat?.stopped], [inDays(3), true]);
+    assert.equal((await change(repeating, { deadline: null })).deadline, null);
   });
 
   it("allows one once the repeat has stopped", async () => {

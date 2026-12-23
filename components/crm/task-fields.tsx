@@ -1051,7 +1051,7 @@ export default function TaskFields({
   const warn = othersSeeTask(task, viewer.id, tagged);
   const people = tagged.filter((person) => person !== task.ownerId);
   const team = members.length > 1;
-  const deadline = isRepeating(task) || (done && task.seriesId) ? false : details.canChange || Boolean(task.deadline);
+  const deadline = (!task.seriesId || (!done && task.repeat?.stopped)) && (details.canChange || Boolean(task.deadline));
   const seriesOnly = !details.canChange && !done && runsSeries(task, viewer.id);
 
   if (layout === "row") {

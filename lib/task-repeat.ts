@@ -644,6 +644,7 @@ export function describeRepeat(view: SeriesView, timeZone = appTimeZone()): Task
     rule: view.rule,
     ends,
     current: view.current,
+    stopped: view.stopped,
     ended: view.stopped || (view.current && !next),
     next: next ? { occursOn: next.occursOn, dueAt: next.dueAt, dueHasTime: next.dueHasTime } : null,
     text: repeatChip(pattern),
