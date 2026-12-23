@@ -1194,6 +1194,34 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
   });
 }
 
+export async function searchTasks(actor: Actor, query: string, limit = 5): Promise<Task[]> {
+  assertScope(actor.scopes, "crm:read");
+  const words = query.trim().slice(0, 200).split(/\s+/).filter(Boolean).slice(0, 12);
+  if (words.length === 0) return [];
+  return withActor(actor, async (db) => {
+    const patterns = words.map(likePattern);
+    const contact = "concat_ws(' ', ct.first_name, ct.last_name)";
+    const found = await db.query<TaskRow>(
+      `${TASK_SQL}
+       where t.workspace_id = $1 and t.archived_at is null
+         and not exists (
+           select 1 from unnest($2::text[]) as word
+           where not (t.title ilike word escape '\\' or coalesce(co.name, '') ilike word escape '\\' or ${contact} ilike word escape '\\')
+         )
+       order by
+         t.completed_at is not null,
+         t.title ilike all($2::text[]) desc,
+         t.completed_at desc nulls last,
+         t.due_at asc nulls last,
+         t.created_at desc,
+         t.id
+       limit $3`,
+      [actor.workspaceId, patterns, limit],
+    );
+    return withViewerLinksInDb(db, actor, found.rows.map(mapTask));
+  });
+}
+
 export async function getTask(actor: Actor, id: string, options: { direct?: boolean } = {}) {
   assertScope(actor.scopes, "crm:read");
   if (!isUuid(id)) throw notFound("task");

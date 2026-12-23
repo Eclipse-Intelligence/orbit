@@ -16,7 +16,7 @@ import Field from "@/components/_ui/field";
 import { Input } from "@/components/_ui/input";
 import { recordSelectClass } from "@/components/crm/record-form";
 import RecordPicker, { type PickedRecord } from "@/components/crm/record-picker";
-import type { AddTaskSeed } from "@/components/crm/add-task-event";
+import type { AddedNotice, AddTaskSeed } from "@/components/crm/add-task-event";
 import TaskPad, { type PadThread } from "@/components/crm/task-pad";
 import { TagChip, TagOptions, TagPopover } from "@/components/crm/tags";
 import { createCompanyAction, type CompanyActionState } from "@/app/(crm)/actions";
@@ -32,7 +32,7 @@ import type { QuickAddKind, QuickAddPrefill } from "@/lib/crm/quick-add";
 import { TASKS_PATH } from "@/lib/crm/task-views";
 import PlusIcon from "@/public/assets/images/_common/plus.svg";
 
-export type QuickAddNotice = { message: string; href?: string; link?: string };
+export type QuickAddNotice = AddedNotice & { link?: string };
 
 type FormProps = {
   prefill: QuickAddPrefill;
@@ -220,7 +220,7 @@ export function QuickTaskForm({ prefill, thread, seed, setup, viewerId, onDone }
         initialContact={prefill.contact}
         initialCompany={prefill.company}
         thread={thread ?? null}
-        start={seed ? { title: seed.title, due: null, durationMinutes: null, repeat: null } : null}
+        start={seed ? { due: null, durationMinutes: null, repeat: null, ...seed.start, title: seed.title } : null}
         link={seed?.link ?? null}
         caretAtEnd={Boolean(seed)}
         members={setup?.members ?? []}

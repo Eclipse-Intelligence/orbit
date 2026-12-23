@@ -102,6 +102,24 @@ function hitSnippet(hit: SearchHit) {
   );
 }
 
+const HITS_SHOWN = 5;
+
+export function DocHits({ results, query, go }: { results: SearchResults; query: string; go: (href: string) => void }) {
+  const titles = results.titles.slice(0, HITS_SHOWN);
+  const text = results.text.slice(0, HITS_SHOWN - titles.length);
+  if (titles.length + text.length === 0) return null;
+  return (
+    <CommandGroup heading="Docs">
+      {titles.map((summary) => (
+        <NoteItem key={summary.id} summary={summary} query={query} onSelect={() => go(pageHref(summary.id))} />
+      ))}
+      {text.map((hit) => (
+        <NoteItem key={hit.page.id} summary={hit.page} query="" snippet={hitSnippet(hit)} onSelect={() => go(pageHref(hit.page.id))} />
+      ))}
+    </CommandGroup>
+  );
+}
+
 export default function DocsPaletteGroups({
   query,
   record,

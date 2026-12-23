@@ -834,7 +834,7 @@ Live editing runs over Supabase Realtime whenever `NEXT_PUBLIC_SUPABASE_URL` and
 
 ## Keyboard shortcuts and the command palette
 
-`⌘ K` (or `⌘ /`) opens the command palette: search companies, people and opportunities, go to a page or a Settings section, create a record, or run a command for the current page. `?` lists every shortcut. `G` then a letter goes to a page (`M` Mail, `O` Companies, `C` Contacts, `P` Opportunities, `T` Tasks, `I` Capture, `L` Calendar, `D` today's daily note, `S` Settings), and `C` then a letter creates something (`T` task, `C` contact, `O` company, `P` opportunity, `M` email, `E` meeting invite, `A` activity, `N` note).
+`⌘ K` (or `⌘ /`) opens the command palette: search companies, people, opportunities, tasks and docs (docs match on their text too, and show the line that matched), go to a page or a Settings section, create a record, or run a command for the current page. Whatever you type can also become a task, a reminder or a note. Add task reads the date, repeat and person the way the Add task card does and shows them, with the ClickUp list it will use, before you press `Enter`; `Tab` (Edit on a phone) opens the card filled in instead. When a date or person is unclear, `Enter` opens the card too. The notice after adding has Undo. `?` lists every shortcut. `G` then a letter goes to a page (`M` Mail, `O` Companies, `C` Contacts, `P` Opportunities, `T` Tasks, `I` Capture, `L` Calendar, `D` today's daily note, `S` Settings), and `C` then a letter creates something (`T` task, `C` contact, `O` company, `P` opportunity, `M` email, `E` meeting invite, `A` activity, `N` note).
 
 ## Assistant
 

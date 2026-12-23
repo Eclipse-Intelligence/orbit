@@ -102,7 +102,7 @@ const CHIP_ASK =
   "bg-[var(--tag-amber-bg)] text-[var(--tag-amber-text)] shadow-[inset_0_0_0_1px_var(--tag-amber-border)] [&_svg]:text-[var(--tag-amber-text)]";
 const CHIP_PHONE = "max-md:h-[34px] max-md:px-[13px] max-md:text-[14px] max-md:[&_svg]:size-3.5";
 
-function chipClass(state: "empty" | "on" | "ask", variant: Variant) {
+export function chipClass(state: "empty" | "on" | "ask", variant: Variant) {
   return cn(CHIP_BASE, state === "on" ? CHIP_ON : state === "ask" ? CHIP_ASK : CHIP_EMPTY, variant === "card" ? CHIP_PHONE : "h-[26px] px-[9px] text-[12px]", state !== "empty" && "max-md:-order-1");
 }
 

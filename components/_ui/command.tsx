@@ -1,10 +1,11 @@
 "use client";
 
-import type { ComponentProps, ReactNode } from "react";
+import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/components/_ui/scroll-area";
+import { useKeyboardFit } from "@/components/chat/use-keyboard-fit";
 import SearchIcon from "@/public/assets/images/_common/search.svg";
 
 type CommandDialogProps = ComponentProps<typeof DialogPrimitive.Root> & {
@@ -24,14 +25,20 @@ function CommandDialog({
   onCloseAutoFocus,
   ...props
 }: CommandDialogProps) {
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  const contentRef = useMemo(() => ({ current: content }), [content]);
+  useKeyboardFit(contentRef, Boolean(content));
+
   return (
     <DialogPrimitive.Root data-slot="command-dialog" {...props}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:ease-power3-in data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:ease-power3-out fixed inset-0 z-50 bg-black/60 backdrop-blur-[6px] duration-200 data-[state=closed]:duration-150" />
         <DialogPrimitive.Content
+          ref={setContent}
           onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             "border-line-subtle bg-popover text-popover-foreground data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.98] data-[state=closed]:ease-power3-in data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.98] data-[state=open]:ease-power3-out fixed top-[12dvh] left-1/2 z-50 w-[calc(100%-2rem)] max-w-[560px] -translate-x-1/2 overflow-hidden rounded-xl border shadow-overlay duration-200 outline-none data-[state=closed]:duration-150",
+            "max-md:top-0 max-md:left-0 max-md:flex max-md:h-dvh max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:flex-col max-md:rounded-none max-md:border-0 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] max-md:data-[keyboard]:pb-0",
             className,
           )}
         >
@@ -56,7 +63,7 @@ function Command({
     <CommandPrimitive
       data-slot="command"
       loop
-      className={cn("flex flex-col", className)}
+      className={cn("flex flex-col max-md:min-h-0 max-md:flex-1", className)}
       {...props}
     />
   );
@@ -92,7 +99,7 @@ function CommandList({
   ...props
 }: ComponentProps<typeof CommandPrimitive.List>) {
   return (
-    <ScrollArea viewportClassName="max-h-[min(360px,50dvh)]">
+    <ScrollArea className="max-md:min-h-0 max-md:flex-1" viewportClassName="max-h-[min(360px,50dvh)] max-md:max-h-none">
       <CommandPrimitive.List
         data-slot="command-list"
         className={cn("p-1.5", className)}
