@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
+import ChipStrip from "@/components/_ui/chip-strip";
 import { NativeSelect } from "@/components/_ui/native-select";
 import CampaignsTab from "@/components/analytics/campaigns-tab";
 import GrowthTab from "@/components/analytics/growth-tab";
@@ -159,7 +160,7 @@ export default function AnalyticsScreen({
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="mx-auto flex w-full max-w-[66em] flex-col gap-6 px-4 py-6 pb-24">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <nav aria-label="Analytics sections" className="flex flex-wrap items-center gap-1">
+            <ChipStrip label="Analytics sections" role="navigation" current={tab} className="-my-2 min-w-0 items-center gap-1 py-2">
               {ANALYTICS_TABS.map((item) => (
                 <Link
                   key={item}
@@ -172,7 +173,7 @@ export default function AnalyticsScreen({
                   })}
                   aria-current={tab === item ? "page" : undefined}
                   className={cn(
-                    "ui-style rounded-full px-3 py-1.5 transition-colors",
+                    "hit ui-style shrink-0 rounded-full px-3 py-1.5 whitespace-nowrap transition-colors",
                     tab === item
                       ? "bg-surface-active text-foreground"
                       : "text-subtle hover:bg-surface-hover hover:text-foreground",
@@ -181,7 +182,7 @@ export default function AnalyticsScreen({
                   {TAB_LABELS[item]}
                 </Link>
               ))}
-            </nav>
+            </ChipStrip>
 
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Date range">
               {ANALYTICS_RANGES.map((item) => (
