@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useComposer } from "@/components/mail/compose-dock";
 import Button, { buttonVariants } from "@/components/_ui/button";
 import { Kbd } from "@/components/_ui/command";
-import { DueDatePicker } from "@/components/_ui/date-picker";
+import { DatePicker, DueDatePicker } from "@/components/_ui/date-picker";
 import { Textarea } from "@/components/_ui/textarea";
 import { Monogram } from "@/components/beautifui/record-marks";
 import AssigneePicker, { MemberAvatar, type AssignableMember } from "@/components/crm/assignee-picker";
@@ -26,6 +26,7 @@ import { TaskRecordLink } from "@/components/crm/task-workspace";
 import { saveTaskDetailsAction, type TaskDetails } from "@/app/(crm)/discussions";
 import { companyHref, contactHref } from "@/lib/crm/hrefs";
 import { reminderLabel } from "@/lib/crm/reminder-options";
+import { deadlineState } from "@/lib/crm/task-deadline";
 import { isParked } from "@/lib/crm/task-parking";
 import { taskSnoozeChoices } from "@/lib/crm/task-snooze";
 import type { TitleColleague, TitleHere } from "@/lib/crm/task-title";
@@ -45,6 +46,7 @@ import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 import ChatIcon from "@/public/assets/images/chat/chat.svg";
 import ContactIcon from "@/public/assets/images/companies/sidebar/book-closed.svg";
 import OpportunityIcon from "@/public/assets/images/companies/sidebar/clipboard.svg";
+import FlagIcon from "@/public/assets/images/mail/flag.svg";
 import MailIcon from "@/public/assets/images/mail/mail-open.svg";
 import XIcon from "@/public/assets/images/companies/detail/x.svg";
 
@@ -133,7 +135,7 @@ function caretAt(heading: HTMLElement, x: number, y: number) {
   return null;
 }
 
-type Source = { title: string; text: string; due: string; reminder: number | null; duration: number; ownerId: string | null };
+type Source = { title: string; text: string; due: string; deadline: string; reminder: number | null; duration: number; ownerId: string | null };
 
 export function dueValue(task: Pick<Task, "dueAt" | "dueDate" | "dueHasTime">) {
   if (!task.dueAt) return "";
@@ -145,7 +147,7 @@ function asksForTime(write: TaskDetails) {
 }
 
 function touchesTiming(write: TaskDetails) {
-  return write.dueAt !== undefined || write.dueDate !== undefined || write.remindMinutes !== undefined || write.durationMinutes !== undefined;
+  return write.dueAt !== undefined || write.dueDate !== undefined || write.deadline !== undefined || write.remindMinutes !== undefined || write.durationMinutes !== undefined;
 }
 
 function sourceOf(task: Task): Source {
@@ -153,6 +155,7 @@ function sourceOf(task: Task): Source {
     title: task.title,
     text: task.description?.trim() ?? "",
     due: dueValue(task),
+    deadline: task.deadline ?? "",
     reminder: task.remindMinutes,
     duration: task.durationMinutes,
     ownerId: task.ownerId,
@@ -178,6 +181,7 @@ export function useTaskDetails(task: Task, canChange: boolean, shown = true, vie
   const [title, setTitle] = useState(draft?.title ?? source.title);
   const [text, setText] = useState(draft?.text ?? source.text);
   const [due, setDue] = useState(source.due);
+  const [deadline, setDeadline] = useState(source.deadline);
   const [reminder, setReminder] = useState<number | null>(source.reminder);
   const [duration, setDuration] = useState(source.duration);
   const [busy, setBusy] = useState(false);
@@ -192,7 +196,7 @@ export function useTaskDetails(task: Task, canChange: boolean, shown = true, vie
   const [saved, setSaved] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const sent = useRef({ title: source.title, text: source.text });
-  const [timing] = useState(() => timingSaves({ due: source.due, reminder: source.reminder, duration: source.duration }));
+  const [timing] = useState(() => timingSaves({ due: source.due, deadline: source.deadline, reminder: source.reminder, duration: source.duration }));
   const repeatScope = useRepeatScope(task);
   const declined = useRef<{ title?: string; text?: string }>({});
   const inflight = useRef<Partial<Record<DraftField, { value: string; done: Promise<boolean>; scoped: boolean }>>>({});
@@ -207,6 +211,7 @@ export function useTaskDetails(task: Task, canChange: boolean, shown = true, vie
     seen.title !== source.title ||
     seen.text !== source.text ||
     seen.due !== source.due ||
+    seen.deadline !== source.deadline ||
     seen.reminder !== source.reminder ||
     seen.duration !== source.duration ||
     seen.ownerId !== source.ownerId
@@ -216,19 +221,21 @@ export function useTaskDetails(task: Task, canChange: boolean, shown = true, vie
     if (text.trim() === seen.text) setText(source.text);
     if (!timing.pending()) {
       if (due === seen.due) setDue(source.due);
+      if (deadline === seen.deadline) setDeadline(source.deadline);
       if (reminder === seen.reminder) setReminder(source.reminder);
       if (duration === seen.duration) setDuration(source.duration);
     }
   }
   useEffect(() => {
-    timing.observe({ due: source.due, reminder: source.reminder, duration: source.duration });
-  }, [timing, source.due, source.reminder, source.duration]);
+    timing.observe({ due: source.due, deadline: source.deadline, reminder: source.reminder, duration: source.duration });
+  }, [timing, source.due, source.deadline, source.reminder, source.duration]);
   useEffect(() => {
     sent.current = { title: source.title, text: source.text };
   }, [source.title, source.text]);
 
   function show(values: TimingValues) {
     setDue(values.due);
+    setDeadline(values.deadline);
     setReminder(values.reminder);
     setDuration(values.duration);
   }
@@ -275,7 +282,7 @@ export function useTaskDetails(task: Task, canChange: boolean, shown = true, vie
       return false;
     }
     setErrors((current) => clearFields(current, [...fields, "other"]));
-    const applied = timed && result.saved ? timing.succeed(ticket, { due: dueValue(result.saved), reminder: result.saved.remindMinutes, duration: result.saved.durationMinutes }) : null;
+    const applied = timed && result.saved ? timing.succeed(ticket, { due: dueValue(result.saved), deadline: result.saved.deadline ?? "", reminder: result.saved.remindMinutes, duration: result.saved.durationMinutes }) : null;
     if (timed && !result.saved) timing.fail(ticket);
     if (applied && result.saved) {
       show(applied);
@@ -421,7 +428,13 @@ export function useTaskDetails(task: Task, canChange: boolean, shown = true, vie
   }
 
   function changeDue(value: string) {
-    writeDue(value, dueWrite(value), value && padDueHasTime(value) ? reminder : null);
+    writeDue(value || deadline, dueWrite(value), value && padDueHasTime(value) ? reminder : null);
+  }
+
+  function changeDeadline(value: string) {
+    setDeadline(value);
+    if (value && !due) setDue(value);
+    void save({ deadline: value || null });
   }
 
   function removeTime() {
@@ -470,6 +483,7 @@ export function useTaskDetails(task: Task, canChange: boolean, shown = true, vie
     text,
     setText,
     due,
+    deadline,
     reminder,
     duration,
     busy,
@@ -482,6 +496,7 @@ export function useTaskDetails(task: Task, canChange: boolean, shown = true, vie
     holding,
     settle,
     changeDue,
+    changeDeadline,
     removeTime,
     remindAt,
     changeDuration,
@@ -727,7 +742,7 @@ function ReminderChip({ details, id }: { details: TaskDetailsState; id: string }
 function ReadOnlyDue({ details }: { details: TaskDetailsState }) {
   const [now] = useState(() => Date.now());
   const task = details.task;
-  if (!task.dueAt) return <span className="ui-style text-soft">No due date</span>;
+  if (!task.dueAt) return <span className="ui-style text-soft">No date</span>;
   const reminder = task.dueHasTime ? reminderLabel(task.remindMinutes)?.toLowerCase() : null;
   return (
     <span className="ui-style text-soft">
@@ -745,8 +760,8 @@ function DueChips({ details, layout }: { details: TaskDetailsState; layout: "pan
     <>
       <DueDatePicker
         id={`${id}-due`}
-        aria-label={label ? `Due ${label}. Change` : "Due date"}
-        placeholder={layout === "row" ? "Due" : "No due date"}
+        aria-label={label ? `When: ${label}. Change` : "When"}
+        placeholder={layout === "row" ? "When" : "No date"}
         value={details.due}
         onChange={details.changeDue}
         className={cn(TASK_CHIP, TOUCH, "[&_svg]:size-3.5", !details.due && "text-subtle")}
@@ -759,6 +774,23 @@ function DueChips({ details, layout }: { details: TaskDetailsState; layout: "pan
         </>
       )}
     </>
+  );
+}
+
+function DeadlineChip({ details, layout }: { details: TaskDetailsState; layout: "panel" | "row" }) {
+  const id = useId();
+  const [now] = useState(() => Date.now());
+  if (!details.canChange) return <span className="ui-style text-soft">{deadlineState(details.task, now)?.short}</span>;
+  return (
+    <DatePicker
+      id={`${id}-deadline`}
+      icon={FlagIcon}
+      aria-label={details.deadline ? `Deadline: ${formatDateLabel(details.deadline)}. Change` : "Deadline"}
+      placeholder={layout === "row" ? "Deadline" : "No deadline"}
+      value={details.deadline}
+      onChange={details.changeDeadline}
+      className={cn(TASK_CHIP, TOUCH, "[&_svg]:size-3.5", !details.deadline && "text-subtle")}
+    />
   );
 }
 
@@ -1019,6 +1051,7 @@ export default function TaskFields({
   const warn = othersSeeTask(task, viewer.id, tagged);
   const people = tagged.filter((person) => person !== task.ownerId);
   const team = members.length > 1;
+  const deadline = (!task.seriesId || (!done && task.repeat?.stopped)) && (details.canChange || Boolean(task.deadline));
   const seriesOnly = !details.canChange && !done && runsSeries(task, viewer.id);
 
   if (layout === "row") {
@@ -1026,6 +1059,7 @@ export default function TaskFields({
       <div className="flex flex-col gap-3 [@media(pointer:coarse)]:gap-4">
         <div className="flex flex-wrap items-center gap-1.5 [@media(pointer:coarse)]:gap-y-4">
           <DueChips details={details} layout="row" />
+          {deadline && <DeadlineChip details={details} layout="row" />}
           {!done && (details.canChange || (task.repeat?.current && !task.repeat.ended)) && <RepeatField task={task} canChange={(details.canChange || seriesOnly) && ownsRepeat(task, viewer.id)} layout="row" onDeleted={onDeleted} />}
           {(team || (task.ownerId && task.ownerId !== viewer.id)) && <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />}
           {details.canChange && !done && (
@@ -1081,8 +1115,13 @@ export default function TaskFields({
         </Field>
         {bringBack && <Field label="Bring back">{bringBack}</Field>}
         {!(bringBack && isParked(task)) && (
-          <Field label="Due">
+          <Field label="When">
             <DueChips details={details} layout="panel" />
+          </Field>
+        )}
+        {deadline && (
+          <Field label="Deadline">
+            <DeadlineChip details={details} layout="panel" />
           </Field>
         )}
         {!done && (details.canChange || (task.repeat?.current && !task.repeat.ended)) && (

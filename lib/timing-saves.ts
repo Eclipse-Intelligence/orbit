@@ -1,4 +1,4 @@
-export type TimingValues = { due: string; reminder: number | null; duration: number };
+export type TimingValues = { due: string; deadline: string; reminder: number | null; duration: number };
 
 export function timingSaves(initial: TimingValues) {
   let latest = 0;

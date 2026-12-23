@@ -15,7 +15,7 @@ function at(day: string, hour: number, minute = 0) {
 }
 
 function row(id: string, input: Partial<DayTask> = {}): DayTask {
-  return { id, title: id, dueAt: at("2026-11-18", 0), dueHasTime: false, completedAt: null, status: "todo", followUps: 0, companyName: null, workspaceName: null, canChange: true, ...input };
+  return { id, title: id, dueAt: at("2026-11-18", 0), dueHasTime: false, deadline: null, completedAt: null, status: "todo", followUps: 0, companyName: null, workspaceName: null, canChange: true, ...input };
 }
 
 function meeting(id: string, start: string, end: string): DayMeeting {

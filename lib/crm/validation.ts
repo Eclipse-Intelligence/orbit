@@ -301,6 +301,7 @@ const taskWriteSchema = z
     dueAt: nullableDate,
     dueDate: nullableDate,
     dueHasTime: z.boolean().optional(),
+    deadline: nullableDate,
     durationMinutes: z.number().int().optional(),
     remindMinutes: z.number().int().nullable().optional(),
     priority: z.enum(TASK_PRIORITIES).optional(),
@@ -381,7 +382,7 @@ export const bulkLeadSchema = z
         leadSchema.omit({ provenance: true }).extend({
           activity: activityWriteSchema.extend({ occurredAt: nullableText }).optional(),
           opportunity: opportunityWriteSchema.extend({ expectedCloseDate: nullableText }).optional(),
-          task: taskWriteSchema.extend({ dueAt: nullableText, dueDate: nullableText }).optional(),
+          task: taskWriteSchema.extend({ dueAt: nullableText, dueDate: nullableText, deadline: nullableText }).optional(),
         }),
       )
       .min(1)

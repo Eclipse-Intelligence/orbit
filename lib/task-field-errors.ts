@@ -6,6 +6,7 @@ export type TaskWrite = {
   dueAt?: unknown;
   dueDate?: unknown;
   dueHasTime?: unknown;
+  deadline?: unknown;
   remindMinutes?: unknown;
   durationMinutes?: unknown;
 };
@@ -29,7 +30,7 @@ export function fieldsOf(write: TaskWrite): TaskField[] {
   const fields: TaskField[] = [];
   if (write.title !== undefined) fields.push("title");
   if (write.description !== undefined) fields.push("text");
-  if (write.dueAt !== undefined || write.dueDate !== undefined || write.dueHasTime !== undefined) fields.push("due");
+  if (write.dueAt !== undefined || write.dueDate !== undefined || write.dueHasTime !== undefined || write.deadline !== undefined) fields.push("due");
   if (write.remindMinutes !== undefined) fields.push("reminder");
   if (write.durationMinutes !== undefined) fields.push("duration");
   return fields;

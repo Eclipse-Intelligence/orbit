@@ -867,17 +867,17 @@ for (const [device, viewport] of [
     if ((await visible(nextFree)) && (await nextFree.isEnabled())) {
       await nextFree.tap();
       await page.waitForTimeout(1500);
-      check(`${device} Next free gives the task a time today`, await visible(row.getByRole("button", { name: /^Due .*\d\d:\d\d\. Change$/ })));
+      check(`${device} Next free gives the task a time today`, await visible(row.getByRole("button", { name: /^When: .*\d\d:\d\d\. Change$/ })));
       schedule = await openSchedule();
     } else console.log(`skip ${device} Next free (outside working hours, no free slot or no calendar)`);
     await schedule.locator("button", { hasText: /morning/ }).first().tap();
     await page.waitForTimeout(1500);
-    check(`${device} Schedule sets a morning time`, await visible(row.getByRole("button", { name: /^Due .*09:00\. Change$/ })));
+    check(`${device} Schedule sets a morning time`, await visible(row.getByRole("button", { name: /^When: .*09:00\. Change$/ })));
     schedule = await openSchedule();
     await schedule.locator("button", { hasText: "Remove the time" }).tap();
     await page.waitForTimeout(1500);
     const remind = row.getByRole("button", { name: "Remind me. Pick a time first" });
-    check(`${device} Remove the time leaves the day`, (await visible(remind)) && !(await visible(row.getByRole("button", { name: /^Due .*\d\d:\d\d\. Change$/ }))));
+    check(`${device} Remove the time leaves the day`, (await visible(remind)) && !(await visible(row.getByRole("button", { name: /^When: .*\d\d:\d\d\. Change$/ }))));
     await remind.tap();
     await page.waitForTimeout(500);
     check(`${device} Remind me on a date-only task asks for a time`, await visible(page.getByText("Pick a time for the reminder")));

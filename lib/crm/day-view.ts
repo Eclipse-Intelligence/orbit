@@ -9,7 +9,7 @@ export const LEFT_SHOWN = 5;
 export const LEFT_FULL = 8;
 const EVENING_HOUR = 17;
 
-export type DayTask = Pick<Task, "id" | "title" | "dueAt" | "dueHasTime" | "completedAt" | "status" | "followUps" | "companyName"> & {
+export type DayTask = Pick<Task, "id" | "title" | "dueAt" | "dueHasTime" | "deadline" | "completedAt" | "status" | "followUps" | "companyName"> & {
   workspaceName: string | null;
   canChange: boolean;
 };

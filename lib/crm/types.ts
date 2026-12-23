@@ -430,6 +430,7 @@ export type Task = {
   dueAt: string | null;
   dueDate: string | null;
   dueHasTime: boolean;
+  deadline: string | null;
   durationMinutes: number;
   scheduledBy: TaskScheduledBy | null;
   remindMinutes: number | null;
@@ -489,6 +490,7 @@ export type TaskRepeat = {
   rule: RepeatRule;
   ends: RepeatEnds;
   current: boolean;
+  stopped: boolean;
   ended: boolean;
   next: { occursOn: string; dueAt: string; dueHasTime: boolean } | null;
   text: string;
@@ -537,6 +539,7 @@ export type TaskWrite = {
   dueAt?: string | null;
   dueDate?: string | null;
   dueHasTime?: boolean;
+  deadline?: string | null;
   durationMinutes?: number;
   scheduledBy?: TaskScheduledBy | null;
   remindMinutes?: number | null;

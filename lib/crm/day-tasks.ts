@@ -19,6 +19,7 @@ function dayTask(actor: UserActor, task: Task, named: boolean): DayTask {
     title: task.title,
     dueAt: task.dueAt,
     dueHasTime: task.dueHasTime,
+    deadline: task.deadline,
     completedAt: task.completedAt,
     status: task.status,
     followUps: task.followUps,

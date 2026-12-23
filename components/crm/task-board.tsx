@@ -17,6 +17,7 @@ import {
   pressBoardCard,
 } from "@/components/crm/board/board";
 import { useCardDrag, useColumnReorder } from "@/components/crm/board/use-board-drag";
+import TaskDeadline, { OnDeadline } from "@/components/crm/task-deadline";
 import { canChangeTaskAs } from "@/components/crm/task-fields";
 import { TagChip } from "@/components/crm/tags";
 import { TaskRunBadgeMark } from "@/components/crm/task-run-chip";
@@ -30,6 +31,7 @@ import {
   type ColumnsResult,
   type MoveResult,
 } from "@/app/(crm)/tasks/board";
+import { deadlineState } from "@/lib/crm/task-deadline";
 import { DONE_COLUMN } from "@/lib/crm/task-status";
 import { backLabel, followUpLabel } from "@/lib/crm/task-parking";
 import { taskDueLabel, taskDueState } from "@/lib/crm/task-views";
@@ -475,6 +477,8 @@ function BoardTaskCard({
   const owner = task.ownerId ? (members.find((member) => member.id === task.ownerId) ?? { id: task.ownerId, name: task.ownerName ?? "Former member" }) : null;
   const back = finished || leaving ? null : backLabel(task, now);
   const followUp = finished ? null : followUpLabel(task);
+  const deadline = finished ? null : deadlineState(task, now);
+  const onDate = Boolean(deadline?.onWhen && due && !back);
   const shownTags = tags.slice(0, 3);
   const hidden = tags.length - shownTags.length;
   const meta = task.companyName ?? task.contactName ?? task.opportunityName;
@@ -514,10 +518,12 @@ function BoardTaskCard({
         {followUp && <span className="inline-flex h-5 items-center rounded-md bg-white/[0.06] px-1.5 whitespace-nowrap">{followUp}</span>}
         {back && <span className="whitespace-nowrap">{back}</span>}
         {!back && due && due.kind !== "none" && task.dueAt && (
-          <span className={cn("inline-flex h-5 items-center rounded-md px-1.5 whitespace-nowrap", DUE_CHIP[due.kind])} title={due.kind === "overdue" ? "Overdue" : "Due"}>
+          <span className={cn("inline-flex h-5 items-center gap-1 rounded-md px-1.5 whitespace-nowrap", DUE_CHIP[due.kind])} title={due.kind === "overdue" ? "Overdue" : "Due"}>
+            {onDate && <OnDeadline />}
             {taskDueLabel(task, now)}
           </span>
         )}
+        {deadline && !onDate && <TaskDeadline deadline={deadline} />}
         {task.checklist.total > 0 && (
           <span className="inline-flex items-center gap-1 tabular-nums" title="Checklist">
             <TaskIcon aria-hidden className="size-3" />

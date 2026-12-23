@@ -8,10 +8,12 @@ import Button from "@/components/_ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/_ui/dropdown-menu";
 import Tag from "@/components/_ui/tag";
 import UndoToast from "@/components/_ui/undo-toast";
+import TaskDeadline from "@/components/crm/task-deadline";
 import { useToday } from "@/components/docs/use-docs";
 import { ReminderTick } from "@/components/reminders/reminder-row";
 import { taskPanelHref } from "@/lib/chat/discussions";
 import { changedPlan, dayView, LEFT_FULL, LEFT_SHOWN, MOVE_DAY_LIMIT, nextDayChoice, type DayPlan as Plan, type DayRow, type DayTask, type MovedTask } from "@/lib/crm/day-view";
+import { deadlineState, passesDeadline, type DeadlineState } from "@/lib/crm/task-deadline";
 import { followUpLabel } from "@/lib/crm/task-parking";
 import { dayStartIso, durationLabel, onDayKeepingKind } from "@/lib/crm/task-time";
 import { docsData } from "@/lib/docs/connection";
@@ -74,10 +76,13 @@ function movedLocally(plan: Plan, ids: Set<string>, from: string, to: string): P
   return { ...plan, tasks: [...plan.tasks, ...landed], left: plan.left.filter(kept) };
 }
 
-function movedText(count: number, day: string, today: string) {
+function movedText(tasks: DayTask[], day: string, today: string) {
+  const count = tasks.length;
+  const late = tasks.filter((task) => passesDeadline(task.deadline, day)).length;
   const next = nextDayChoice(today);
   const where = day === today ? "today" : day === next.day ? next.inSentence : shortDay(day);
-  return count === 1 ? `Moved to ${where}` : `Moved ${count} tasks to ${where}`;
+  if (count === 1) return `Moved to ${where}${late ? ", after its deadline" : ""}`;
+  return `Moved ${count} tasks to ${where}${late ? `, ${late} after ${late === 1 ? "its deadline" : "their deadlines"}` : ""}`;
 }
 
 function TaskName({ task, className }: { task: DayTask; className?: string }) {
@@ -95,8 +100,18 @@ function TaskName({ task, className }: { task: DayTask; className?: string }) {
   );
 }
 
-function PlanRow({ row, onToggle }: { row: DayRow; onToggle: (task: DayTask) => void }) {
+function DayDeadline({ deadline }: { deadline: DeadlineState }) {
+  return (
+    <>
+      <TaskDeadline deadline={deadline} words="always" className="text-[12px] max-md:hidden" />
+      <TaskDeadline deadline={deadline} className="text-[12px] md:hidden" />
+    </>
+  );
+}
+
+function PlanRow({ row, now, onToggle }: { row: DayRow; now: number; onToggle: (task: DayTask) => void }) {
   const followUp = row.task ? followUpLabel(row.task) : null;
+  const deadline = row.task && !row.task.completedAt ? deadlineState(row.task, now) : null;
   const meta = row.meeting
     ? meetingLength(row.meeting.start, row.meeting.end)
     : row.task.completedAt
@@ -121,10 +136,11 @@ function PlanRow({ row, onToggle }: { row: DayRow; onToggle: (task: DayTask) => 
           <TaskName task={row.task} />
         </>
       )}
-      <span className="flex items-center gap-2 max-md:hidden">
-        {meta && <span className="caption-style text-subtle max-w-[12em] truncate">{meta}</span>}
+      <span className="flex items-center gap-2">
+        {deadline && <DayDeadline deadline={deadline} />}
+        {meta && <span className="caption-style text-subtle max-w-[12em] truncate max-md:hidden">{meta}</span>}
         {followUp && (
-          <Tag size="sm" tone="neutral" className="text-[12px]">
+          <Tag size="sm" tone="neutral" className="text-[12px] max-md:hidden">
             {followUp}
           </Tag>
         )}
@@ -133,11 +149,13 @@ function PlanRow({ row, onToggle }: { row: DayRow; onToggle: (task: DayTask) => 
   );
 }
 
-function LeftRow({ task, choices, onToggle, onMove }: { task: DayTask; choices: { day: string; label: string }[]; onToggle: (task: DayTask) => void; onMove: (day: string) => void }) {
+function LeftRow({ task, now, choices, onToggle, onMove }: { task: DayTask; now: number; choices: { day: string; label: string }[]; onToggle: (task: DayTask) => void; onMove: (day: string) => void }) {
+  const deadline = deadlineState(task, now);
   return (
     <li className="border-border flex min-h-[38px] items-center gap-2.5 border-t text-[14px] leading-[1.3] [@media(pointer:coarse)]:min-h-11">
       <ReminderTick reminder={task} done={false} large={false} className="mt-0" disabled={!task.canChange} onToggle={() => onToggle(task)} />
       <TaskName task={task} className="flex-1" />
+      {deadline && <DayDeadline deadline={deadline} />}
       {task.canChange && (
         <>
           <span className="flex max-md:hidden [@media(pointer:coarse)]:gap-1">
@@ -275,14 +293,15 @@ export default function DayPlan({ day, showTasks, active, aside }: { day: string
   }
 
   async function move(tasks: DayTask[], to: string) {
-    const ids = tasks.filter((task) => task.canChange).map((task) => task.id).slice(0, MOVE_DAY_LIMIT);
+    const moving = tasks.filter((task) => task.canChange).slice(0, MOVE_DAY_LIMIT);
+    const ids = moving.map((task) => task.id);
     if (ids.length === 0) return;
     setPlan((current) => current && movedLocally(current, new Set(ids), day, to));
     const asked = write(() => moveTasksToDayAction(ids, to));
     const work = asked.then((result) => (result && !result.error && "moved" in result ? result.moved : []));
     const id = Date.now();
     const drop = () => setToast((current) => (current?.id === id ? null : current));
-    setToast({ id, text: movedText(ids.length, to, today), undo: () => void undoMove(work) });
+    setToast({ id, text: movedText(moving, to, today), undo: () => void undoMove(work) });
     const result = await asked;
     if (!result || "error" in result) {
       drop();
@@ -349,6 +368,7 @@ export default function DayPlan({ day, showTasks, active, aside }: { day: string
               <LeftRow
                 key={task.id}
                 task={task}
+                now={now}
                 choices={[{ day: today, label: "Today" }, { day: next.day, label: next.label }].filter((choice) => plan?.left.some((item) => item.id === task.id) || choice.day !== today)}
                 onToggle={(item) => void toggle(item)}
                 onMove={(to) => void move([task], to)}
@@ -367,7 +387,7 @@ export default function DayPlan({ day, showTasks, active, aside }: { day: string
       {open && view && view.rows.length > 0 && (
         <ul className="flex flex-col">
           {view.rows.map((row) => (
-            <PlanRow key={row.key} row={row} onToggle={(task) => void toggle(task)} />
+            <PlanRow key={row.key} row={row} now={now} onToggle={(task) => void toggle(task)} />
           ))}
         </ul>
       )}

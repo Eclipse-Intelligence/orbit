@@ -87,6 +87,7 @@ function timedTask(title: string, dueAt: string, durationMinutes = 30): Task {
     dueAt,
     dueDate: dueAt.slice(0, 10),
     dueHasTime: true,
+    deadline: null,
     durationMinutes,
     scheduledBy: "person",
     remindMinutes: null,

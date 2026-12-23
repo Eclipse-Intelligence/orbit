@@ -13,7 +13,7 @@ import { withoutViewerLinks } from "@/lib/crm/task-docs";
 import { clockLabel, dayStartIso, isTaskDuration, taskDueDay } from "@/lib/crm/task-time";
 import type { SeriesRights } from "@/lib/crm/task-rights";
 import { currentLinksInDb } from "@/lib/crm/links";
-import { addTaskParticipantsInDb, archiveTaskInDb, canChangeTask, checkTaskWrite, createTaskInDb, OWNER_SETS_LENGTH, readDue, readTaskInDb, unarchiveTaskInDb, updateTaskInDb, workspaceOwner } from "@/lib/crm/tasks";
+import { addTaskParticipantsInDb, archiveTaskInDb, canChangeTask, checkTaskWrite, createTaskInDb, OWNER_SETS_LENGTH, readDue, readTaskInDb, REPEATS_HAVE_NO_DEADLINE, unarchiveTaskInDb, updateTaskInDb, workspaceOwner } from "@/lib/crm/tasks";
 import { dayKeyAt, shiftDay } from "@/lib/crm/working-days";
 import {
   MAX_EXPANSION,
@@ -811,7 +811,7 @@ export async function seriesBeforeReopen(db: Db, actor: Actor, task: Task, prove
     return;
   }
   if (row.current_task_id === task.id) {
-    if (row.ended_at && !row.archived_at && task.occursOn && ownsSeries(actor, row) && !nextOccurrence(patternOf(row), await changesOf(db, row.id, task.occursOn), task.occursOn)) {
+    if (row.ended_at && !row.archived_at && !task.deadline && task.occursOn && ownsSeries(actor, row) && !nextOccurrence(patternOf(row), await changesOf(db, row.id, task.occursOn), task.occursOn)) {
       if (!(await hasRoom(db, actor, row.owner_id))) return;
       if (await unstartParts(db, actor, row, provenance)) await db.query("update crm.task_series set ended_at = null where id = $1", [row.id]);
       else await db.query("update crm.tasks set series_id = null, occurs_on = null where id = $1", [task.id]);
@@ -1794,6 +1794,8 @@ export async function updateOccurrenceInDb(db: Db, actor: Actor, target: Occurre
   }
   const plain = !row || !found.occursOn || (!found.future && (stopped(row) || task.completedAt || row.current_task_id !== task.id));
   if (plain) return (await updateTaskInDb(db, actor, task.id, input, provenance)).task;
+  if (input.deadline) throw new CrmError("invalid_input", REPEATS_HAVE_NO_DEADLINE, 400, { field: "deadline" });
+  if (input.deadline !== undefined) input = { ...input, deadline: undefined };
   if (input.dueAt === null || input.dueDate === null || input.dueAt === "" || input.dueDate === "") {
     throw new CrmError("invalid_input", "A repeating task needs a day. Stop repeating first.", 400, { field: "dueAt" });
   }
@@ -2016,6 +2018,7 @@ async function repeatTaskInDb(
   provenance: Provenance,
   now: number,
 ) {
+  if (task.deadline) throw new CrmError("invalid_input", "Remove the deadline first.", 400, { field: "repeat" });
   await assertRoom(db, actor, task.ownerId);
   checkLengths(task);
   const first = firstDay(read.rule, start.at, start.day, now);
@@ -2204,6 +2207,7 @@ export async function restoreSeriesInDb(db: Db, actor: Actor, changes: Record<st
   const before = series.before;
   const revives = Boolean(before && ((row.archived_at && !before.archivedAt) || (row.ended_at && !before.endedAt)));
   if (revives && !row.current_task_id) throw new CrmError("cannot_undo", "Can't undo: its open task has left the repeating task.", 409);
+  if (before && !before.endedAt && !before.archivedAt && row.current_task_id && (await readTaskInDb(db, actor, row.current_task_id))?.deadline) throw new CrmError("cannot_undo", "Can't undo: remove the deadline first.", 409);
   if (revives && before) await assertRoom(db, actor, (await memberOrNull(db, row.workspace_id, before.ownerId)) ?? row.owner_id);
   if (!before) {
     await db.query("update crm.task_series set archived_at = coalesce(archived_at, now()), roll_at = null, roll_pending = false, roll_retry_at = null where id = $1", [row.id]);

@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode, type SVGProps } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
-import { DueDatePicker } from "@/components/_ui/date-picker";
+import { DatePicker, DueDatePicker } from "@/components/_ui/date-picker";
 import { DurationMenu, ReminderTimePrompt } from "@/components/crm/task-timing";
 import { Input } from "@/components/_ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
@@ -36,7 +36,7 @@ import {
   ownerSetsTime,
   dayOnlyHint,
   londonParts,
-  parseTaskText,
+  parseTaskWithDeadline,
   reminderClock,
   resolvePadLinks,
   stripMention,
@@ -61,6 +61,7 @@ import BuildingIcon from "@/public/assets/images/companies/sidebar/building.svg"
 import ClipboardIcon from "@/public/assets/images/companies/sidebar/clipboard.svg";
 import ListIcon from "@/public/assets/images/companies/sidebar/list.svg";
 import LinkIcon from "@/public/assets/images/settings/link.svg";
+import FlagIcon from "@/public/assets/images/mail/flag.svg";
 import MailIcon from "@/public/assets/images/mail/mail-open.svg";
 import ClockIcon from "@/public/assets/images/tasks/clock.svg";
 import UserCircleIcon from "@/public/assets/images/tasks/user-circle.svg";
@@ -333,7 +334,7 @@ function ReminderChip({
   );
   if (!due) {
     return (
-      <button type="button" aria-label="Remind me. Set a due date first" onClick={onNeedDue} className={chipClass("empty", variant)}>
+      <button type="button" aria-label="Remind me. Set a date first" onClick={onNeedDue} className={chipClass("empty", variant)}>
         {content}
       </button>
     );
@@ -550,6 +551,7 @@ export default function TaskPad({
   const { ai, setAi, readingTexts, forgetAiReads, latestRead } = usePadAiRead();
   const reading = readingTexts.some((entry) => entry.text === text);
   const [due, setDue] = useState<Override<string | null>>(() => (start?.due ? { set: true, value: start.due } : unset()));
+  const [deadlinePick, setDeadlinePick] = useState<Override<string | null>>(unset);
   const [reminder, setReminder] = useState<Override<number | null>>(unset);
   const [chosenDuration, setDuration] = useState<number | null>(start?.durationMinutes ?? null);
   const [repeatPick, setRepeatPick] = useState<Override<RepeatDraft | null>>(() => (start?.repeat ? { set: true, value: start.repeat } : unset()));
@@ -596,7 +598,7 @@ export default function TaskPad({
     if (!caretAtEnd || !field) return;
     field.setSelectionRange(field.value.length, field.value.length);
   }, [caretAtEnd]);
-  const parsed = useMemo(() => parseTaskText(text, notBefore(midnight)), [text, midnight]);
+  const parsed = useMemo(() => parseTaskWithDeadline(text, notBefore(midnight)), [text, midnight]);
   const aiFits = ai !== null && ai.text === text && parsed.unsure;
   const assignable = Boolean(viewerId) && members.length > 1;
   const assignee = members.find((member) => member.id === owner) ?? null;
@@ -666,11 +668,12 @@ export default function TaskPad({
   function derive(value: PadAiParse | null) {
     const keptKeys = keptAsText.map((entry) => entry.key);
     const shown = padReading(text, parsed, value, keptKeys);
-    const confirmed = chipOverrides(shown, due, repeatPick.set ? repeatPick.value : null, repeatOver) ? padReading(text, parsed, value, [...keptKeys, shown.key]) : shown;
+    const confirmed = !(parsed.deadline && !repeatPick.set) && chipOverrides(shown, due, repeatPick.set ? repeatPick.value : null, repeatOver) ? padReading(text, parsed, value, [...keptKeys, shown.key]) : shown;
     const typedRepeat = confirmed.repeat ?? null;
     const repeat = repeatPick.set ? repeatPick.value : typedRepeat;
     const timed = addedTime && confirmed.due === addedTime.date ? `${addedTime.date}T${addedTime.time}` : confirmed.due;
-    const pickedDue = due.set ? due.value : timed;
+    const deadline = repeat ? null : deadlinePick.set ? deadlinePick.value : confirmed.key ? parsed.deadline : null;
+    const pickedDue = (due.set ? due.value : timed) ?? deadline;
     const chosenDue = repeat ? (padRepeatDue(repeat, pickedDue) ?? pickedDue) : pickedDue;
     const autoReminder = confirmed.remindMinutes;
     const chosenReminder = chosenDue ? (reminder.set ? reminder.value : autoReminder) : null;
@@ -680,6 +683,7 @@ export default function TaskPad({
       typedRepeat,
       typedDue: confirmed.due,
       repeat,
+      deadline,
       title: confirmed.title,
       dateMarks: confirmed.marks,
       phrase: confirmed.phrase,
@@ -856,6 +860,7 @@ export default function TaskPad({
     setAi(null);
     forgetAiReads();
     setDue(unset());
+    setDeadlinePick(unset());
     setReminder(unset());
     setDuration(null);
     setRepeatPick(unset());
@@ -927,6 +932,7 @@ export default function TaskPad({
     const request = {
       title: saving.title,
       dueAt: savingDue && padDueHasTime(savingDue) ? localInstant(savingDue) : savingDue,
+      deadline: saving.deadline,
       ...(saving.repeat ? { repeat: repeatInputOf(saving.repeat.rule, saving.repeat.ends) } : {}),
       remindMinutes: saving.finalReminder,
       durationMinutes: saving.duration,
@@ -938,7 +944,7 @@ export default function TaskPad({
       ...(docs.length > 0 ? { docIds: docs.map((doc) => doc.id) } : {}),
       ...(fromReminderId ? { fromReminderId } : {}),
     };
-    const typed = JSON.stringify({ ...request, dueAt: null, repeat: null, text, due, repeatPick, addedTime });
+    const typed = JSON.stringify({ ...request, dueAt: null, deadline: null, repeat: null, text, due, deadlinePick, repeatPick, addedTime });
     if (saveKey.current?.typed !== typed) saveKey.current = { typed, request, key: crypto.randomUUID() };
     const attempt = saveKey.current;
     const result = await addPadTaskAction({ ...attempt.request, key: attempt.key }).catch(() => null);
@@ -1126,8 +1132,8 @@ export default function TaskPad({
     <DueDatePicker
       key="due"
       id={`${id}-due`}
-      aria-label={finalDue ? `Due ${padDueHasTime(finalDue) ? formatDateTimeLabel(finalDue) : formatDateLabel(finalDue)}. Change` : "Due date"}
-      placeholder="Due"
+      aria-label={finalDue ? `When: ${padDueHasTime(finalDue) ? formatDateTimeLabel(finalDue) : formatDateLabel(finalDue)}. Change` : "When"}
+      placeholder="When"
       value={finalDue ?? ""}
       onChange={(value) => pickDue(value || null)}
       className={cn(
@@ -1137,6 +1143,23 @@ export default function TaskPad({
         "[&>span]:text-inherit",
       )}
     />,
+    read.repeat ? null : (
+      <DatePicker
+        key="deadline"
+        id={`${id}-deadline`}
+        icon={FlagIcon}
+        aria-label={read.deadline ? `Deadline: ${formatDateLabel(read.deadline)}. Change` : "Deadline"}
+        placeholder="Deadline"
+        value={read.deadline ?? ""}
+        onChange={(value) => setDeadlinePick({ set: true, value: value || null })}
+        className={cn(
+          chipClass(read.deadline ? "on" : "empty", variant),
+          "w-auto border-0 bg-transparent",
+          read.deadline && "bg-white/[0.07]",
+          "[&>span]:text-inherit",
+        )}
+      />
+    ),
     repeatWords ? (
       <span key="repeat" className={cn(chipClass("on", variant), "h-auto max-w-full cursor-default gap-1 py-1.5 pr-1 whitespace-normal max-md:max-w-[calc(100vw-5.5rem)] max-md:h-auto max-md:pr-1 [@media(pointer:coarse)]:mr-1.5 md:[@media(pointer:coarse)]:my-1.5", card ? "min-h-7 max-md:min-h-[34px]" : "min-h-[26px]")}>
         <RepeatPicker anchor={repeatAnchor} at={repeatAt} value={read.repeat} onChange={pickRepeat} onClosed={() => focusAt()} trigger={repeatTrigger} />
@@ -1302,7 +1325,7 @@ export default function TaskPad({
           </div>
         </div>
         <p role="status" className="sr-only">
-          {phrase && !due.set ? (read.typedRepeat ? `Repeat read from “${phrase}”.` : `Due date read from “${phrase}”.`) : justKept ? (finalDue ? "Kept as text." : "Kept as text. No date.") : ""}
+          {phrase && !due.set ? (read.typedRepeat ? `Repeat read from “${phrase}”.` : `Date read from “${phrase}”.`) : justKept ? (finalDue ? "Kept as text." : "Kept as text. No date.") : ""}
         </p>
         <textarea
           id={`${id}-text`}
@@ -1325,6 +1348,7 @@ export default function TaskPad({
               setDetected(null);
               setAi(null);
               setDue(unset());
+              setDeadlinePick(unset());
               setReminder(unset());
               setRepeatPick(unset());
               setRepeatOver(null);

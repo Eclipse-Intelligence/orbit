@@ -2,7 +2,7 @@ import type { PadTaskInput } from "@/lib/crm/pad-task";
 import type { PadDetection } from "@/lib/crm/task-pad";
 import { DEFAULT_TASK_DURATION, localInstant } from "@/lib/crm/task-time";
 import { readAddLine } from "@/lib/reminders-card";
-import { padDueHasTime, padNeedsConfirm, padReading, padRepeatDue, padSaveIds, parseTaskText, resolvePadLinks, type PadLinks, type PadRepeat } from "@/lib/task-pad";
+import { padDueHasTime, padNeedsConfirm, padReading, padRepeatDue, padSaveIds, parseTaskWithDeadline, resolvePadLinks, type PadLinks, type PadRepeat } from "@/lib/task-pad";
 import { repeatInputOf } from "@/lib/task-repeat";
 
 export type TaskLineSetup = { found: PadDetection | null; clickup: { id: string; name: string } | null };
@@ -10,6 +10,7 @@ export type TaskLineSetup = { found: PadDetection | null; clickup: { id: string;
 export type TaskLine = {
   title: string;
   due: string | null;
+  deadline: string | null;
   repeat: PadRepeat | null;
   remindMinutes: number | null;
   durationMinutes: number;
@@ -23,7 +24,7 @@ export type TaskLine = {
 const UNSET = { fixedCompany: null, contact: { set: false, value: null }, company: { set: false, value: null }, opportunity: { set: false, value: null } };
 
 export function readTaskLine(text: string, setup: TaskLineSetup | null, now = new Date()): TaskLine | null {
-  const parsed = parseTaskText(text, now);
+  const parsed = parseTaskWithDeadline(text, now);
   const guess = parsed.unsure && parsed.guess ? readAddLine(text, { kept: [] }, now) : null;
   const guessed = guess?.due ? guess : null;
   const reading = guessed ? { title: guessed.title, due: guessed.due, repeat: guessed.repeat, remindMinutes: null, durationMinutes: guessed.durationMinutes } : padReading(text, parsed, null, []);
@@ -31,6 +32,7 @@ export function readTaskLine(text: string, setup: TaskLineSetup | null, now = ne
   if (!title) return null;
   const repeat = reading.repeat ?? null;
   const due = repeat ? (padRepeatDue(repeat, reading.due, now) ?? reading.due) : reading.due;
+  const deadline = repeat ? null : parsed.deadline;
   const timed = padDueHasTime(due);
   const remindMinutes = due ? reading.remindMinutes : null;
   const durationMinutes = (timed ? reading.durationMinutes : null) ?? DEFAULT_TASK_DURATION;
@@ -40,6 +42,7 @@ export function readTaskLine(text: string, setup: TaskLineSetup | null, now = ne
   return {
     title,
     due,
+    deadline,
     repeat,
     remindMinutes,
     durationMinutes,
@@ -50,6 +53,7 @@ export function readTaskLine(text: string, setup: TaskLineSetup | null, now = ne
     input: {
       title,
       dueAt: due && timed ? localInstant(due) : due,
+      deadline,
       ...(repeat ? { repeat: repeatInputOf(repeat.rule, repeat.ends) } : {}),
       remindMinutes,
       durationMinutes,

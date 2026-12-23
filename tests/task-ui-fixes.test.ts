@@ -134,7 +134,7 @@ describe("task UI fixes", () => {
   });
 
   it("puts back the last saved timing when the latest edit fails, and ignores stale answers", () => {
-    const base = { due: "2026-11-17", reminder: null, duration: 15 };
+    const base = { due: "2026-11-17", deadline: "", reminder: null, duration: 15 };
     const twoFailures = timingSaves(base);
     const first = twoFailures.start();
     const second = twoFailures.start();
@@ -142,36 +142,36 @@ describe("task UI fixes", () => {
     assert.deepEqual(twoFailures.fail(second), base, "the latest failure goes back to what the server last confirmed");
 
     const thenFail = timingSaves(base);
-    const saved = { due: "2026-11-17", reminder: null, duration: 30 };
+    const saved = { due: "2026-11-17", deadline: "", reminder: null, duration: 30 };
     const one = thenFail.start();
     const two = thenFail.start();
     assert.equal(thenFail.succeed(one, saved), null, "an older success isn't shown over a newer edit");
     assert.deepEqual(thenFail.fail(two), saved, "but it is what a later failure goes back to");
 
-    const hook = timingSaves({ due: "2026-11-17", reminder: null, duration: 15 });
+    const hook = timingSaves({ due: "2026-11-17", deadline: "", reminder: null, duration: 15 });
     const typed = hook.start();
-    assert.deepEqual(hook.succeed(typed, { due: "2026-11-17", reminder: null, duration: 15 }), { due: "2026-11-17", reminder: null, duration: 15 }, "a day kept by the server replaces the time typed");
+    assert.deepEqual(hook.succeed(typed, { due: "2026-11-17", deadline: "", reminder: null, duration: 15 }), { due: "2026-11-17", deadline: "", reminder: null, duration: 15 }, "a day kept by the server replaces the time typed");
     assert.equal(hook.pending(), false);
     const edit = hook.start();
-    hook.observe({ due: "2026-11-20", reminder: null, duration: 15 });
+    hook.observe({ due: "2026-11-20", deadline: "", reminder: null, duration: 15 });
     assert.equal(hook.pending(), true, "fresh data that arrives during a save waits");
-    assert.deepEqual(hook.fail(edit), { due: "2026-11-20", reminder: null, duration: 15 }, "a failed save goes back to the fresh data that arrived while it ran");
+    assert.deepEqual(hook.fail(edit), { due: "2026-11-20", deadline: "", reminder: null, duration: 15 }, "a failed save goes back to the fresh data that arrived while it ran");
     const next = hook.start();
-    assert.deepEqual(hook.fail(next), { due: "2026-11-20", reminder: null, duration: 15 }, "and that data is what counts as saved afterwards");
+    assert.deepEqual(hook.fail(next), { due: "2026-11-20", deadline: "", reminder: null, duration: 15 }, "and that data is what counts as saved afterwards");
 
     const quiet = timingSaves(base);
     const saving = quiet.start();
-    quiet.observe({ due: "2026-11-21", reminder: 15, duration: 30 });
-    assert.deepEqual(quiet.succeed(saving, { due: "2026-11-18", reminder: null, duration: 15 }), { due: "2026-11-18", reminder: null, duration: 15 });
+    quiet.observe({ due: "2026-11-21", deadline: "", reminder: 15, duration: 30 });
+    assert.deepEqual(quiet.succeed(saving, { due: "2026-11-18", deadline: "", reminder: null, duration: 15 }), { due: "2026-11-18", deadline: "", reminder: null, duration: 15 });
     const after = quiet.start();
-    assert.deepEqual(quiet.fail(after), { due: "2026-11-18", reminder: null, duration: 15 }, "a successful save is newer than data read before it finished");
+    assert.deepEqual(quiet.fail(after), { due: "2026-11-18", deadline: "", reminder: null, duration: 15 }, "a successful save is newer than data read before it finished");
 
     const overlap = timingSaves(base);
     const older = overlap.start();
     const newer = overlap.start();
-    overlap.observe({ due: "2026-11-21", reminder: null, duration: 15 });
-    assert.equal(overlap.succeed(older, { due: "2026-11-19", reminder: null, duration: 45 }), null);
-    assert.deepEqual(overlap.fail(newer), { due: "2026-11-19", reminder: null, duration: 45 }, "the latest successful save wins over data read before it");
+    overlap.observe({ due: "2026-11-21", deadline: "", reminder: null, duration: 15 });
+    assert.equal(overlap.succeed(older, { due: "2026-11-19", deadline: "", reminder: null, duration: 45 }), null);
+    assert.deepEqual(overlap.fail(newer), { due: "2026-11-19", deadline: "", reminder: null, duration: 45 }, "the latest successful save wins over data read before it");
   });
 
   it("shows a done task again once fresh data says it was reopened", () => {

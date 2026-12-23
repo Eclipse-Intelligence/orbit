@@ -16,6 +16,7 @@ import CalendarIcon from "@/public/assets/images/_common/calendar.svg";
 import BuildingIcon from "@/public/assets/images/companies/sidebar/building.svg";
 import ClipboardIcon from "@/public/assets/images/companies/sidebar/clipboard.svg";
 import ListIcon from "@/public/assets/images/companies/sidebar/list.svg";
+import FlagIcon from "@/public/assets/images/mail/flag.svg";
 import ClockIcon from "@/public/assets/images/tasks/clock.svg";
 import UserIcon from "@/public/assets/images/tasks/user.svg";
 
@@ -40,6 +41,7 @@ function TaskChips({ line }: { line: TaskLine }) {
   const chips = [
     line.question && <Chip key="ask" ask>{line.question}</Chip>,
     due && <Chip key="due" icon={<CalendarIcon aria-hidden />}>{whenLabel(due)}</Chip>,
+    line.deadline && <Chip key="deadline" icon={<FlagIcon aria-hidden />}><span className="sr-only">Deadline </span>{formatDateLabel(line.deadline)}</Chip>,
     due && repeat && (
       <Chip key="repeat" icon={<RepeatIcon aria-hidden />}>
         {repeatPhrase({ startsOn: due.slice(0, 10), at: padDueHasTime(due) ? due.slice(11, 16) : null, rule: repeat.rule, ends: repeat.ends })}

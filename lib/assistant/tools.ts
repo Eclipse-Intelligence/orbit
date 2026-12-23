@@ -887,7 +887,7 @@ function shown(key: string, value: unknown) {
   if (key === "dueAt") return dueLabel(text);
   if (key === "startLocal") return formatDateTimeLabel(text);
   if (key === "expectedCloseDate") return formatDateLabel(text);
-  if (key === "dueDate") return formatDateLabel(text);
+  if (key === "dueDate" || key === "deadline") return formatDateLabel(text);
   if (key === "durationMinutes" && typeof value === "number") return durationLabel(value);
   if (key === "remindMinutes") return REMINDER_OPTIONS.find((option) => option.minutes === value)?.label ?? text;
   if (key === "value" && typeof value === "number") return value.toLocaleString("en-GB");
@@ -1470,6 +1470,7 @@ const TASK_FIELDS = {
   description: { type: "string", description: "Extra detail, or null to clear it." },
   dueDate: { type: "string", description: "Due day only, as YYYY-MM-DD in London time, or null to clear. Use this unless the user gave a time." },
   dueAt: { type: "string", description: "Due date and time in London time as YYYY-MM-DDTHH:mm, or null to clear. Only when the user gave a time; it puts the task on their calendar. A time on a task someone else owns is saved as date only. Send dueDate or dueAt, not both." },
+  deadline: { type: "string", description: "The day it must be done by, as YYYY-MM-DD in London time, or null to remove it. Only when the user gives a deadline as well as a day to do it (\"tomorrow, by Friday\"); one date alone is dueDate. Moving the task never changes it. Repeating tasks have none." },
   dueHasTime: { type: "boolean", description: "Only true when the user asked for midnight (00:00) on a task due that day with no time. Without it, a dueAt at the same moment as a date-only task's own dueAt is read as unchanged and the task stays date only." },
   durationMinutes: { type: "integer", minimum: 5, maximum: 480, description: "How long the task takes in minutes, 5 to 480. New tasks take 15. Only the owner can change it on a timed task." },
   remindMinutes: {
@@ -4161,6 +4162,7 @@ const TOOL_LIST: AssistantTool[] = [
       lines: [
         ...fieldLines(args, { companyId: "Company", contactId: "Contact", opportunityId: "Opportunity", ownerId: "Owner" }, name),
         ...firstDueLines(taskTimingLines(args, name, null, true), args),
+        ...fieldLines(args, { deadline: "Deadline" }),
         ...fieldLines(args, { description: "Detail", priority: "Priority" }),
         ...statusLines(args, name),
         ...(Object.keys(taskLinkArgs(args)).length === 0 ? ["Linked by name when created"] : []),
@@ -4178,6 +4180,7 @@ const TOOL_LIST: AssistantTool[] = [
           title: required(args.title, "A title"),
           description: nullableStr(args.description),
           ...taskDueArgs(args),
+          ...(args.deadline !== undefined ? { deadline: nullableStr(args.deadline) ?? null } : {}),
           ...(typeof args.durationMinutes === "number" ? { durationMinutes: args.durationMinutes } : {}),
           ...(typeof args.remindMinutes === "number" ? { remindMinutes: args.remindMinutes } : {}),
           priority: oneOf(args.priority, ["low", "normal", "high"] as const) ?? "normal",
@@ -4280,6 +4283,8 @@ const TOOL_LIST: AssistantTool[] = [
           ...fieldLines(args, { title: "Title" }),
           ...(args.activityId !== undefined && detail(name, `${id}:after`) ? [detail(name, `${id}:after`)] : []),
           ...taskTimingLines(args, name, current),
+          ...fieldLines(args, { deadline: "Deadline" }),
+          ...clearedLines(args, { deadline: "Deadline" }),
           ...fieldLines(args, { priority: "Priority", description: "Detail" }),
           ...statusLines(args, name),
           ...clearedLines(args, { description: "Detail" }),
@@ -4330,6 +4335,7 @@ const TOOL_LIST: AssistantTool[] = [
           ...(args.title !== undefined ? { title: str(args.title) } : {}),
           ...(args.description !== undefined ? { description: nullableStr(args.description) ?? null } : {}),
           ...taskDueArgs(args),
+          ...(args.deadline !== undefined ? { deadline: nullableStr(args.deadline) ?? null } : {}),
           ...(args.durationMinutes !== undefined && typeof args.durationMinutes === "number" ? { durationMinutes: args.durationMinutes } : {}),
           ...(args.remindMinutes !== undefined ? { remindMinutes: typeof args.remindMinutes === "number" ? args.remindMinutes : null } : {}),
           ...(args.priority !== undefined ? { priority: oneOf(args.priority, ["low", "normal", "high"] as const) } : {}),

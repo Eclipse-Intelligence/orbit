@@ -43,7 +43,7 @@ function repeat(overrides: Partial<TaskRepeat> = {}): TaskRepeat {
     rule: { freq: "weekly", interval: 1, weekdays: ["mo"] },
     ends: { never: true },
     current: true,
-    ended: false,
+    stopped: false, ended: false,
     next: { occursOn: "2026-11-23", dueAt: "2026-11-23T09:00:00.000Z", dueHasTime: true },
     text: "Every Monday at 09:00",
     phrase: "Repeats every Monday at 09:00",

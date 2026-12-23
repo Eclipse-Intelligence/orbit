@@ -65,6 +65,7 @@ const TASK_SQL = `
     t.description,
     t.due_at,
     t.due_has_time,
+    t.deadline::text as deadline,
     t.duration_minutes,
     t.scheduled_by,
     t.remind_minutes,
@@ -168,6 +169,7 @@ type TaskRow = {
   description: string | null;
   due_at: Date | string | null;
   due_has_time: boolean;
+  deadline: string | null;
   duration_minutes: number;
   scheduled_by: TaskScheduledBy | null;
   remind_minutes: number | null;
@@ -253,6 +255,7 @@ type PreparedTask = {
   description?: string | null;
   dueAt?: string | null;
   dueHasTime?: boolean;
+  deadline?: string | null;
   wallTime?: boolean;
   scheduledBy?: TaskScheduledBy | null;
   durationMinutes?: number;
@@ -279,6 +282,7 @@ function mapTask(row: TaskRow): Task {
     dueAt: iso(row.due_at),
     dueDate: taskDueDay(iso(row.due_at)),
     dueHasTime: Boolean(row.due_has_time) && row.due_at !== null,
+    deadline: row.deadline,
     durationMinutes: row.duration_minutes ?? DEFAULT_TASK_DURATION,
     scheduledBy: row.due_has_time ? (row.scheduled_by ?? null) : null,
     remindMinutes: row.remind_minutes,
@@ -334,6 +338,14 @@ function blank(value: string | null | undefined) {
   return value === null || (typeof value === "string" && value.trim() === "");
 }
 
+function readDayOnly(value: string | null, field: "dueDate" | "deadline", hint = "") {
+  if (value === null || value.trim() === "") return null;
+  const reading = readDateTime(value);
+  if (!reading.ok) throw new CrmError("invalid_input", reading.error, 400, { field });
+  if (!reading.dateOnly) throw new CrmError("invalid_input", `${field} takes a day, such as 2026-11-14.${hint}`, 400, { field });
+  return reading.date.toISOString();
+}
+
 export function readDue(given: TaskWrite): { dueAt: string | null; dueHasTime: boolean; wallTime?: boolean } | undefined {
   const input = { ...given };
   if (input.dueAt !== undefined && input.dueDate !== undefined) {
@@ -341,16 +353,7 @@ export function readDue(given: TaskWrite): { dueAt: string | null; dueHasTime: b
     else if (blank(input.dueDate)) input.dueDate = undefined;
     else throw new CrmError("invalid_input", "Send dueDate for a day or dueAt for a time, not both.", 400, { field: "dueDate" });
   }
-  if (input.dueDate !== undefined) {
-    const value = input.dueDate;
-    if (value === null || value.trim() === "") return { dueAt: null, dueHasTime: false };
-    const reading = readDateTime(value);
-    if (!reading.ok) throw new CrmError("invalid_input", reading.error, 400, { field: "dueDate" });
-    if (!reading.dateOnly) {
-      throw new CrmError("invalid_input", "dueDate takes a day, such as 2026-11-14. Send dueAt for a time.", 400, { field: "dueDate" });
-    }
-    return { dueAt: reading.date.toISOString(), dueHasTime: false };
-  }
+  if (input.dueDate !== undefined) return { dueAt: readDayOnly(input.dueDate, "dueDate", " Send dueAt for a time."), dueHasTime: false };
   if (input.dueAt === undefined) return undefined;
   const value = input.dueAt;
   if (value === null || value.trim() === "") return { dueAt: null, dueHasTime: false };
@@ -384,6 +387,7 @@ function prepareTask(input: TaskWrite, mode: "create" | "patch"): PreparedTask {
     if (due.wallTime) next.wallTime = true;
     next.scheduledBy = due.dueHasTime ? (input.scheduledBy ?? "person") : null;
   }
+  if (input.deadline !== undefined) next.deadline = taskDueDay(readDayOnly(input.deadline, "deadline"));
   if (input.durationMinutes !== undefined) {
     if (!isTaskDuration(input.durationMinutes)) {
       throw new CrmError("invalid_input", `Choose a duration between ${MIN_TASK_DURATION} and ${MAX_TASK_DURATION} minutes.`, 400, { field: "durationMinutes" });
@@ -441,6 +445,17 @@ function settleReminder(write: PreparedTask, current: { dueHasTime: boolean; rem
     throw new CrmError("invalid_input", "Pick a time for the reminder.", 400, { field: "remindMinutes" });
   }
   if (write.remindMinutes === undefined && current.remindMinutes !== null && current.remindMinutes !== undefined) write.remindMinutes = null;
+}
+
+export const REPEATS_HAVE_NO_DEADLINE = "Repeating tasks have no deadline.";
+
+function planByDeadline(write: PreparedTask, current: { dueAt: string | null; deadline: string | null }) {
+  const deadline = write.deadline === undefined ? current.deadline : write.deadline;
+  const dueAt = write.dueAt === undefined ? current.dueAt : write.dueAt;
+  if (!deadline || dueAt) return;
+  write.dueAt = dayStartIso(deadline);
+  write.dueHasTime = false;
+  write.scheduledBy = null;
 }
 
 function agentMadeIt(actor: Actor, createdByAgentId: string | null | undefined) {
@@ -633,6 +648,8 @@ export async function createTaskInDb(
   if (write.completed && !silent(provenance)) throw new CrmError("invalid_input", CREATE_OPEN, 400, { field: "completed" });
   if (write.ownerId === undefined && actor.type === "user") write.ownerId = actor.userId;
   if ((write.ownerId === undefined || write.ownerId === null) && actor.type === "agent") write.ownerId = await workspaceOwner(db, actor.workspaceId);
+  if (write.deadline && options.series) throw new CrmError("invalid_input", REPEATS_HAVE_NO_DEADLINE, 400, { field: "deadline" });
+  planByDeadline(write, { dueAt: null, deadline: null });
   if (setsSomeoneElsesTime(actor, write, null)) keepDayOnly(write, { dueAt: null, dueHasTime: false });
   settleReminder(write, { dueHasTime: false });
   assertReminderCanFire(write.dueAt, write.remindMinutes);
@@ -662,9 +679,10 @@ export async function createTaskInDb(
       `insert into crm.tasks (
         workspace_id, title, description, due_at, completed_at, priority, owner_id,
         company_id, contact_id, opportunity_id, created_by_user_id, created_by_agent_id, remind_minutes,
-        due_has_time, scheduled_by, duration_minutes, mail_thread_key, series_id, occurs_on, status, column_id
+        due_has_time, scheduled_by, duration_minutes, mail_thread_key, series_id, occurs_on, status, column_id,
+        deadline
       ) values (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22
       ) returning id`,
       [
         actor.workspaceId,
@@ -688,6 +706,7 @@ export async function createTaskInDb(
         options.series?.occursOn ?? null,
         column?.kind ?? write.status ?? "todo",
         column?.id ?? null,
+        write.deadline ?? null,
       ],
     );
     const docs = await planTaskDocsInDb(db, actor, actor.workspaceId, [], write.docIds);
@@ -747,6 +766,10 @@ async function applyTask(
     write.ownerId = await workspaceOwner(db, actor.workspaceId);
   }
   await assertAssignee(db, actor.workspaceId, write.ownerId);
+  if (write.deadline && current.series_id && (!current.series_stopped || current.completed_at)) {
+    throw new CrmError("invalid_input", REPEATS_HAVE_NO_DEADLINE, 400, { field: "deadline" });
+  }
+  planByDeadline(write, { dueAt: iso(current.due_at), deadline: current.deadline });
   const restoresTime = Boolean((options.restoring && write.dueAt !== undefined && write.ownerId !== undefined) || options.seriesMove);
   const echoesDay = write.dueAt !== undefined && Boolean(write.dueHasTime) && !current.due_has_time && !options.claimSchedule && !write.wallTime && sameDue(write, current);
   if (echoesDay && write.remindMinutes !== undefined && write.remindMinutes !== null) {
@@ -813,6 +836,7 @@ async function applyTask(
     [retimes && write.dueAt !== undefined, "due_at", "dueAt", write.dueAt ?? null],
     [retimes && write.dueHasTime !== undefined, "due_has_time", "dueHasTime", write.dueHasTime ?? false],
     [retimes && write.scheduledBy !== undefined, "scheduled_by", "scheduledBy", write.scheduledBy ?? null],
+    [write.deadline !== undefined && write.deadline !== current.deadline, "deadline", "deadline", write.deadline ?? null],
     [write.durationMinutes !== undefined && write.durationMinutes !== current.duration_minutes, "duration_minutes", "durationMinutes", write.durationMinutes ?? DEFAULT_TASK_DURATION],
     [write.remindMinutes !== undefined && (write.remindMinutes ?? null) !== current.remind_minutes, "remind_minutes", "remindMinutes", write.remindMinutes ?? null],
     [write.priority !== undefined && write.priority !== current.priority, "priority", "priority", write.priority ?? null],

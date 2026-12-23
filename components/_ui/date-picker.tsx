@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ComponentType, type SVGProps } from "react";
 import Button from "@/components/_ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/_ui/select";
@@ -34,6 +34,7 @@ type PickerProps = {
   placeholder?: string;
   disabled?: boolean;
   min?: string;
+  icon?: ComponentType<SVGProps<SVGSVGElement>>;
   onOpenChange?: (open: boolean) => void;
   className?: string;
   "aria-invalid"?: boolean;
@@ -64,6 +65,7 @@ function PickerField({
   placeholder,
   disabled,
   min,
+  icon: Icon = CalendarIcon,
   onOpenChange,
   className,
   withTime,
@@ -125,7 +127,7 @@ function PickerField({
             className,
           )}
         >
-          <CalendarIcon aria-hidden className="text-soft size-4 shrink-0" />
+          <Icon aria-hidden className="text-soft size-4 shrink-0" />
           <span className={cn("min-w-0 flex-1 truncate", !selectedDate && "text-subtle")}>{label}</span>
         </button>
       </PopoverTrigger>

@@ -274,16 +274,20 @@ async function workflow(db: Db, actor: UserActor, id: string) {
   return row ? `workflow ${quoted(row.name, "Untitled workflow")} [workflow id ${id}], ${word(row.status) ?? "off"}` : null;
 }
 
+function deadlineNote(deadline: string | null) {
+  return deadline ? `, deadline ${deadline}` : "";
+}
+
 async function task(db: Db, actor: UserActor, id: string) {
-  const result = await db.query<{ title: string; due_at: Date | null; due_has_time: boolean; completed_at: Date | null }>(
-    "select title, due_at, due_has_time, completed_at from crm.tasks where id = $1 and workspace_id = $2 and archived_at is null",
+  const result = await db.query<{ title: string; due_at: Date | null; due_has_time: boolean; deadline: string | null; completed_at: Date | null }>(
+    "select title, due_at, due_has_time, deadline::text as deadline, completed_at from crm.tasks where id = $1 and workspace_id = $2 and archived_at is null",
     [id, actor.workspaceId],
   );
   const row = result.rows[0];
   if (!row) return null;
   const due = londonWhen(row.due_at, row.due_has_time);
   const dueDate = taskDueDay(row.due_at ? new Date(row.due_at).toISOString() : null);
-  const timing = due && dueDate ? `, due ${due} (dueDate ${dueDate}, ${row.due_has_time ? "timed" : "date only, due any time that day"})` : "";
+  const timing = due && dueDate ? `, due ${due} (dueDate ${dueDate}, ${row.due_has_time ? "timed" : "date only, due any time that day"})${deadlineNote(row.deadline)}` : "";
   return `task ${quoted(row.title, "Untitled task")} [task id ${id}]${row.completed_at ? ", done" : timing}`;
 }
 
@@ -310,7 +314,7 @@ export function taskDetailLines(found: TaskDetail, lead: string): Lines {
     : task.completedAt
       ? "done"
       : due && task.dueDate
-        ? `due ${due} (dueDate ${task.dueDate}, ${task.dueHasTime ? `timed, ${task.durationMinutes} minutes` : "date only, due any time that day"})`
+        ? `due ${due} (dueDate ${task.dueDate}, ${task.dueHasTime ? `timed, ${task.durationMinutes} minutes` : "date only, due any time that day"})${deadlineNote(task.deadline)}`
         : "no due date";
   const lines: Lines = [`${lead}: task ${quoted(task.title, "Untitled task")} [task id ${task.id}], ${state}, ${owner}${task.priority !== "normal" ? `, priority ${task.priority}` : ""}`];
   if (found.readOnly) {
