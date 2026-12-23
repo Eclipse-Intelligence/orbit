@@ -15,8 +15,8 @@ export function isParked(task: Pick<Task, "parkedAt" | "completedAt">) {
   return Boolean(task.parkedAt) && !task.completedAt;
 }
 
-export function canWatchReplies(task: Pick<Task, "contactEmail" | "ownerId" | "createdByUserId">, userId: string) {
-  return Boolean(task.contactEmail) && (task.ownerId ?? task.createdByUserId) === userId;
+export function canWatchReplies(task: Pick<Task, "contactEmail" | "backOnReply" | "ownerId" | "createdByUserId">, userId: string) {
+  return Boolean(task.contactEmail || task.backOnReply) && (task.ownerId ?? task.createdByUserId) === userId;
 }
 
 export function replierName(task: Named) {

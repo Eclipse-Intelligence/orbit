@@ -110,6 +110,12 @@ describe("waiting that comes back", () => {
     assert.equal((await parkTask(mark, given.id, { day: later, onReply: true })).backOnReply, false);
     assert.equal((await parkTask(sam, given.id, { day: later, onReply: true })).backOnReply, true);
     assert.equal((await parkTask(mark, given.id, { day: shiftDay(later, 1), onReply: false })).backOnReply, true);
+    await updateContact(mark, tom, { email: null, phone: "07700 900456" });
+    assert.equal((await parkTask(sam, given.id, { day: later, onReply: true })).backOnReply, true);
+    assert.equal((await parkTask(sam, given.id, { day: later, onReply: false })).backOnReply, false);
+    assert.equal((await parkTask(sam, given.id, { day: later, onReply: true })).backOnReply, false);
+    await updateContact(mark, tom, { email: "tom@brightwater.test" });
+    assert.equal((await parkTask(sam, given.id, { day: later, onReply: true })).backOnReply, true);
     const relinked = (await updateTask(mark, given.id, { contactId: noEmail })).body.task;
     assert.deepEqual([relinked.backOnReply, Boolean(relinked.parkedAt)], [false, true]);
     const mine = await made();

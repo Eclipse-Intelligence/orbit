@@ -43,7 +43,7 @@ export async function parkTask(actor: UserActor, id: string, input: { day: strin
          reply_from = case when not $2 then null when $3::text is null then reply_from else $3 end,
          parked_at = case when parked_at is not null and back_on_reply = $2 and ($3::text is null or reply_from is not distinct from $3) then parked_at else now() end
        where id = $1`,
-      [id, onReply, onReply && watching ? task.contactEmail!.trim().toLowerCase() : null],
+      [id, onReply, onReply && watching ? (task.contactEmail?.trim().toLowerCase() || null) : null],
     );
     if ((parked.rowCount ?? 0) === 0) throw new CrmError("forbidden", "Only the assignee or the task's creator can change it.", 403);
     if (!changed && (!bringBack.wasParked || task.backOnReply !== onReply)) {
