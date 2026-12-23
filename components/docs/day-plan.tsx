@@ -287,8 +287,8 @@ export default function DayPlan({ day, showTasks, active, aside }: { day: string
       setError((result && "error" in result && result.error) || MOVE_FAILED);
       return;
     }
-    if (!("moved" in result) || result.failed === 0) return;
     if (result.moved.length === 0) setToast(null);
+    if (result.failed === 0) return;
     setError(result.reason ?? `Couldn't move ${result.failed === 1 ? "1 task" : `${result.failed} tasks`}. Try again.`);
   }
 

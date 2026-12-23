@@ -5,6 +5,7 @@ import { CrmError, notFound } from "@/lib/crm/errors";
 import { isUuid, recordAudit } from "@/lib/crm/mutate";
 import { isDayKey } from "@/lib/task-repeat";
 import { onDayKeepingKind } from "@/lib/crm/task-time";
+import { assertScope } from "@/lib/crm/scopes";
 import { BRING_BACK_OPERATION, canWatchReplies, isParked } from "@/lib/crm/task-parking";
 import { readTaskInDb, updateTaskInDb } from "@/lib/crm/tasks";
 import type { Task, UserActor, WorkspaceRole } from "@/lib/crm/types";
@@ -15,6 +16,7 @@ import { dayWindow } from "@/lib/time";
 const FURTHEST_DAYS = 366;
 
 export async function parkTask(actor: UserActor, id: string, input: { day: string; onReply: boolean }, now = Date.now()): Promise<Task> {
+  assertScope(actor.scopes, "tasks:write");
   if (!isUuid(id)) throw notFound("task");
   const today = dayKeyAt(new Date(now));
   if (!isDayKey(input.day) || input.day <= today || input.day > shiftDay(today, FURTHEST_DAYS)) {

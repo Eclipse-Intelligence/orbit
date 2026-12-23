@@ -70,7 +70,7 @@ export function BringBackMenu({ task, viewerId, onPark, children }: { task: Task
   function choose(next: string) {
     setPicking(false);
     setOpen(false);
-    onPark({ day: next, onReply: canWatch && onReply });
+    onPark({ day: next, onReply: (canWatch || task.backOnReply) && onReply });
   }
 
   function watch(next: boolean) {
