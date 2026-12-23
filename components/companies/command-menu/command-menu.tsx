@@ -192,8 +192,8 @@ export default function CommandMenu({ multi }: { multi: boolean }) {
     if (creating.current) return;
     creating.current = true;
     void createNote({ title: trimmed }).then((page) => {
-      creating.current = false;
       if (page) go(() => navigateDocs(pageHref(page.id)));
+      else creating.current = false;
     });
   }
 
@@ -220,6 +220,7 @@ export default function CommandMenu({ multi }: { multi: boolean }) {
         if (actionRan.current) event.preventDefault();
         actionRan.current = false;
         queued.current = null;
+        creating.current = false;
         setQuery("");
         setRemote(null);
         setNotes(null);
@@ -231,6 +232,10 @@ export default function CommandMenu({ multi }: { multi: boolean }) {
         value={selected}
         onValueChange={setSelected}
         onKeyDown={(event) => {
+          if (!open) {
+            event.preventDefault();
+            return;
+          }
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Tab" && !event.shiftKey && selected === TYPED_TASK && create.task) {
             event.preventDefault();

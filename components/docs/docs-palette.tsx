@@ -196,8 +196,8 @@ export default function DocsPaletteGroups({
     if (creating.current) return;
     creating.current = true;
     const page = await createNote(title ? { title } : {});
-    creating.current = false;
     if (page) go(pageHref(page.id));
+    else creating.current = false;
   }
 
   if (!trimmed) {
