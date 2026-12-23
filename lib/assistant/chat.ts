@@ -40,18 +40,21 @@ import { listMcpServers } from "@/lib/mcp/servers";
 import { brandOrEmpty } from "@/lib/crm/brand";
 import type { DocApproval } from "@/lib/assistant/docs";
 import type { DocDiffLine } from "@/lib/docs/types";
-import { DECLINED_FOR_MESSAGE, type CompanionImage, type CompanionSteer, type Effort } from "@/companion/src/protocol";
+import { BACKGROUND_AGENT_VERSION, DECLINED_FOR_MESSAGE, type BackgroundTask, type BackgroundWork, type CompanionImage, type CompanionPoll, type CompanionSteer, type Effort } from "@/companion/src/protocol";
+import { versionBefore } from "@/companion/src/release";
 import {
   ORBIT_NOTICE_MODEL,
   cancelCompanionJob,
   cancelConversationJobs,
   companionBusy,
+  companionInterruptAt,
   companionJobConversation,
   companionWorking,
   enqueueCompanionJob,
   expireAgentCards,
   expireStaleConversationJobs,
   failureReply,
+  lockConversation,
   STOPPED_SINCE_MESSAGE,
   StoppedConversation,
   readCompanionJob,
@@ -65,7 +68,7 @@ import {
   listCompanions,
   type AuthenticatedCompanion,
 } from "@/lib/companion/pairing";
-import { answerAgentCard, declineAgentCards, stepLabel, type AgentAnswer, type AgentCard } from "@/lib/assistant/agent";
+import { answerAgentCard, declineAgentCards, declinePendingCardsInDb, stepLabel, type AgentAnswer, type AgentCard } from "@/lib/assistant/agent";
 import { userLinks } from "@/lib/assistant/links";
 import { aboutYouSection, getColleagues, getPersonalContext } from "@/lib/crm/personal-context";
 import { memoryBriefing } from "@/lib/learning/memories";
@@ -139,6 +142,7 @@ export type DisplayMessage = {
   files: ChatFile[];
   createdAt: string;
   waiting?: boolean;
+  seen?: boolean;
   suggestsTasks?: boolean;
   suggestsDrafts?: boolean;
   suggestsClosing?: boolean;
@@ -154,7 +158,8 @@ export type AssistantEvent =
   | { type: "ping" }
   | { type: "waiting"; message: string }
   | { type: "draft"; text: string }
-  | { type: "steered"; ids: string[] }
+  | { type: "steered"; ids: string[]; seen?: boolean }
+  | { type: "background"; background: BackgroundWork | null }
   | { type: "error"; message: string };
 
 type Emit = (event: AssistantEvent) => void;
@@ -234,6 +239,7 @@ function display(row: MessageRow): DisplayMessage {
     files: row.files ?? [],
     createdAt: iso(row.created_at) ?? new Date().toISOString(),
     ...(row.steering === "waiting" ? { waiting: true } : {}),
+    ...(row.steering === "folded" ? { seen: true } : {}),
     ...(row.role === "assistant" && row.model === BRIEF_MESSAGE_MODEL && suggestsTasks(row.content) ? { suggestsTasks: true } : {}),
     ...(row.role === "assistant" && row.model === BRIEF_MESSAGE_MODEL && suggestsClosing(row.content) ? { suggestsClosing: true } : {}),
     ...(row.role === "assistant" && row.model === BRIEF_MESSAGE_MODEL && suggestsDrafts(row.content) ? { suggestsDrafts: true } : {}),
@@ -371,11 +377,11 @@ async function settleStuckActions(actor: UserActor, rows: MessageRow[]) {
 
 export type WorkingStep = { id: string; label: string; status: "running" | "done" };
 
-export type Working = { where: "mac" | "orbit"; steps: number; current: string | null; since: string; recent?: WorkingStep[] };
+export type Working = { where: "mac" | "orbit"; steps: number; current: string | null; since: string; recent?: WorkingStep[]; background?: BackgroundTask[]; replying?: boolean };
 
 const RECENT_STEPS = 50;
 
-type JobProgress = { status: string; created_at: Date; claimed_at: Date | null; events: { id: string; label: string; status: string }[] };
+type JobProgress = { status: string; created_at: Date; claimed_at: Date | null; events: { id: string; label: string; status: string }[]; background: BackgroundWork | null };
 
 export function anchorOf<T extends { role: string; steering?: Steering | null }>(rows: readonly T[]) {
   return rows.filter((row) => row.role === "user" && !row.steering).at(-1) ?? rows.filter((row) => row.role === "user").at(-1);
@@ -390,7 +396,8 @@ function workingState(all: MessageRow[], conversation: ConversationRow, job: Job
     const latest = new Map<string, WorkingStep>();
     for (const event of job.events) if (!latest.has(event.id)) latest.set(event.id, { id: event.id, label: event.label, status: done.has(event.id) ? "done" : "running" });
     const recent = [...latest.values()].slice(-RECENT_STEPS);
-    return { where: "mac", steps: done.size, current: running?.label ?? null, since: new Date(job.claimed_at ?? job.created_at).toISOString(), recent };
+    const background = job.status === "running" && job.background ? { background: job.background.tasks, replying: job.background.replying } : {};
+    return { where: "mac", steps: done.size, current: running?.label ?? null, since: new Date(job.claimed_at ?? job.created_at).toISOString(), recent, ...background };
   }
   if (!conversation.turn_until || new Date(conversation.turn_until).getTime() <= Date.now()) return null;
   const since = anchorOf(rows)?.created_at ?? conversation.updated_at;
@@ -408,7 +415,7 @@ export async function getConversation(actor: UserActor, id: string) {
     const conversation = await readChat(db, actor, id);
     const messages = await readMessages(db, id);
     const job = await db.query<JobProgress>(
-      `select status, created_at, claimed_at, events from crm.ai_companion_jobs
+      `select status, created_at, claimed_at, events, background from crm.ai_companion_jobs
        where conversation_id = $1 and status in ('queued', 'running') order by created_at desc limit 1`,
       [id],
     );
@@ -809,6 +816,11 @@ export async function companionSteers(auth: AuthenticatedCompanion, jobId: strin
   return steers;
 }
 
+export async function companionPoll(auth: AuthenticatedCompanion, jobId: string, fetchImpl: typeof fetch = fetch): Promise<CompanionPoll> {
+  const messages = await companionSteers(auth, jobId, fetchImpl);
+  return { messages, interruptAt: await companionInterruptAt(auth, jobId) };
+}
+
 export async function isBriefConversation(actor: UserActor, conversationId: string) {
   return withActor(actor, async (db) => {
     const result = await db.query("select 1 from crm.assistant_messages where conversation_id = $1 and model = $2 limit 1", [
@@ -955,7 +967,7 @@ async function followCompanionJob(
       if (row.role === "user") {
         if (row.steering === "folded" && !folded.has(row.id)) {
           folded.add(row.id);
-          emit({ type: "steered", ids: [row.id] });
+          emit({ type: "steered", ids: [row.id], seen: true });
         }
         continue;
       }
@@ -973,6 +985,7 @@ async function followCompanionJob(
   let seen = 0;
   let draft: string | null = null;
   let queuedNotice = false;
+  let background = "null";
   while (Date.now() < deadline - 5_000) {
     if (signal?.aborted) {
       await cancelCompanionJob(actor, jobId);
@@ -985,6 +998,11 @@ async function followCompanionJob(
     if (job.status === "running" && job.draft && job.draft !== draft) {
       draft = job.draft;
       emit({ type: "draft", text: withoutMarkers(job.draft) });
+    }
+    const shownBackground = JSON.stringify(job.background ?? null);
+    if (shownBackground !== background) {
+      background = shownBackground;
+      emit({ type: "background", background: job.background ?? null });
     }
     await sync();
     if (job.status === "done" || job.status === "failed" || job.status === "cancelled") {
@@ -1089,6 +1107,30 @@ export async function stopConversation(actor: UserActor, id: string) {
   });
 }
 
+export const STOPPED_REPLY = "The user stopped this reply.";
+
+export async function stopReply(actor: UserActor, id: string) {
+  const interrupted = await withActor(actor, async (db) => {
+    await readChat(db, actor, id);
+    await lockConversation(db, id);
+    const found = await db.query<{ id: string; version: string | null }>(
+      `select j.id, c.version from crm.ai_companion_jobs j
+       left join crm.ai_companions c on c.id = j.companion_id
+       where j.conversation_id = $1 and j.user_id = $2 and j.status = 'running' and j.finished_at is null
+         and coalesce(j.request ->> 'provider', 'claude') = 'claude'
+       order by j.created_at desc limit 1`,
+      [id, actor.userId],
+    );
+    const job = found.rows[0];
+    if (!job || versionBefore(job.version, BACKGROUND_AGENT_VERSION)) return false;
+    await db.query("update crm.ai_companion_jobs set interrupt_at = clock_timestamp() where id = $1", [job.id]);
+    await declinePendingCardsInDb(db, id, job.id, STOPPED_REPLY, { mainOnly: true });
+    return true;
+  });
+  if (!interrupted) await stopConversation(actor, id);
+  return { everything: !interrupted };
+}
+
 async function runLoop(actor: UserActor, conversation: ConversationRow, emit: Emit, options: TurnOptions) {
   const baseline = await turnMarker(actor, conversation.id).catch(() => null);
   if (baseline?.stopped) return false;
@@ -1128,7 +1170,7 @@ async function runAgentTurn(actor: UserActor, conversation: ConversationRow, emi
   if (!options.headless && options.runner) {
     const ids = await takeWaiting(actor, conversation.id, "folded", { runner: options.runner });
     if (!ids) return;
-    if (ids.length > 0) emit({ type: "steered", ids });
+    if (ids.length > 0) emit({ type: "steered", ids, seen: true });
   }
   await runCompanionTurn(actor, conversation, provider, chosen.apiModel, emit, options.deadline, options.signal, options.headless, options.fetchImpl, options.detach);
 }

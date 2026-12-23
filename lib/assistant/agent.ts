@@ -1,4 +1,7 @@
 import {
+  BACKGROUND_STATUS_MAX,
+  BACKGROUND_TASKS_MAX,
+  BACKGROUND_TEXT_MAX,
   CHECK_IN_TOOL,
   DECLINED,
   EXPIRED,
@@ -6,6 +9,7 @@ import {
   QUESTION_TOOLS,
   claudeGrants,
   type AgentProvider,
+  type BackgroundTask,
   type CompanionDecision,
   type CompanionImage,
   type CompanionInput,
@@ -380,6 +384,13 @@ async function applyPost(db: Db, actor: UserActor, job: { id: string; provider: 
     if (folded.rows[0]) await raiseWatermark(db, conversationId, folded.rows[0].position);
     return;
   }
+  if (post.kind === "background") {
+    await db.query("update crm.ai_companion_jobs set background = $2::jsonb where id = $1", [
+      jobId,
+      post.tasks.length > 0 || !post.replying ? JSON.stringify({ tasks: post.tasks, replying: post.replying }) : null,
+    ]);
+    return;
+  }
   if (post.kind === "step") {
     const key = `msg:${post.key}`;
     const calls = toolCallsOf(post.calls);
@@ -453,6 +464,39 @@ function record(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function oneLine(value: unknown, max: number) {
+  if (typeof value !== "string") return "";
+  const points = Array.from(value.replace(LONE_SURROGATE, "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim());
+  return points.length > max ? `${points.slice(0, max - 1).join("").trimEnd()}…` : points.join("");
+}
+
+const TASK_TYPES: ReadonlySet<unknown> = new Set<BackgroundTask["type"]>(["agent", "command", "other"]);
+const STEPS_MAX = 1_000_000;
+
+export function readBackgroundTasks(value: unknown, now = Date.now()): BackgroundTask[] {
+  const seen = new Set<string>();
+  return (Array.isArray(value) ? value : []).slice(0, BACKGROUND_TASKS_MAX).flatMap((raw): BackgroundTask[] => {
+    const task = record(raw);
+    if (typeof task.id !== "string" || !task.id.trim() || task.id.length > 200 || new RegExp(LONE_SURROGATE.source).test(task.id) || seen.has(task.id)) return [];
+    const parsed = typeof task.startedAt === "string" && task.startedAt.length <= 40 ? Date.parse(task.startedAt) : Number.NaN;
+    const started = Number.isFinite(parsed) ? parsed : now;
+    seen.add(task.id);
+    const steps = typeof task.steps === "number" && Number.isInteger(task.steps) && task.steps >= 0 ? Math.min(task.steps, STEPS_MAX) : null;
+    return [
+      {
+        id: task.id,
+        type: TASK_TYPES.has(task.type) ? (task.type as BackgroundTask["type"]) : "other",
+        description: oneLine(task.description, BACKGROUND_TEXT_MAX),
+        status: oneLine(task.status, BACKGROUND_STATUS_MAX) || null,
+        steps,
+        startedAt: new Date(Math.min(started, now)).toISOString(),
+      },
+    ];
+  });
+}
+
 export function readCompanionPosts(body: Record<string, unknown>): CompanionPost[] {
   const list = Array.isArray(body.posts) ? body.posts : [];
   return list.slice(0, MAX_POSTS).flatMap((raw): CompanionPost[] => {
@@ -472,6 +516,7 @@ export function readCompanionPosts(body: Record<string, unknown>): CompanionPost
       ];
     }
     if (post.kind === "steered" && typeof post.id === "string" && isUuid(post.id)) return [{ seq, kind: "steered", id: post.id }];
+    if (post.kind === "background" && Array.isArray(post.tasks)) return [{ seq, kind: "background", tasks: readBackgroundTasks(post.tasks), replying: post.replying === true }];
     if (post.kind === "step" && typeof post.key === "string" && post.key) {
       const calls = (Array.isArray(post.calls) ? post.calls : []).slice(0, 200).flatMap((entry) => {
         const call = record(entry);
@@ -1114,7 +1159,7 @@ export async function answerAgentCard(
   });
 }
 
-export async function declinePendingCardsInDb(db: Db, conversationId: string, jobId: string, message: string) {
+export async function declinePendingCardsInDb(db: Db, conversationId: string, jobId: string, message: string, options: { mainOnly?: boolean } = {}) {
   const found = await db.query<{ id: string; actions: AssistantAction[] }>(
     `select id, actions from crm.assistant_messages
      where conversation_id = $1 and actions @> '[{"status":"pending"}]'::jsonb
@@ -1125,7 +1170,7 @@ export async function declinePendingCardsInDb(db: Db, conversationId: string, jo
   const decision: CompanionDecision = { behavior: "deny", message };
   for (const row of found.rows) {
     for (const card of row.actions) {
-      if (!card.agent || card.status !== "pending" || card.agent.jobId !== jobId) continue;
+      if (!card.agent || card.status !== "pending" || card.agent.jobId !== jobId || (options.mainOnly && card.agent.subagent)) continue;
       await patchCard(db, row.id, card.id, { status: "declined", agent: { decision, decidedAt: new Date().toISOString() } });
       declined.push(card);
     }

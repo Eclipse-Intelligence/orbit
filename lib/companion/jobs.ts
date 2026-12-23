@@ -1,4 +1,4 @@
-import { EXPIRED, STOPPED_ON_MAC, TASK_RUN_AGENT_VERSION, type AgentProvider, type CompanionEnding, type CompanionJob, type CompanionRequest, type CompanionSource, type CompanionToolResult, type GrantedPermission } from "@/companion/src/protocol";
+import { EXPIRED, STOPPED_ON_MAC, TASK_RUN_AGENT_VERSION, failureReply, type AgentProvider, type BackgroundWork, type CompanionEnding, type CompanionJob, type CompanionRequest, type CompanionSource, type CompanionToolResult, type GrantedPermission } from "@/companion/src/protocol";
 import { findTool, isWriteCall, runTool, toolJson } from "@/lib/assistant/tools";
 import { untrustedToken } from "@/lib/assistant/untrusted";
 import { notifyTaskRunEndedLater, refusedInTaskRun } from "@/lib/assistant/task-run-guard";
@@ -23,10 +23,7 @@ const KEEP_FINISHED = "1 day";
 export const CUT_OFF_REPLY = "The answer was cut off. Ask me to continue.";
 export const ORBIT_NOTICE_MODEL = "orbit-notice";
 
-export function failureReply(message: string) {
-  const reason = message.trim();
-  return `Couldn't finish: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Say "try again".`;
-}
+export { failureReply };
 
 export const EXPIRED_MESSAGE = "Orbit Agent on your Mac didn't respond. Say \"try again\".";
 export const LOST_MESSAGE = "Orbit Agent on your Mac stopped. Check it's running, then say \"try again\".";
@@ -42,6 +39,7 @@ type JobState = {
   result: { messageIds: string[] } | null;
   error: string | null;
   draft: string | null;
+  background: BackgroundWork | null;
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -95,7 +93,7 @@ type EndedRow = { id: string; conversation_id: string; workspace_id: string; tas
 
 export const TASK_RUNS_AT_ONCE = 3;
 
-export const REQUEUE = "status = 'queued', requeued_at = now(), queued_at = now(), post_seq = 0, draft = null";
+export const REQUEUE = "status = 'queued', requeued_at = now(), queued_at = now(), post_seq = 0, draft = null, background = null, interrupt_at = null";
 
 const REQUEUE_ELSEWHERE = `${REQUEUE}, companion_id = null`;
 
@@ -266,7 +264,7 @@ export async function insertCompanionJob(db: Db, actor: UserActor, conversationI
 export async function readCompanionJob(actor: UserActor, jobId: string): Promise<JobState> {
   return withActor(actor, async (db) => {
     const result = await db.query<JobState>(
-      "select status, events, result, error, draft from crm.ai_companion_jobs where id = $1 and user_id = $2",
+      "select status, events, result, error, draft, case when status = 'running' then background end as background from crm.ai_companion_jobs where id = $1 and user_id = $2",
       [jobId, actor.userId],
     );
     if (!result.rows[0]) throw notFound("request");
@@ -382,7 +380,7 @@ async function claim(auth: AuthenticatedCompanion): Promise<CompanionJob | null>
     await lockConversation(db, pick.conversation_id);
     const result = await db.query<{ id: string; conversation_id: string; request: Omit<CompanionRequest, "granted">; session_id: string | null; session_pending: boolean; granted: unknown; clears: boolean; task_run: boolean }>(
       `with claimed as (
-         update crm.ai_companion_jobs j set status = 'running', companion_id = $2, claimed_at = now()
+         update crm.ai_companion_jobs j set status = 'running', companion_id = $2, claimed_at = now(), background = null, interrupt_at = null
          where j.id = $4 and ((${REHANDED}) or (${CLAIMABLE}) or (${TASK_CLAIMABLE}))
          returning j.id, j.conversation_id, j.request - 'switches' as request, j.agent_mail_id, j.task_run
        )
@@ -608,6 +606,18 @@ export async function saveCompanionDraft(auth: AuthenticatedCompanion, jobId: st
   await withActor(auth.actor, (db) =>
     db.query("update crm.ai_companion_jobs set draft = $2, updated_at = now() where id = $1 and status = 'running'", [jobId, draft || null]),
   );
+}
+
+export async function companionInterruptAt(auth: AuthenticatedCompanion, jobId: string) {
+  await runningJob(auth, jobId);
+  const found = await withActor(auth.actor, (db) =>
+    db.query<{ interrupt_at: Date | null }>(
+      "select interrupt_at from crm.ai_companion_jobs where id = $1 and user_id = $2 and interrupt_at > coalesce(claimed_at, '-infinity'::timestamptz)",
+      [jobId, auth.actor.userId],
+    ),
+  );
+  const at = found.rows[0]?.interrupt_at;
+  return at ? new Date(at).toISOString() : null;
 }
 
 export async function checkCompanionJob(auth: AuthenticatedCompanion, jobId: string) {

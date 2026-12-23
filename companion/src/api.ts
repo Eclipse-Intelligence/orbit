@@ -6,8 +6,8 @@ import {
   type CompanionInput,
   type CompanionJob,
   type CompanionPermission,
+  type CompanionPoll,
   type CompanionPost,
-  type CompanionSteer,
   type CompanionToolResult,
   type CompanionWait,
   type PairResponse,
@@ -70,7 +70,7 @@ export function createApi(baseUrl: string, token: string | null, fetchImpl: type
     fail: (jobId: string, error: string, timeoutMs?: number) => call<{ ok: true }>(`${job(jobId)}/fail`, { body: { error }, timeoutMs }),
     draft: (jobId: string, text: string) => call<{ ok: true }>(`${job(jobId)}/draft`, { body: { text }, timeoutMs: 15_000 }),
     heartbeat: (jobId: string) => call<{ ok: true }>(`${job(jobId)}/heartbeat`, { body: {}, timeoutMs: 20_000 }),
-    messages: (jobId: string) => call<{ messages: CompanionSteer[] }>(`${job(jobId)}/messages`, { body: {}, timeoutMs: 15_000 }),
+    messages: (jobId: string) => call<CompanionPoll>(`${job(jobId)}/messages`, { body: {}, timeoutMs: 15_000 }),
   };
 }
 

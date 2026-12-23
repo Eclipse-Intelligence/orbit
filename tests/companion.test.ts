@@ -39,7 +39,7 @@ import { launchPath, launchPlist, strayAgents } from "@/companion/src/launch";
 import { keepSessions, sessionFileExists } from "@/companion/src/config";
 import { imageBlock, savedFile } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
-import { READ_ONLY_COMMANDS, READ_ONLY_TOOLS, cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
+import { CLAUDE_WORK_NOTE, READ_ONLY_COMMANDS, READ_ONLY_TOOLS, cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
 import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, CLOCK_TICK_MAX_MS, TIMER_MAX_MS, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock } from "@/companion/src/check-in";
 
@@ -1204,7 +1204,7 @@ describe("Orbit Agent session runner", () => {
     assert.deepEqual(api.opened, [true]);
     assert.equal(options.model, "claude-opus-5-5");
     assert.equal(options.effort, "high");
-    assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: "Be Orbit." });
+    assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: `Be Orbit.${CLAUDE_WORK_NOTE}` });
     assert.equal(options.resume, "sess-1");
     assert.equal(options.cwd, folder);
     assert.equal(options.settingSources, undefined);
@@ -1217,7 +1217,7 @@ describe("Orbit Agent session runner", () => {
     assert.deepEqual(options.disallowedTools, ["WebSearch"]);
     assert.equal(typeof options.canUseTool, "function");
     assert.deepEqual(seen.server!.tools, [{ name: "create_task", permission_policy: "always_ask" }]);
-    assert.deepEqual(options.env, { PATH: "/usr/bin", HOME: "/Users/mark", CLAUDE_CONFIG_DIR: "/Users/mark/.config/orbit-agent/claude" });
+    assert.deepEqual(options.env, { PATH: "/usr/bin", HOME: "/Users/mark", CLAUDE_CONFIG_DIR: "/Users/mark/.config/orbit-agent/claude", CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" });
     assert.ok(!("MAX_MCP_OUTPUT_TOKENS" in (options.env as Record<string, string>)));
     assert.deepEqual(cleanEnv({ ANTHROPIC_API_KEY: "x", KEEP: "y" }), { KEEP: "y" });
   });

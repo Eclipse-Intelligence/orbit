@@ -223,6 +223,7 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
   heartbeat();
   const drafts = createDrafts({ send: (text) => api.draft(job.id, text).catch(cancelled), everyMs: DRAFT_EVERY_MS, stopped: () => cancel.signal.aborted });
   let steering = true;
+  let interruptAt: string | null = null;
   let finish = () => {};
   const done = new Promise<void>((resolve) => {
     finish = resolve;
@@ -246,13 +247,16 @@ async function handle(api: Api, job: CompanionJob, chats: string) {
       steers: async () => {
         if (!steering || cancel.signal.aborted) return [];
         try {
-          return (await api.messages(job.id)).messages;
+          const poll = await api.messages(job.id);
+          if (typeof poll.interruptAt === "string") interruptAt = poll.interruptAt;
+          return poll.messages;
         } catch (error) {
           if (error instanceof ApiError && error.status === 404) steering = false;
           cancelled(error);
           return [];
         }
       },
+      interruptAt: () => interruptAt,
     };
     const shared = {
       folder,
