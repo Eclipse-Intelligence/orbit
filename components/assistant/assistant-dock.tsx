@@ -1346,6 +1346,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       ...current,
       { id: local, role: "user", content: message, tools: [], actions: [], sources: [], files: entry.files, createdAt: new Date().toISOString(), waiting: true },
     ]);
+    setBackground((value) => (value && !value.replying ? { ...value, replying: true } : value));
     const body = { conversationId: id, message, files: entry.files.map((file) => file.id), page: pageSnapshot(), steer: true };
     const dropLocal = () => setMessages((current) => current.filter((item) => item.id !== local));
     steerQueue.current = steerQueue.current.then(
