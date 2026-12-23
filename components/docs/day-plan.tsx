@@ -280,14 +280,16 @@ export default function DayPlan({ day, showTasks, active, aside }: { day: string
     setPlan((current) => current && movedLocally(current, new Set(ids), day, to));
     const asked = write(() => moveTasksToDayAction(ids, to));
     const work = asked.then((result) => (result && !result.error && "moved" in result ? result.moved : []));
-    setToast({ id: Date.now(), text: movedText(ids.length, to, today), undo: () => void undoMove(work) });
+    const id = Date.now();
+    const drop = () => setToast((current) => (current?.id === id ? null : current));
+    setToast({ id, text: movedText(ids.length, to, today), undo: () => void undoMove(work) });
     const result = await asked;
     if (!result || "error" in result) {
-      setToast(null);
+      drop();
       setError((result && "error" in result && result.error) || MOVE_FAILED);
       return;
     }
-    if (result.moved.length === 0) setToast(null);
+    if (result.moved.length === 0) drop();
     if (result.failed === 0) return;
     setError(result.reason ?? `Couldn't move ${result.failed === 1 ? "1 task" : `${result.failed} tasks`}. Try again.`);
   }

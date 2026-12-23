@@ -28,7 +28,7 @@ export async function parkTask(actor: UserActor, id: string, input: { day: strin
     if (!task || task.archivedAt || task.workspaceId !== actor.workspaceId) throw notFound("task");
     if (task.completedAt) throw new CrmError("invalid_input", "This task is done. Reopen it first.", 400);
     const watching = canWatchReplies(task, actor.userId);
-    const onReply = input.onReply === true && (watching || task.backOnReply);
+    const onReply = watching ? input.onReply === true : task.backOnReply;
     const bringBack = { day: input.day, onReply, wasParked: isParked(task) };
     const { changed } = await updateTaskInDb(
       db,

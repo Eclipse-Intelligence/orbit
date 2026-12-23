@@ -133,7 +133,7 @@ export function BringBackChips({ task, viewerId, now, canChange, onPark }: { tas
           variant="chip"
           size="none"
           aria-pressed={task.backOnReply}
-          disabled={!canChange}
+          disabled={!canChange || !canWatchReplies(task, viewerId)}
           onClick={() => onPark({ day, onReply: !task.backOnReply })}
           className={cn(TASK_CHIP, "hit disabled:opacity-100", !task.backOnReply && "text-subtle bg-transparent")}
         >
