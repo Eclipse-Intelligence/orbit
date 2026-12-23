@@ -387,7 +387,7 @@ async function applyPost(db: Db, actor: UserActor, job: { id: string; provider: 
   if (post.kind === "background") {
     await db.query("update crm.ai_companion_jobs set background = $2::jsonb where id = $1", [
       jobId,
-      post.tasks.length > 0 ? JSON.stringify({ tasks: post.tasks, replying: post.replying }) : null,
+      post.tasks.length > 0 || !post.replying ? JSON.stringify({ tasks: post.tasks, replying: post.replying }) : null,
     ]);
     return;
   }
@@ -464,10 +464,12 @@ function record(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
 function oneLine(value: unknown, max: number) {
   if (typeof value !== "string") return "";
-  const clean = value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
-  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
+  const points = Array.from(value.replace(LONE_SURROGATE, "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim());
+  return points.length > max ? `${points.slice(0, max - 1).join("").trimEnd()}…` : points.join("");
 }
 
 const TASK_TYPES: ReadonlySet<unknown> = new Set<BackgroundTask["type"]>(["agent", "command", "other"]);
@@ -477,9 +479,9 @@ export function readBackgroundTasks(value: unknown, now = Date.now()): Backgroun
   const seen = new Set<string>();
   return (Array.isArray(value) ? value : []).slice(0, BACKGROUND_TASKS_MAX).flatMap((raw): BackgroundTask[] => {
     const task = record(raw);
-    if (typeof task.id !== "string" || !task.id.trim() || task.id.length > 200 || seen.has(task.id)) return [];
-    const started = typeof task.startedAt === "string" && task.startedAt.length <= 40 ? Date.parse(task.startedAt) : Number.NaN;
-    if (!Number.isFinite(started)) return [];
+    if (typeof task.id !== "string" || !task.id.trim() || task.id.length > 200 || new RegExp(LONE_SURROGATE.source).test(task.id) || seen.has(task.id)) return [];
+    const parsed = typeof task.startedAt === "string" && task.startedAt.length <= 40 ? Date.parse(task.startedAt) : Number.NaN;
+    const started = Number.isFinite(parsed) ? parsed : now;
     seen.add(task.id);
     const steps = typeof task.steps === "number" && Number.isInteger(task.steps) && task.steps >= 0 ? Math.min(task.steps, STEPS_MAX) : null;
     return [

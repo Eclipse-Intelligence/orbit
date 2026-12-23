@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { lastLine, taskType } from "@/companion/src/background";
+import { clip, createBackground, lastLine, taskType } from "@/companion/src/background";
 import { BACKGROUND_STATUS_MAX, BACKGROUND_TASKS_MAX, BACKGROUND_TEXT_MAX, type BackgroundWork, type CompanionInput, type CompanionJob, type CompanionPost } from "@/companion/src/protocol";
 import { CLAUDE_WORK_NOTE, runSession, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { listActiveChats } from "@/lib/assistant/active";
 import { readBackgroundTasks, readCompanionPosts } from "@/lib/assistant/agent";
 import { STOPPED_REPLY, companionPoll, getConversation, stopReply } from "@/lib/assistant/chat";
 import type { UserActor } from "@/lib/crm/types";
+import { REQUEUE } from "@/lib/companion/jobs";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { createUser, resetDatabase, useServerlessPool } from "./helpers";
 import { pairMac, runningJob } from "./agent-helpers";
@@ -118,6 +119,8 @@ describe("Background work in an Orbit Agent session", () => {
         { replying: true, tasks: [{ id: "t1", type: "agent", description: "Fix helmet, ear cups and glasses", status: "Rebuilding the far side of the helmet", steps: 41 }] },
         { replying: false, tasks: [{ id: "t1", type: "agent", description: "Fix helmet, ear cups and glasses", status: "Rebuilding the far side of the helmet", steps: 41 }] },
         { replying: false, tasks: [] },
+        { replying: true, tasks: [] },
+        { replying: false, tasks: [] },
       ],
     );
     assert.deepEqual(
@@ -215,12 +218,14 @@ describe("Background work in an Orbit Agent session", () => {
   it("stops only the reply when Orbit asks, once per request, and keeps the helper running", async () => {
     let interruptAt: string | null = null;
     let interrupts = 0;
+    let polls = 0;
     let closedAtEnd = false;
     const { sdk } = fakeSdk(
       async function* (prompt) {
         await prompt.next();
         yield changed([{ task_id: "t1", task_type: "local_agent", description: "Fix the tongue" }]);
         yield reply("m1", "Starting on");
+        await until(() => polls > 0, "the first poll");
         interruptAt = "2026-12-23T10:00:00.000Z";
         await until(() => interrupts === 1, "the interrupt");
         yield frame({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Interrupted"], usage: {}, user_message_uuids: [] });
@@ -240,12 +245,284 @@ describe("Background work in an Orbit Agent session", () => {
       },
     );
     const api = fakeApi();
-    api.steers = async () => [];
+    api.steers = async () => {
+      polls += 1;
+      return [];
+    };
     api.interruptAt = () => interruptAt;
     const ending = await runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, steerEveryMs: 10, backgroundPostMs: 0, settleMs: 30 });
     assert.equal(interrupts, 1);
     assert.equal(closedAtEnd, true);
     assert.equal(ending.cutOff, false);
+  });
+
+  function interruptible(interruptAt: () => string | null, script: (prompt: AsyncIterator<unknown>, state: { polls: number; interrupts: number }) => AsyncGenerator<SDKMessage>) {
+    const state = { polls: 0, interrupts: 0 };
+    const { sdk } = fakeSdk((prompt) => script(prompt, state), {
+      interrupt: async () => {
+        state.interrupts += 1;
+        return undefined;
+      },
+    });
+    const api = fakeApi();
+    api.steers = async () => {
+      state.polls += 1;
+      return [];
+    };
+    api.interruptAt = interruptAt;
+    return { sdk, api, state };
+  }
+
+  it("ends without a failure when the last turn was the one stopped", async () => {
+    let asked: string | null = null;
+    const { sdk, api, state } = interruptible(
+      () => asked,
+      async function* (prompt, seen) {
+        await prompt.next();
+        yield reply("m1", "Starting on");
+        await until(() => seen.polls > 0, "the first poll");
+        asked = "2026-12-23T10:00:00.000Z";
+        await until(() => seen.interrupts === 1, "the interrupt");
+        yield frame({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Interrupted"], usage: {}, user_message_uuids: [] });
+        assert.equal((await prompt.next()).done, true);
+      },
+    );
+    const ending = await runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, steerEveryMs: 10 });
+    assert.equal(state.interrupts, 1);
+    assert.equal(ending.cutOff, false);
+    assert.ok(!api.posts.some((post) => post.kind === "step" && post.text.startsWith("Couldn't finish")));
+  });
+
+  it("never acts on a Stop reply the session didn't see arrive, from before it started", async () => {
+    const { sdk, api, state } = interruptible(
+      () => "2026-12-20T10:00:00.000Z",
+      async function* (prompt, seen) {
+        await prompt.next();
+        yield reply("m1", "Working on it");
+        await until(() => seen.polls >= 3, "a few polls");
+        yield reply("m2", "Done.");
+        yield done(["m-1"]);
+        assert.equal((await prompt.next()).done, true);
+      },
+    );
+    await runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, steerEveryMs: 10 });
+    assert.equal(state.interrupts, 0);
+    assert.deepEqual(
+      api.posts.filter((post) => post.kind === "step").map((post) => post.kind === "step" && post.text),
+      ["Working on it", "Done."],
+    );
+  });
+
+  it("ignores a Stop reply while no turn runs, and the helper keeps going", async () => {
+    let asked: string | null = null;
+    let closedAtEnd = false;
+    const { sdk, api, state } = interruptible(
+      () => asked,
+      async function* (prompt, seen) {
+        await prompt.next();
+        yield changed([{ task_id: "t1", task_type: "local_agent", description: "Fix the wings" }]);
+        yield reply("m1", "On it.");
+        yield done(["m-1"]);
+        const next = prompt.next();
+        await until(() => seen.polls > 0, "the first poll");
+        asked = "2026-12-23T10:00:00.000Z";
+        const polled = seen.polls;
+        await until(() => seen.polls > polled + 2, "polls after the request");
+        assert.equal(seen.interrupts, 0);
+        assert.equal(await stillOpen(next), true);
+        yield changed([]);
+        yield reply("m2", "Wings fixed.");
+        yield done();
+        closedAtEnd = (await next).done === true;
+      },
+    );
+    await runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, steerEveryMs: 10, backgroundPostMs: 0, settleMs: 30 });
+    assert.equal(state.interrupts, 0);
+    assert.equal(closedAtEnd, true);
+  });
+
+  it("answers a message sent after the reply while a helper still runs", async () => {
+    let serve = false;
+    let closedAtEnd = false;
+    const { sdk } = fakeSdk(async function* (prompt) {
+      await prompt.next();
+      yield changed([{ task_id: "t1", task_type: "local_agent", description: "Fix the wings" }]);
+      yield reply("m1", "On it.");
+      yield done(["m-1"]);
+      serve = true;
+      const steer = await prompt.next();
+      assert.equal((steer.value as { uuid: string }).uuid, "steer-1");
+      yield frame({ type: "command_lifecycle", command_uuid: "steer-1", state: "started" });
+      yield reply("m2", "Left wing done, right wing next.");
+      yield done(["steer-1"]);
+      const next = prompt.next();
+      assert.equal(await stillOpen(next), true, "still open for the helper");
+      yield changed([]);
+      yield reply("m3", "Both wings fixed.");
+      yield done();
+      closedAtEnd = (await next).done === true;
+    });
+    const api = fakeApi();
+    let served = false;
+    api.steers = async () => {
+      if (!serve || served) return [];
+      served = true;
+      return [{ id: "steer-1", text: "How are the wings?", images: [], composed: true }];
+    };
+    await runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, steerEveryMs: 10, backgroundPostMs: 0, settleMs: 30 });
+    assert.equal(closedAtEnd, true);
+    assert.ok(api.posts.some((post) => post.kind === "steered" && post.id === "steer-1"));
+    assert.deepEqual(
+      api.posts.filter((post) => post.kind === "step").map((post) => post.kind === "step" && post.text),
+      ["On it.", "Left wing done, right wing next.", "Both wings fixed."],
+    );
+  });
+
+  it("keeps the input open while Claude Code says a turn is running, and closes it as soon as the session is idle", async () => {
+    let closedAtEnd = false;
+    const { sdk } = fakeSdk(async function* (prompt) {
+      await prompt.next();
+      yield changed([{ task_id: "t1", task_type: "local_agent", description: "Fix the eyes" }]);
+      yield done(["m-1"]);
+      const next = prompt.next();
+      yield frame({ type: "system", subtype: "session_state_changed", state: "running" });
+      yield changed([]);
+      await sleep(80);
+      assert.equal(await stillOpen(next), true, "a running turn holds the input past the settle time");
+      yield reply("m2", "The eyes are fixed.");
+      yield done();
+      yield frame({ type: "system", subtype: "session_state_changed", state: "idle" });
+      closedAtEnd = (await Promise.race([next.then((value) => value.done === true), sleep(200).then(() => false)])) === true;
+    });
+    const api = fakeApi();
+    await runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, backgroundPostMs: 0, settleMs: 40 });
+    assert.equal(closedAtEnd, true, "idle closes the input");
+  });
+
+  it("posts a later turn's failure as a line in the chat and completes, with usage summed across turns", async () => {
+    const { sdk } = fakeSdk(async function* (prompt) {
+      await prompt.next();
+      yield changed([{ task_id: "t1", task_type: "local_agent", description: "Fix the legs" }]);
+      yield reply("m1", "On it.");
+      yield frame({ type: "result", subtype: "success", is_error: false, result: "", usage: { input_tokens: 10, output_tokens: 5 }, user_message_uuids: ["m-1"], queued_turn_count: 0 });
+      yield changed([]);
+      yield frame({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["The API went away"], usage: { input_tokens: 7, output_tokens: 1 }, user_message_uuids: [] });
+      assert.equal((await prompt.next()).done, true);
+    });
+    const api = fakeApi();
+    const ending = await runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, backgroundPostMs: 0, settleMs: 20 });
+    assert.deepEqual(ending.usage, { input_tokens: 17, output_tokens: 6 });
+    assert.deepEqual(
+      api.posts.filter((post) => post.kind === "step").map((post) => post.kind === "step" && post.text),
+      ["On it.", 'Couldn\'t finish: The API went away. Say "try again".'],
+    );
+  });
+
+  it("still fails a job when no turn replied", async () => {
+    const { sdk } = fakeSdk(async function* (prompt) {
+      await prompt.next();
+      yield frame({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["The API went away"], usage: {}, user_message_uuids: [] });
+      assert.equal((await prompt.next()).done, true);
+    });
+    await assert.rejects(runSession(job, { sdk, api: fakeApi(), folder, sessionExists: async () => false, env: {} }), /The API went away/);
+  });
+
+  function blockedCall(controls: Controls) {
+    let serve = false;
+    let served = false;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const { sdk } = fakeSdk(async function* (prompt) {
+      await prompt.next();
+      yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "rm -rf build && make" } }] } });
+      serve = true;
+      await released;
+      yield frame({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "b1", content: "Built" }] } });
+      const steer = await prompt.next();
+      yield frame({ type: "command_lifecycle", command_uuid: (steer.value as { uuid: string }).uuid, state: "started" });
+      yield reply("m2", "Built.");
+      yield done(["m-1", "steer-1"]);
+      assert.equal((await prompt.next()).done, true);
+    }, controls);
+    const api = fakeApi();
+    api.steers = async () => {
+      if (!serve || served) return [];
+      served = true;
+      return [{ id: "steer-1", text: "Is it built?", images: [], composed: true }];
+    };
+    return { sdk, api, release };
+  }
+
+  it("backs off after the SDK declines to move a call to the background", async () => {
+    const tries: number[] = [];
+    const { sdk, api, release } = blockedCall({
+      backgroundTasks: async () => {
+        tries.push(Date.now());
+        return false;
+      },
+    });
+    const running = runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, steerEveryMs: 10, foregroundAfterMs: 20, foregroundRetryMs: 60 });
+    await sleep(300);
+    release();
+    await running;
+    assert.ok(tries.length >= 2 && tries.length <= 4, `tried ${tries.length} times`);
+    assert.ok(tries[1] - tries[0] >= 50, "waits before trying again");
+  });
+
+  it("stops trying to move a call once the SDK throws", async () => {
+    let tries = 0;
+    const { sdk, api, release } = blockedCall({
+      backgroundTasks: async () => {
+        tries += 1;
+        throw new Error("Not supported");
+      },
+    });
+    const running = runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, steerEveryMs: 10, foregroundAfterMs: 20, foregroundRetryMs: 10 });
+    await sleep(200);
+    release();
+    await running;
+    assert.equal(tries, 1);
+  });
+
+  it("doesn't count time spent waiting on a card towards moving a call", async () => {
+    let tries = 0;
+    let serve = false;
+    let served = false;
+    const { sdk, seen } = fakeSdk(
+      async function* (prompt) {
+        await prompt.next();
+        yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "rm -rf build && make" } }] } });
+        serve = true;
+        const canUseTool = seen.options?.canUseTool as (name: string, input: Record<string, unknown>, options: Record<string, unknown>) => Promise<unknown>;
+        await canUseTool("Bash", { command: "rm -rf build && make" }, { toolUseID: "b1", signal: new AbortController().signal, suggestions: [] });
+        await sleep(50);
+        yield frame({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "b1", content: "Built" }] } });
+        const steer = await prompt.next();
+        yield frame({ type: "command_lifecycle", command_uuid: (steer.value as { uuid: string }).uuid, state: "started" });
+        yield reply("m2", "Built.");
+        yield done(["m-1", "steer-1"]);
+        assert.equal((await prompt.next()).done, true);
+      },
+      {
+        backgroundTasks: async () => {
+          tries += 1;
+          return true;
+        },
+      },
+    );
+    const api = fakeApi();
+    api.steers = async () => {
+      if (!serve || served) return [];
+      served = true;
+      return [{ id: "steer-1", text: "Is it built?", images: [], composed: true }];
+    };
+    api.permission = async () => ({ decision: null });
+    api.wait = async () => {
+      await sleep(150);
+      return { decision: { behavior: "allow" } };
+    };
+    await runSession(job, { sdk, api, folder, sessionExists: async () => false, env: {}, steerEveryMs: 10, foregroundAfterMs: 100 });
+    assert.equal(tries, 0);
   });
 
   it("tears everything down when the job is stopped, even with a helper running", async () => {
@@ -260,6 +537,26 @@ describe("Background work in an Orbit Agent session", () => {
     });
     await assert.rejects(runSession(job, { sdk, api: fakeApi(), folder, sessionExists: async () => false, env: {}, signal: controller.signal, backgroundPostMs: 0 }));
     assert.equal(closed, true);
+  });
+
+  it("posts changes at most once per interval, ending on the latest set", async () => {
+    const posts: BackgroundWork[] = [];
+    const tracker = createBackground({ post: (work) => posts.push(work), replying: () => false, postEveryMs: 50 });
+    tracker.replace([{ task_id: "t1", task_type: "local_agent", description: "Fix the legs" }]);
+    for (let step = 1; step <= 5; step += 1) tracker.progress({ task_id: "t1", usage: { tool_uses: step } });
+    assert.equal(posts.length, 1);
+    await sleep(90);
+    tracker.stop();
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1].tasks[0].steps, 5);
+  });
+
+  it("never cuts a character in half when it shortens text", () => {
+    const bees = "🐝".repeat(400);
+    const short = clip(bees, BACKGROUND_STATUS_MAX);
+    assert.equal(Array.from(short).length, BACKGROUND_STATUS_MAX);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(short));
+    assert.equal(lastLine(`frame ${"🐝".repeat(300)}`)?.endsWith("…"), true);
   });
 
   it("keeps the last non-empty line of output, cleaned and capped", () => {
@@ -306,14 +603,21 @@ describe("Background work in Orbit", () => {
         task({ id: "" }),
         task({ id: "t3", startedAt: "yesterday" }),
         task({ id: 7 }),
+        task({ id: "\uD83D" }),
+        task({ id: "t4", description: `Bee ${"🐝".repeat(400)}\uD83D`, status: "\uDC1D half a bee" }),
         "junk",
       ],
       now,
     );
     assert.deepEqual(
       tasks.map((entry) => entry.id),
-      ["t1", "t2"],
+      ["t1", "t2", "t3", "t4"],
     );
+    assert.equal(tasks[2].startedAt, "2026-12-23T10:00:00.000Z", "a bad start time becomes now instead of dropping the task");
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    assert.ok(!lone.test(tasks[3].description) && !lone.test(tasks[3].status ?? ""));
+    assert.equal(Array.from(tasks[3].description).length, BACKGROUND_TEXT_MAX);
+    assert.equal(tasks[3].status, "half a bee");
     assert.equal(tasks[1].type, "other");
     assert.ok(!/[\n\u0007]/.test(tasks[1].description));
     assert.equal(tasks[1].description.length, BACKGROUND_TEXT_MAX);
@@ -340,6 +644,10 @@ describe("Background work in Orbit", () => {
     const active = await listActiveChats(owner);
     assert.equal(active.find((entry) => entry.id === conversationId)?.state, "working");
     await work.repost([{ seq: 3, kind: "background", tasks: [], replying: false }]);
+    const settling = await getConversation(owner, conversationId);
+    assert.deepEqual(settling.working?.background, []);
+    assert.equal(settling.working?.replying, false, "the wait after the last task shows no reply running");
+    await work.repost([{ seq: 4, kind: "background", tasks: [], replying: true }]);
     const cleared = await getConversation(owner, conversationId);
     assert.equal(cleared.working?.background, undefined);
     await getAdminPool().query("update crm.ai_companion_jobs set status = 'cancelled', finished_at = now() where id = $1", [work.job.id]);
@@ -365,6 +673,22 @@ describe("Background work in Orbit", () => {
     await stopReply(owner, conversationId);
     const again = await companionPoll(auth, work.job.id);
     assert.notEqual(again.interruptAt, polled.interruptAt, "each Stop reply is a new request");
+    await getAdminPool().query("update crm.ai_companion_jobs set status = 'cancelled', finished_at = now() where id = $1", [work.job.id]);
+  });
+
+  it("applies a Stop reply only to the claim it was made against", async () => {
+    const { auth } = await pairMac(owner, "Requeue Mac");
+    const conversationId = await chat("Requeue");
+    const work = await runningJob(auth, conversationId);
+    await stopReply(owner, conversationId);
+    assert.ok((await companionPoll(auth, work.job.id)).interruptAt);
+    await getAdminPool().query(`update crm.ai_companion_jobs set ${REQUEUE} where id = $1`, [work.job.id]);
+    const requeued = await getAdminPool().query<{ interrupt_at: Date | null; background: unknown }>("select interrupt_at, background from crm.ai_companion_jobs where id = $1", [work.job.id]);
+    assert.deepEqual(requeued.rows[0], { interrupt_at: null, background: null });
+    await getAdminPool().query("update crm.ai_companion_jobs set status = 'running', claimed_at = now() where id = $1", [work.job.id]);
+    assert.equal((await companionPoll(auth, work.job.id)).interruptAt, null);
+    await getAdminPool().query("update crm.ai_companion_jobs set interrupt_at = claimed_at - interval '1 minute' where id = $1", [work.job.id]);
+    assert.equal((await companionPoll(auth, work.job.id)).interruptAt, null, "a request from before this claim is never returned");
     await getAdminPool().query("update crm.ai_companion_jobs set status = 'cancelled', finished_at = now() where id = $1", [work.job.id]);
   });
 

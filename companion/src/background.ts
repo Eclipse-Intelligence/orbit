@@ -22,9 +22,9 @@ export function lastLine(output: string, max = BACKGROUND_STATUS_MAX) {
   return last ? clip(last, max) : null;
 }
 
-function clip(text: string, max: number) {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
+export function clip(text: string, max: number) {
+  const points = Array.from(text.replace(/\s+/g, " ").trim());
+  return points.length > max ? `${points.slice(0, max - 1).join("").trimEnd()}…` : points.join("");
 }
 
 export function taskType(raw: unknown): BackgroundTaskType {
@@ -108,8 +108,8 @@ export function createBackground(deps: BackgroundDeps) {
     if (stopped) return;
     const work: BackgroundWork = { tasks: tasks(), replying: deps.replying() };
     const text = JSON.stringify(work);
-    if (text === sent || (work.tasks.length === 0 && !sent)) return;
-    sent = work.tasks.length === 0 ? "" : text;
+    if (!seen || text === sent) return;
+    sent = text;
     sentAt = now();
     deps.post(work);
   };

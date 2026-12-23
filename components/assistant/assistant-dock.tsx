@@ -705,7 +705,7 @@ function LiveSteps({
 }) {
   const list = useRef<HTMLOListElement>(null);
   const rows = tools.length + (thinking ? 1 : 0);
-  const showSteps = background.length === 0 || (replying && rows > 0);
+  const showSteps = replying && (background.length === 0 || rows > 0);
 
   useEffect(() => {
     const node = list.current;
@@ -713,6 +713,8 @@ function LiveSteps({
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     node.scrollTo({ top: node.scrollHeight, behavior: reduce ? "auto" : "smooth" });
   }, [rows, tools]);
+
+  if (!showSteps && background.length === 0) return null;
 
   return (
     <div className="rounded-xl border border-dashed border-white/15 px-3 py-2">
@@ -930,11 +932,13 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   }, []);
 
   const follow = useCallback(
-    async (id: string): Promise<DisplayMessage[] | null> => {
+    async (id: string, { now = false }: { now?: boolean } = {}): Promise<DisplayMessage[] | null> => {
       const token = ++recovering.current;
       const started = Date.now();
+      let first = now;
       for (;;) {
-        const every = Date.now() - started < FOLLOW_SLOW_AFTER_MS ? FOLLOW_EVERY_MS : FOLLOW_SLOW_EVERY_MS;
+        const every = first ? 0 : Date.now() - started < FOLLOW_SLOW_AFTER_MS ? FOLLOW_EVERY_MS : FOLLOW_SLOW_EVERY_MS;
+        first = false;
         await new Promise<void>((resolve) => {
           const done = () => {
             window.clearTimeout(timer);
@@ -950,11 +954,13 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
         if (result === undefined) continue;
         if (result === null) {
           setWorking(null);
+          setBackground(null);
           setNotice(null);
           return null;
         }
         setMessages(result.messages);
         setWorking(result.working);
+        setBackground(result.working?.background ? { tasks: result.working.background, replying: result.working.replying ?? true } : null);
         setNotice(null);
         if (!result.working) {
           router.refresh();
@@ -1261,13 +1267,13 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
         setBusy(false);
         setLive([]);
         setStreamed(null);
-        setBackground(null);
       }
+      if (current() && kind === "run" && !following && !waiting.current) setBackground(null);
       if (current() && last && kind === "run" && waiting.current && conversationId.current) {
         waiting.current = false;
         setWorking((value) => value ?? placeholder("mac"));
         const id = conversationId.current;
-        void follow(id).then((list) => list && resumeWaiting(list, id));
+        void follow(id, { now: true }).then((list) => list && resumeWaiting(list, id));
       } else if (current() && last && kind === "run" && clean) {
         resumeWaiting(shownMessages.current, conversationId.current);
       }
@@ -1752,8 +1758,8 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   );
   const noAgent = connected !== null && connected.length === 0;
   const following = !busy && working?.where === "mac" ? working : null;
-  const backgroundNow = busy ? (background?.tasks ?? []) : (following?.background ?? []);
-  const replyingNow = busy ? (background?.replying ?? true) : (following?.replying ?? true);
+  const backgroundNow = background ? background.tasks : (following?.background ?? []);
+  const replyingNow = background ? background.replying : (following?.replying ?? true);
   const statusLine = error ? null : (notice ?? (working && !busy && !following ? workingText(working) : null));
   const signedOut = !noAgent && connected !== null && chatSource !== null && !connected.includes(chatSource) ? signInLine(chatSource) : null;
   const position = {

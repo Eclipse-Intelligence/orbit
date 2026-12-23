@@ -21,7 +21,7 @@ import type {
   GrantedPermission,
   StepCall,
 } from "./protocol";
-import { NOTHING_TO_DO, claudeGrants, yoloAllows } from "./protocol";
+import { NOTHING_TO_DO, claudeGrants, failureReply, yoloAllows } from "./protocol";
 import { inputProblem, shapeFor } from "./schema";
 
 export type Sdk = Pick<typeof AgentSdk, "query" | "createSdkMcpServer" | "tool">;
@@ -57,6 +57,7 @@ export type SessionDeps = {
   backgroundPostMs?: number;
   outputEveryMs?: number;
   foregroundAfterMs?: number;
+  foregroundRetryMs?: number;
   settleMs?: number;
 };
 
@@ -76,6 +77,8 @@ const RETRY_MS = 2_000;
 const TOOL_USE_KEY = "claudecode/toolUseId";
 export const FOREGROUND_AFTER_MS = 20_000;
 export const SETTLE_MS = 20_000;
+export const FOREGROUND_RETRY_MS = 30_000;
+const FOREGROUND_RETRY_MAX_MS = 300_000;
 const BLOCKING_TOOLS = new Set(["Bash", "Agent", "Task"]);
 
 export const CLAUDE_WORK_NOTE = `
@@ -93,6 +96,16 @@ export const STRIPPED_ENV = [
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
 ];
+
+function addUsage(total: Record<string, unknown> | null, next: Record<string, unknown> | null) {
+  if (!total || !next) return next ?? total;
+  const sum: Record<string, unknown> = { ...total };
+  for (const [key, value] of Object.entries(next)) {
+    const before = sum[key];
+    sum[key] = typeof value === "number" && typeof before === "number" ? before + value : (before ?? value);
+  }
+  return sum;
+}
 
 export function cleanEnv(env: Record<string, string | undefined>) {
   const copy: Record<string, string> = {};
@@ -320,6 +333,9 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const orbit = { ...server, tools: [...writes].map((name) => ({ name, permission_policy: "always_ask" as const })) };
   const definitions = new Map(request.tools.map((definition) => [`${PREFIX}${definition.name}`, definition]));
 
+  const cardWaits = new Set<string>();
+  const approvedAt = new Map<string, number>();
+
   const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
     const ours = !options.mcpServer || (options.mcpServer.name === SERVER && options.mcpServer.source === "sdk");
     const definition = ours ? definitions.get(toolName) : undefined;
@@ -343,7 +359,11 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         orbit: orbitCall,
         subagent: Boolean(options.agentID),
       };
-      const decision = await holding(clock, () => decide(permission));
+      cardWaits.add(options.toolUseID);
+      const decision = await holding(clock, () => decide(permission)).finally(() => {
+        cardWaits.delete(options.toolUseID);
+        approvedAt.set(options.toolUseID, Date.now());
+      });
       return toPermissionResult(decision, toolInput, options.toolUseID);
     } catch (error) {
       if (fatal(error) || abort.signal.aborted) {
@@ -394,7 +414,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     agentProgressSummaries: true,
     perTaskStopAffordance: true,
     extraArgs: { "replay-user-messages": null },
-    env: cleanEnv(deps.env),
+    env: { ...cleanEnv(deps.env), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
     abortController: abort,
   };
 
@@ -410,6 +430,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const lastSent = input.messages.at(-1)?.id ?? null;
   const foreground = new Map<string, number>();
   const backgrounding = new Set<string>();
+  const retryAt = new Map<string, { at: number; wait: number }>();
   let sessionId: string | null = null;
   let model: string | null = null;
   let usage: Record<string, unknown> | null = null;
@@ -422,7 +443,9 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   let turning = true;
   let queuedTurns = 0;
   let interrupting = false;
-  let interruptSeen: string | null = null;
+  let interruptSeen: string | null | undefined;
+  let sessionState: string | null = null;
+  let replied = false;
   let settle: ReturnType<typeof setTimeout> | null = null;
 
   const fold = (ids: string[]) => {
@@ -442,6 +465,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     settle = null;
   };
   const idle = () => !turning && queuedTurns === 0 && unanswered.size === 0 && background.size === 0;
+  const sessionBusy = () => sessionState === "running" || sessionState === "requires_action";
   const maybeClose = () => {
     if (queue.closed) return;
     if (!idle()) {
@@ -452,9 +476,13 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
       queue.close();
       return;
     }
+    if (sessionBusy()) {
+      unsettle();
+      return;
+    }
     settle ??= setTimeout(() => {
       settle = null;
-      if (idle()) queue.close();
+      if (idle() && !sessionBusy()) queue.close();
     }, deps.settleMs ?? SETTLE_MS);
   };
   const background = createBackground({
@@ -474,6 +502,10 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
 
   const interruptIfAsked = () => {
     const asked = deps.api.interruptAt?.() ?? null;
+    if (interruptSeen === undefined) {
+      interruptSeen = asked;
+      return;
+    }
     if (!asked || asked === interruptSeen) return;
     interruptSeen = asked;
     if (!turning || typeof control.interrupt !== "function") return;
@@ -487,14 +519,23 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     if (typeof control.backgroundTasks !== "function" || ![...pushed].some((id) => !folded.has(id))) return;
     const now = Date.now();
     for (const [id, since] of foreground) {
-      if (now - since < (deps.foregroundAfterMs ?? FOREGROUND_AFTER_MS) || backgrounding.has(id)) continue;
+      if (cardWaits.has(id) || backgrounding.has(id) || (retryAt.get(id)?.at ?? 0) > now) continue;
+      if (now - Math.max(since, approvedAt.get(id) ?? 0) < (deps.foregroundAfterMs ?? FOREGROUND_AFTER_MS)) continue;
       backgrounding.add(id);
       control.backgroundTasks(id).then(
         (moved) => {
           backgrounding.delete(id);
-          if (moved) foreground.delete(id);
+          if (moved) {
+            foreground.delete(id);
+            return;
+          }
+          const wait = Math.min((retryAt.get(id)?.wait ?? (deps.foregroundRetryMs ?? FOREGROUND_RETRY_MS) / 2) * 2, FOREGROUND_RETRY_MAX_MS);
+          retryAt.set(id, { at: Date.now() + wait, wait });
         },
-        () => foreground.delete(id),
+        () => {
+          backgrounding.delete(id);
+          foreground.delete(id);
+        },
       );
     }
   };
@@ -537,6 +578,10 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
           sessionId = message.session_id;
           outbox.push({ kind: "session", sessionId, through: input.through });
         }
+      } else if (message.type === "system" && message.subtype === "session_state_changed") {
+        sessionState = message.state;
+        if (sessionBusy()) unsettle();
+        else if (background.seen && idle() && !queue.closed) queue.close();
       } else if (message.type === "system" && message.subtype === "background_tasks_changed") {
         background.replace(Array.isArray(message.tasks) ? message.tasks : []);
       } else if (message.type === "system" && message.subtype === "task_started") {
@@ -593,7 +638,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         fold(echoedIds(message));
         const stopped = interrupting;
         interrupting = false;
-        usage = (message.usage as unknown as Record<string, unknown>) ?? null;
+        usage = addUsage(usage, (message.usage as unknown as Record<string, unknown>) ?? null);
         cutOff = turnCut || message.stop_reason === "max_tokens";
         turnCut = false;
         failure = null;
@@ -602,6 +647,10 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         else if (message.is_error && !cutOff) failure = message.result || "Claude Code couldn't answer.";
         else if (!wrote && message.result) outbox.push({ kind: "step", key: `output-${job.id}-${++outputs}`, text: message.result, calls: [] });
         wrote = false;
+        if (failure && replied) {
+          outbox.push({ kind: "step", key: `output-${job.id}-${++outputs}`, text: failureReply(failure), calls: [] });
+          failure = null;
+        } else if (!failure && !stopped) replied = true;
         const answered = echoedIds(message);
         if (answered.length === 0) {
           const oldest = unanswered.values().next();
@@ -612,6 +661,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         const queued = (message as { queued_turn_count?: unknown }).queued_turn_count;
         queuedTurns = typeof queued === "number" && queued > 0 ? queued : 0;
         foreground.clear();
+        retryAt.clear();
         setTurning(false);
         maybeClose();
       }

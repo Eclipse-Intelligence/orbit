@@ -137,3 +137,8 @@ export const CHECK_IN_STOP = "The user chose Stop.";
 export const STOPPED_ON_MAC = "Orbit Agent was stopped on the Mac before it finished.";
 
 export const NOTHING_TO_DO = "Orbit sent this task run nothing to work on.";
+
+export function failureReply(message: string) {
+  const reason = message.trim();
+  return `Couldn't finish: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Say "try again".`;
+}

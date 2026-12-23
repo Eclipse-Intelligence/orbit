@@ -1217,7 +1217,7 @@ describe("Orbit Agent session runner", () => {
     assert.deepEqual(options.disallowedTools, ["WebSearch"]);
     assert.equal(typeof options.canUseTool, "function");
     assert.deepEqual(seen.server!.tools, [{ name: "create_task", permission_policy: "always_ask" }]);
-    assert.deepEqual(options.env, { PATH: "/usr/bin", HOME: "/Users/mark", CLAUDE_CONFIG_DIR: "/Users/mark/.config/orbit-agent/claude" });
+    assert.deepEqual(options.env, { PATH: "/usr/bin", HOME: "/Users/mark", CLAUDE_CONFIG_DIR: "/Users/mark/.config/orbit-agent/claude", CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" });
     assert.ok(!("MAX_MCP_OUTPUT_TOKENS" in (options.env as Record<string, string>)));
     assert.deepEqual(cleanEnv({ ANTHROPIC_API_KEY: "x", KEEP: "y" }), { KEEP: "y" });
   });

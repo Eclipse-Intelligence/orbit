@@ -396,7 +396,7 @@ function workingState(all: MessageRow[], conversation: ConversationRow, job: Job
     const latest = new Map<string, WorkingStep>();
     for (const event of job.events) if (!latest.has(event.id)) latest.set(event.id, { id: event.id, label: event.label, status: done.has(event.id) ? "done" : "running" });
     const recent = [...latest.values()].slice(-RECENT_STEPS);
-    const background = job.status === "running" && job.background && job.background.tasks.length > 0 ? { background: job.background.tasks, replying: job.background.replying } : {};
+    const background = job.status === "running" && job.background ? { background: job.background.tasks, replying: job.background.replying } : {};
     return { where: "mac", steps: done.size, current: running?.label ?? null, since: new Date(job.claimed_at ?? job.created_at).toISOString(), recent, ...background };
   }
   if (!conversation.turn_until || new Date(conversation.turn_until).getTime() <= Date.now()) return null;
@@ -1170,7 +1170,7 @@ async function runAgentTurn(actor: UserActor, conversation: ConversationRow, emi
   if (!options.headless && options.runner) {
     const ids = await takeWaiting(actor, conversation.id, "folded", { runner: options.runner });
     if (!ids) return;
-    if (ids.length > 0) emit({ type: "steered", ids });
+    if (ids.length > 0) emit({ type: "steered", ids, seen: true });
   }
   await runCompanionTurn(actor, conversation, provider, chosen.apiModel, emit, options.deadline, options.signal, options.headless, options.fetchImpl, options.detach);
 }
