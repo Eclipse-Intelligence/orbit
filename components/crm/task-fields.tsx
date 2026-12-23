@@ -26,6 +26,7 @@ import { TaskRecordLink } from "@/components/crm/task-workspace";
 import { saveTaskDetailsAction, type TaskDetails } from "@/app/(crm)/discussions";
 import { companyHref, contactHref } from "@/lib/crm/hrefs";
 import { reminderLabel } from "@/lib/crm/reminder-options";
+import { isParked } from "@/lib/crm/task-parking";
 import { taskSnoozeChoices } from "@/lib/crm/task-snooze";
 import type { TitleColleague, TitleHere } from "@/lib/crm/task-title";
 import type { Task } from "@/lib/crm/types";
@@ -994,6 +995,7 @@ export default function TaskFields({
   assigneeExtra,
   assigneeAfter,
   assigneeFor = null,
+  bringBack,
   tagging,
   done = false,
   onDeleted,
@@ -1007,6 +1009,7 @@ export default function TaskFields({
   assigneeExtra?: ReactNode;
   assigneeAfter?: ReactNode;
   assigneeFor?: string | null;
+  bringBack?: ReactNode;
   tagging?: TaskTagging;
   done?: boolean;
   onDeleted?: () => void;
@@ -1076,9 +1079,12 @@ export default function TaskFields({
             </>
           )}
         </Field>
-        <Field label="Due">
-          <DueChips details={details} layout="panel" />
-        </Field>
+        {bringBack && <Field label="Bring back">{bringBack}</Field>}
+        {!(bringBack && isParked(task)) && (
+          <Field label="Due">
+            <DueChips details={details} layout="panel" />
+          </Field>
+        )}
         {!done && (details.canChange || (task.repeat?.current && !task.repeat.ended)) && (
           <Field label="Repeat">
             <RepeatField task={task} canChange={(details.canChange || seriesOnly) && ownsRepeat(task, viewer.id)} layout="panel" onDeleted={onDeleted} />

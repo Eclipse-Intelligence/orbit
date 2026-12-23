@@ -1,3 +1,4 @@
+import type { DayPlan } from "@/lib/crm/day-view";
 import type { LiveTransportKind } from "@/lib/docs/live/protocol";
 import type { EndingStatus } from "@/lib/docs/public-ending";
 import type { TagTreeNode } from "@/lib/docs/markdown";
@@ -141,13 +142,6 @@ export type DailySummary = {
   preview: string;
 };
 
-export type Meeting = {
-  id: string;
-  title: string;
-  start: string;
-  href: string;
-};
-
 export type SearchHit = {
   page: PageSummary;
   snippet: string;
@@ -247,7 +241,7 @@ export interface DocsData {
   restoreVersion(pageId: string, versionId: string): Promise<Page>;
   dailyNote(date: string): Promise<Page>;
   listDailyNotes(range?: { from: string; to: string }): Promise<DailySummary[]>;
-  meetingsOn(date: string): Promise<Meeting[]>;
+  dayOn(date: string): Promise<DayPlan>;
   backlinks(pageId: string): Promise<Backlinks>;
   pageTasks(pageId: string): Promise<PageTask[]>;
   linkTargets(query: string, fromPageId: string | null): Promise<LinkTarget[]>;

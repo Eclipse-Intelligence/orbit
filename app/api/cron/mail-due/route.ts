@@ -11,6 +11,7 @@ import { sweepWaitingSteers } from "@/lib/assistant/chat";
 import { processTaskReminders } from "@/lib/task-reminder-push";
 import { processReminderPushes } from "@/lib/reminder-push";
 import { rollDueSeries } from "@/lib/crm/task-series";
+import { bringBackWaiting } from "@/lib/crm/task-waiting";
 import { processDueScheduled } from "@/lib/crm/chat-scheduled";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,10 @@ async function handle(request: Request) {
   });
   const repeats = await rollDueSeries({ deadline: Date.now() + 10_000 }).catch((error) => {
     console.error("Repeating task rolls failed", error instanceof Error ? error.name : "unknown");
+    return null;
+  });
+  const returned = await bringBackWaiting({ deadline: Date.now() + 10_000 }).catch((error) => {
+    console.error("Bringing tasks back failed", error instanceof Error ? error.name : "unknown");
     return null;
   });
   const taskReminders = await processTaskReminders({ deadline: Date.now() + 15_000 }).catch((error) => {
@@ -75,7 +80,7 @@ async function handle(request: Request) {
     console.error("Waiting assistant messages sweep failed", error instanceof Error ? error.name : "unknown");
     return 0;
   });
-  return Response.json({ users, moves, scheduled, calendar, repeats, taskReminders, reminders, taskBlocks, seriesBlocks, reminderBlocks, agentMail, polled, steering });
+  return Response.json({ users, moves, scheduled, calendar, repeats, returned, taskReminders, reminders, taskBlocks, seriesBlocks, reminderBlocks, agentMail, polled, steering });
 }
 
 export const GET = handle;

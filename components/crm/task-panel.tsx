@@ -17,6 +17,7 @@ import TaskAskButton from "@/components/crm/task-ask";
 import TaskAgent, { AgentAssignee, AgentAssigneeTrail, TaskAgentRuns, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
+import { dayStartIso } from "@/lib/crm/task-time";
 import { canMarkSpam } from "@/lib/crm/suggested-task";
 import { TaskWorkspace } from "@/components/crm/task-workspace";
 import TaskOutcomeForm, { type OutcomeHandlers } from "@/components/crm/task-outcome";
@@ -27,10 +28,11 @@ import type { Viewer } from "@/components/crm/viewer";
 import { isRepeating, RepeatEarlier, runsSeries, SkipButton } from "@/components/crm/task-repeat";
 import TaskDocs, { othersSeeTask } from "@/components/crm/task-docs";
 import { untagTaskAction } from "@/app/(crm)/discussions";
-import { moveTaskToColumnAction, type MoveResult } from "@/app/(crm)/tasks/board";
+import { moveTaskToColumnAction, parkTaskAction, type MoveResult } from "@/app/(crm)/tasks/board";
 import FilterChip from "@/components/_ui/filter-chip";
 import { TaskActivity, TaskChecklist, useTaskExtras } from "@/components/crm/task-checklist";
 import { moveError, moveFailed } from "@/components/crm/task-board";
+import { BringBackChips, BringBackMenu, type Park } from "@/components/crm/task-bring-back";
 import type { Task } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 import { usePageFocus } from "@/stores/page-context-store";
@@ -186,7 +188,32 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   }
   const columns = extras.columns && extras.columns.length > 0 ? extras.columns : [{ id: task.columnId, name: task.columnName, kind: task.status, position: 0 }];
 
-  async function changeColumn(next: string) {
+  const moving = useRef<Promise<void>>(Promise.resolve());
+  const waiting = columns.find((option) => option.kind === "waiting") ?? null;
+  const isWaiting = Boolean(waiting && columnId === waiting.id);
+
+  function changeColumn(next: string) {
+    moving.current = moving.current.then(() => moveToColumn(next));
+  }
+
+  const [parking, setParking] = useState<{ day: string; onReply: boolean; from: string } | null>(null);
+  const shownParked: Task =
+    parking && parking.from === task.updatedAt ? { ...task, parkedAt: task.parkedAt ?? task.updatedAt, dueAt: dayStartIso(parking.day), dueHasTime: false, backOnReply: parking.onReply } : task;
+
+  const park: Park = (input) => {
+    setParking({ ...input, from: task.updatedAt });
+    moving.current = moving.current.then(async () => {
+      setError(null);
+      const result = await parkTaskAction(task.id, input).catch((): MoveResult => ({ error: moveFailed(task.title) }));
+      if (result.error) {
+        setParking(null);
+        setError(moveError(task.title, result));
+      } else extras.reload();
+      router.refresh();
+    });
+  };
+
+  async function moveToColumn(next: string) {
     if (!canChange || next === columnId) return;
     const previous = columnId;
     setColumnId(next);
@@ -371,18 +398,27 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                   </div>
                   {!done && (
                     <div role="group" aria-label="Column" className="flex flex-wrap items-center gap-1">
-                      {columns.map((option) => (
-                        <FilterChip
-                          key={option.id}
-                          active={columnId === option.id}
-                          aria-pressed={columnId === option.id}
-                          disabled={!canChange && columnId !== option.id}
-                          onClick={() => void changeColumn(option.id)}
-                          className="hit"
-                        >
-                          {option.name}
-                        </FilterChip>
-                      ))}
+                      {columns.map((option) => {
+                        const chip = (
+                          <FilterChip
+                            key={option.id}
+                            active={columnId === option.id}
+                            aria-pressed={columnId === option.id}
+                            disabled={!canChange && columnId !== option.id}
+                            onClick={() => changeColumn(option.id)}
+                            className="hit"
+                          >
+                            {option.name}
+                          </FilterChip>
+                        );
+                        return option.kind === "waiting" && canChange ? (
+                          <BringBackMenu key={option.id} task={shownParked} viewerId={viewer.id} onPark={park}>
+                            {chip}
+                          </BringBackMenu>
+                        ) : (
+                          chip
+                        );
+                      })}
                     </div>
                   )}
                   {done && canChange && onReopen && !outcome && (
@@ -427,6 +463,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     done={done}
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
+                    bringBack={!done && isWaiting && (canChange || task.parkedAt) ? <BringBackChips task={shownParked} viewerId={viewer.id} now={openedAt} canChange={canChange} onPark={park} /> : undefined}
                     assigneeExtra={agent && agentHasIt ? <AgentAssignee agent={agent} control={agentRun} viewerId={viewer.id} /> : undefined}
                     assigneeAfter={outcome ? undefined : <AgentAssigneeTrail task={task} done={done} agent={agent} control={agentRun} viewerId={viewer.id} stateShown={Boolean(agent && agentHasIt)} />}
                     assigneeFor={agent && agentHasIt && !task.ownerId ? (agent.forUserId === viewer.id ? "you" : agent.forName) : null}

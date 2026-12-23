@@ -8,6 +8,7 @@ import { iso, isUuid } from "@/lib/crm/mutate";
 import { assertScope } from "@/lib/crm/scopes";
 import { taskStatusLabel } from "@/lib/crm/task-status";
 import type { Actor } from "@/lib/crm/types";
+import { isDayKey, shortDay } from "@/lib/task-repeat";
 
 export type TaskActivityItem = {
   id: string;
@@ -149,11 +150,15 @@ function describe(row: AuditRow, names: Map<string, string>): string | null {
     case "task.updated": {
       const fields = Array.isArray(changes.fields) ? changes.fields.filter((field): field is string => typeof field === "string") : [];
       const after = record(changes.after) ?? {};
+      const cameBack = record(changes.cameBack);
+      if (cameBack) return cameBack.repliedAt && typeof cameBack.name === "string" ? `Brought it back: ${cameBack.name} replied` : cameBack.repliedAt ? "Brought it back: they replied" : "Brought it back";
       const parts: string[] = [];
       if (fields.includes("archivedAt")) parts.push("Restored it");
       if (fields.includes("status") || fields.includes("columnId")) parts.push(movedText(changes, after));
       if (fields.includes("ownerId")) parts.push(after.ownerId ? `Assigned it to ${name(after.ownerId)}` : "Unassigned it");
-      const other = fields.filter((field) => field !== "status" && field !== "columnId" && field !== "ownerId" && field !== "archivedAt" && !TIMING.has(field)).map((field) => FIELD_WORDS[field] ?? null).filter((word): word is string => Boolean(word));
+      const bringBack = record(changes.bringBack);
+      if (typeof bringBack?.day === "string" && isDayKey(bringBack.day)) parts.push(`Set it to come back ${shortDay(bringBack.day)}${bringBack.onReply === true ? " or on reply" : ""}`);
+      const other = (bringBack ? [] : fields).filter((field) => field !== "status" && field !== "columnId" && field !== "ownerId" && field !== "archivedAt" && !TIMING.has(field)).map((field) => FIELD_WORDS[field] ?? null).filter((word): word is string => Boolean(word));
       if (other.length > 0) parts.push(`Changed ${listWords([...new Set(other)])}`);
       if (parts.length === 0) return fields.length > 0 ? "Changed the time" : null;
       return parts.map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(", ");

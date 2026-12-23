@@ -13,6 +13,7 @@ import { changeTaskChecklist, readTaskChecklist, type ChecklistChange } from "@/
 import { setTaskLayout } from "@/lib/crm/task-layout";
 import { addTaskColumn, listTaskColumns, moveTaskColumn, removeTaskColumn, renameTaskColumn } from "@/lib/crm/task-columns";
 import { TASKS_PATH } from "@/lib/crm/task-views";
+import { parkTask } from "@/lib/crm/task-waiting";
 import { updateTask } from "@/lib/crm/tasks";
 import type { Task, TaskBoardColumn, TaskChecklistItem, TaskLayout, UserActor } from "@/lib/crm/types";
 import { taskActorOrError } from "@/lib/crm/workspaces";
@@ -62,6 +63,21 @@ export async function moveTaskToColumnAction(id: string, columnId: string, optio
   } catch (error) {
     if (error instanceof CrmError && (error.status === 403 || error.status === 400 || error.status === 409)) return { error: error.message, shown: true };
     if (error instanceof CrmError) return { error: error.message };
+    console.error("Couldn't move the task", error);
+    return { error: "Couldn't move the task. Try again." };
+  }
+}
+
+export async function parkTaskAction(id: string, input: { day: string; onReply: boolean }): Promise<MoveResult> {
+  const resolved = await taskActor(id);
+  if (!resolved.actor) return { error: resolved.error };
+  try {
+    const task = await parkTask(resolved.actor, id, { day: String(input?.day), onReply: input?.onReply === true });
+    pushLater(resolved.actor, id);
+    refresh();
+    return { task };
+  } catch (error) {
+    if (error instanceof CrmError) return { error: error.message, shown: true };
     console.error("Couldn't move the task", error);
     return { error: "Couldn't move the task. Try again." };
   }

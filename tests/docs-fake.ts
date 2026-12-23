@@ -1,3 +1,4 @@
+import type { DayPlan } from "@/lib/crm/day-view";
 import type {
   ActivityListener,
   Backlinks,
@@ -10,7 +11,6 @@ import type {
   Folder,
   LinkContext,
   LinkTarget,
-  Meeting,
   NoteTitle,
   Page,
   PageFilter,
@@ -730,12 +730,8 @@ export function createFakeDocs(options: FakeOptions): DocsData & { snapshot(limi
         .sort((left, right) => (right.dailyDate ?? "").localeCompare(left.dailyDate ?? ""))
         .map((row) => ({ date: row.dailyDate as string, pageId: row.id, entries: entryCount(row.body), preview: snippetOf(row.body, 120) }));
     },
-    async meetingsOn(date): Promise<Meeting[]> {
-      if (date !== today) return [];
-      return [
-        { id: "m-acme", title: "Acme partner sync", start: `${date}T10:00:00Z`, href: "/calendar" },
-        { id: "m-northwind", title: "Northwind legal", start: `${date}T14:00:00Z`, href: "/calendar" },
-      ];
+    async dayOn(): Promise<DayPlan> {
+      return { meetings: [], tasks: [], left: [] };
     },
     async pageTasks(): Promise<PageTask[]> {
       return [];

@@ -58,14 +58,16 @@ function readAnchor(view: HTMLElement, parent: HTMLElement): Anchor | null {
   const section = (Array.from(parent.children) as HTMLElement[]).find((item) => item.offsetTop <= line && line < item.offsetTop + item.offsetHeight);
   const day = section?.dataset.day;
   if (!section || !day) return null;
+  const sectionTop = { day, index: -1, offset: section.getBoundingClientRect().top - top };
   const editor = liveEditor(section);
   if (editor) {
     const block = editor.lineBlockAtHeight(top + 1 - editor.documentTop);
+    if (editor.documentTop + block.top > top + 1) return sectionTop;
     return { day, index: editor.state.doc.lineAt(block.from).number - 1, offset: editor.documentTop + block.top - top };
   }
   const lines = staticLines(section);
   const index = lines.findIndex((item) => item.getBoundingClientRect().bottom > top + 1);
-  if (index < 0) return { day, index: -1, offset: section.getBoundingClientRect().top - top };
+  if (index < 0 || lines[index].getBoundingClientRect().top > top + 1) return sectionTop;
   return { day, index: Number(lines[index].dataset.line) - 1, offset: lines[index].getBoundingClientRect().top - top };
 }
 

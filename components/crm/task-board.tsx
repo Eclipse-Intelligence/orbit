@@ -31,6 +31,7 @@ import {
   type MoveResult,
 } from "@/app/(crm)/tasks/board";
 import { DONE_COLUMN } from "@/lib/crm/task-status";
+import { backLabel, followUpLabel } from "@/lib/crm/task-parking";
 import { taskDueLabel, taskDueState } from "@/lib/crm/task-views";
 import type { Task, TaskBoardColumn } from "@/lib/crm/types";
 import { startPointerGesture } from "@/lib/pointer-gesture";
@@ -292,6 +293,7 @@ export default function TaskBoard({
       key={task.id}
       task={task}
       finished={column === DONE_COLUMN}
+      leaving={Boolean(pending[task.id]) && pending[task.id] !== task.columnId}
       desktop={desktop}
       viewer={viewer}
       members={members}
@@ -444,6 +446,7 @@ function doneOrder(tasks: Task[]) {
 function BoardTaskCard({
   task,
   finished,
+  leaving,
   desktop,
   viewer,
   members,
@@ -456,6 +459,7 @@ function BoardTaskCard({
 }: {
   task: Task;
   finished: boolean;
+  leaving: boolean;
   desktop: boolean;
   viewer: Viewer;
   members: AssignableMember[];
@@ -469,6 +473,8 @@ function BoardTaskCard({
   const agent = finished ? null : (task.withAgent ?? null);
   const due = task.dueAt && !finished ? taskDueState(task.dueAt, now) : null;
   const owner = task.ownerId ? (members.find((member) => member.id === task.ownerId) ?? { id: task.ownerId, name: task.ownerName ?? "Former member" }) : null;
+  const back = finished || leaving ? null : backLabel(task, now);
+  const followUp = finished ? null : followUpLabel(task);
   const shownTags = tags.slice(0, 3);
   const hidden = tags.length - shownTags.length;
   const meta = task.companyName ?? task.contactName ?? task.opportunityName;
@@ -505,7 +511,9 @@ function BoardTaskCard({
         </span>
       )}
       <span className="text-subtle flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] leading-4">
-        {due && due.kind !== "none" && task.dueAt && (
+        {followUp && <span className="inline-flex h-5 items-center rounded-md bg-white/[0.06] px-1.5 whitespace-nowrap">{followUp}</span>}
+        {back && <span className="whitespace-nowrap">{back}</span>}
+        {!back && due && due.kind !== "none" && task.dueAt && (
           <span className={cn("inline-flex h-5 items-center rounded-md px-1.5 whitespace-nowrap", DUE_CHIP[due.kind])} title={due.kind === "overdue" ? "Overdue" : "Due"}>
             {taskDueLabel(task, now)}
           </span>

@@ -104,6 +104,7 @@ const VIEWS: { id: TaskView; label: string }[] = [
   { id: "overdue", label: "Overdue" },
   { id: "today", label: "Today" },
   { id: "upcoming", label: "Upcoming" },
+  { id: "waiting", label: "Waiting" },
   { id: "completed", label: "Completed" },
   { id: "none", label: "Without tasks" },
   { id: "agent", label: "With Orbit Agent" },
@@ -765,7 +766,7 @@ export default function ActionsScreen({
                 key={entry.key}
                 task={entry.task}
                 completed={view === "completed" || done.has(entry.task.id)}
-                dueBadge={view === "all"}
+                dueBadge={view === "all" || view === "waiting"}
                 now={now}
                 viewer={viewer}
                 members={members}

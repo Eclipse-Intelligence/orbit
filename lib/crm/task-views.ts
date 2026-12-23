@@ -108,26 +108,28 @@ export function taskDueLabel(
   return time ? `${day}, ${time}` : day;
 }
 
-export type TaskGroupKind = "overdue" | "today" | "upcoming" | "none";
+export type TaskGroupKind = "overdue" | "today" | "upcoming" | "waiting" | "none";
 
 export const TASK_GROUP_LABELS: Record<TaskGroupKind, string> = {
   overdue: "Overdue",
   today: "Today",
   upcoming: "Upcoming",
+  waiting: "Waiting",
   none: "No date",
 };
 
-const GROUP_ORDER: TaskGroupKind[] = ["overdue", "today", "upcoming", "none"];
+const GROUP_ORDER: TaskGroupKind[] = ["overdue", "today", "upcoming", "waiting", "none"];
 
 export function taskGroupKind(dueAt: string | null | undefined, now: number, timeZone = appTimeZone()): TaskGroupKind {
   const state = taskDueState(dueAt, now, timeZone);
   return state.kind === "later" ? "upcoming" : state.kind;
 }
 
-export function groupTasksByDue<T extends { dueAt: string | null }>(tasks: T[], now: number, timeZone = appTimeZone()) {
+export function groupTasksByDue<T extends { dueAt: string | null; parkedAt?: string | null }>(tasks: T[], now: number, timeZone = appTimeZone()) {
   const groups = new Map<TaskGroupKind, T[]>();
   for (const task of tasks) {
-    const kind = taskGroupKind(task.dueAt, now, timeZone);
+    const due = taskGroupKind(task.dueAt, now, timeZone);
+    const kind = due === "upcoming" && task.parkedAt ? "waiting" : due;
     groups.set(kind, [...(groups.get(kind) ?? []), task]);
   }
   return GROUP_ORDER.flatMap((kind) => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Button from "@/components/_ui/button";
+import UndoToast from "@/components/_ui/undo-toast";
 import { tickReminderAction, undoReminderAction } from "@/app/(crm)/reminders";
 import type { Reminder } from "@/lib/crm/reminders";
 import { settledTicks } from "@/lib/reminder-calendar";
@@ -118,18 +118,5 @@ export function useReminderTicks({ by, onChanged }: { by: string; onChanged: () 
 }
 
 export function ReminderUndoToast({ toast, onUndo }: { toast: Toast | null; onUndo: (reminderId: string) => void }) {
-  if (!toast) return null;
-  return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4.5rem)] z-50 flex justify-center px-4">
-      <div
-        role="status"
-        className="bg-surface-active shadow-overlay caption-style animate-in fade-in-0 slide-in-from-bottom-1 ease-power3-out pointer-events-auto flex max-w-full items-center gap-2.5 rounded-full py-1.5 pr-1.5 pl-3.5 backdrop-blur duration-200"
-      >
-        <span className="text-foreground truncate">Marked done</span>
-        <Button variant="secondary" size="sm" className="hit h-6 rounded-full py-0" onClick={() => onUndo(toast.reminderId)}>
-          Undo
-        </Button>
-      </div>
-    </div>
-  );
+  return toast ? <UndoToast text="Marked done" onUndo={() => onUndo(toast.reminderId)} /> : null;
 }
