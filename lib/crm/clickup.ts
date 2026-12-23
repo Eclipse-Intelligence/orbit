@@ -22,6 +22,7 @@ import { canonicalDomain, canonicalEmail } from "@/lib/crm/normalize";
 import { assertScope } from "@/lib/crm/scopes";
 import { archiveTaskInDb, canChangeTask, createTaskInDb, readTaskInDb, updateTaskInDb } from "@/lib/crm/tasks";
 import { createTaskFromApi, skipDeletedOccurrenceInDb } from "@/lib/crm/task-series";
+import { dayStartIso } from "@/lib/crm/task-time";
 import type { Provenance, Task, TaskWrite, UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { workspaceActors } from "@/lib/crm/workspaces";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/secret";
@@ -169,6 +170,8 @@ type SyncRow = {
   description: string | null;
   due_at: Date | string | null;
   due_has_time: boolean;
+  deadline: string | null;
+  series_id: string | null;
   completed_at: Date | string | null;
   archived_at: Date | string | null;
   updated_at: Date | string;
@@ -206,7 +209,8 @@ type ClickUpEvent = {
 };
 
 const SYNC_COLUMNS = `
-  t.id, t.title, t.description, t.due_at, t.due_has_time, t.completed_at, t.archived_at, t.updated_at,
+  t.id, t.title, t.description, t.due_at, t.due_has_time, t.deadline::text as deadline, t.series_id,
+  t.completed_at, t.archived_at, t.updated_at,
   t.contact_id, t.company_id, t.owner_id, op.email as owner_email, op.other_emails as owner_other_emails,
   coalesce(nullif(trim(concat_ws(' ', ct.first_name, ct.last_name)), ''), ct.email, ct.phone) as contact_name,
   ct.email as contact_email,
@@ -364,8 +368,13 @@ function remoteFields(task: ClickUpTask): Fields {
   };
 }
 
+function dueForClickUp(task: Pick<Task, "dueAt" | "dueHasTime" | "deadline">) {
+  return task.deadline ? { dueAt: dayStartIso(task.deadline), dueHasTime: false } : { dueAt: task.dueAt, dueHasTime: task.dueHasTime };
+}
+
 function localFields(row: SyncRow): Fields {
-  return { title: row.title, dueAt: iso(row.due_at), dueHasTime: Boolean(row.due_has_time) && row.due_at !== null, done: Boolean(row.completed_at) };
+  const due = dueForClickUp({ dueAt: iso(row.due_at), dueHasTime: Boolean(row.due_has_time) && row.due_at !== null, deadline: row.deadline });
+  return { title: row.title, ...due, done: Boolean(row.completed_at) };
 }
 
 function sameDue(local: Fields, snap: Snapshot) {
@@ -932,9 +941,14 @@ function guessedAsLocal(local: Fields, remote: Fields) {
   return dayKeyIn(new Date(local.dueAt)) === dayKeyIn(new Date(remote.dueAt)) ? { ...remote, dueAt: local.dueAt, dueHasTime: true } : remote;
 }
 
-function keptDayOnly(write: Pick<TaskWrite, "dueAt" | "dueHasTime">, saved: Pick<Task, "dueAt" | "dueHasTime">): Snapshot {
-  if (!write.dueHasTime || saved.dueHasTime || !saved.dueAt) return {};
-  return { dueAt: saved.dueAt, dueHasTime: false };
+function keptDayOnly(write: Pick<TaskWrite, "dueAt" | "dueHasTime">, saved: Pick<Task, "dueAt" | "dueHasTime" | "deadline">): Snapshot {
+  const due = dueForClickUp(saved);
+  return write.dueHasTime && !due.dueHasTime && due.dueAt ? due : {};
+}
+
+function toDeadline(write: TaskWrite): TaskWrite {
+  if (write.dueAt === undefined) return write;
+  return { ...write, dueAt: undefined, dueHasTime: undefined, deadline: write.dueAt ? dayKeyIn(new Date(write.dueAt)) : null };
 }
 
 function mergeFields(local: Fields, incoming: Fields, snap: Snapshot, localTime: number, changedAt: number) {
@@ -973,11 +987,9 @@ function mergeFields(local: Fields, incoming: Fields, snap: Snapshot, localTime:
   return { write, next };
 }
 
-async function recurredInClickUp(db: Db, row: SyncRow, write: TaskWrite) {
+function recurredInClickUp(row: SyncRow, write: TaskWrite) {
   const local = localFields(row);
-  if (!local.done || !local.dueAt || !write.dueAt || dayKeyIn(new Date(write.dueAt)) <= dayKeyIn(new Date(local.dueAt))) return false;
-  const found = await db.query("select 1 from crm.tasks where id = $1 and series_id is not null", [row.id]);
-  return (found.rowCount ?? 0) > 0;
+  return Boolean(row.series_id && local.done && local.dueAt && write.dueAt && dayKeyIn(new Date(write.dueAt)) > dayKeyIn(new Date(local.dueAt)));
 }
 
 type PullOutcome = "imported" | "updated" | "unchanged" | "ignored" | "archived";
@@ -1020,22 +1032,20 @@ async function pullRemote(s: Session, task: ClickUpTask, watched: Set<string>): 
         new Date(row.updated_at).getTime(),
         changedAt,
       );
-      if ((write.dueAt === null || write.dueDate === null) && (await db.query("select 1 from crm.tasks where id = $1 and series_id is not null", [row.id])).rowCount) {
-        delete write.dueAt;
-        delete write.dueDate;
-        delete write.dueHasTime;
-      }
-      if (write.completed === false && (await recurredInClickUp(db, row, write))) {
+      if (write.completed === false && recurredInClickUp(row, write)) {
         const kept = localFields(row);
         delete write.completed;
         delete write.dueAt;
-        delete write.dueDate;
         delete write.dueHasTime;
         Object.assign(next, { done: kept.done, dueAt: kept.dueAt, dueHasTime: kept.dueHasTime });
       }
+      if (row.series_id && (row.deadline ? row.completed_at : write.dueAt === null)) {
+        delete write.dueAt;
+        delete write.dueHasTime;
+      }
       const changed = Object.keys(write).length > 0;
       if (changed) {
-        const saved = await updateTaskInDb(db, s.actor, row.id, write, { ...PROVENANCE, sourceUrl: clip(task.url, 2000) });
+        const saved = await updateTaskInDb(db, s.actor, row.id, row.deadline ? toDeadline(write) : write, { ...PROVENANCE, sourceUrl: clip(task.url, 2000) });
         Object.assign(next, keptDayOnly(write, saved.task));
       }
       await db.query(
