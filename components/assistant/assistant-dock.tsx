@@ -1,6 +1,6 @@
 "use client";
 
-import { claudeGrants, type GrantedPermission } from "@/companion/src/protocol";
+import { claudeGrants, type BackgroundTask, type BackgroundWork, type GrantedPermission } from "@/companion/src/protocol";
 import WorkspaceTile from "@/components/workspaces/workspace-tile";
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -8,6 +8,7 @@ import Button from "@/components/_ui/button";
 import HoldButton from "@/components/_ui/hold-button";
 import { Kbd } from "@/components/_ui/command";
 import { Checkbox } from "@/components/_ui/checkbox";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/_ui/dropdown-menu";
 import { Input } from "@/components/_ui/input";
 import { Radio } from "@/components/_ui/radio";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
@@ -30,6 +31,7 @@ import {
   openBriefAction,
   prepareChatFileAction,
   stopConversationAction,
+  stopReplyAction,
 } from "@/app/(crm)/assistant";
 import type { ActiveChat } from "@/lib/assistant/active";
 import type { AgentAnswer, AgentQuestion } from "@/lib/assistant/agent";
@@ -647,9 +649,63 @@ function ToolTrail({ tools }: { tools: DisplayMessage["tools"] }) {
   );
 }
 
-function LiveSteps({ tools, thinking, count = tools.length }: { tools: LiveTool[]; thinking: boolean; count?: number }) {
+const BACKGROUND_LABELS: Record<BackgroundTask["type"], string> = { agent: "Helper agent", command: "Command", other: "Task" };
+
+function elapsed(since: string, now: number) {
+  const seconds = Math.max(0, Math.floor((now - new Date(since).getTime()) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function BackgroundList({ tasks }: { tasks: BackgroundTask[] }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <ul aria-label="Background work" className="mt-1.5 flex max-h-[150px] flex-col gap-1.5 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {tasks.map((task) => {
+        const steps = task.type === "agent" && task.steps ? (task.steps === 1 ? "1 step" : `${task.steps} steps`) : null;
+        const line = [task.status, steps].filter(Boolean).join(" · ");
+        return (
+          <li key={task.id} className="flex min-w-0 shrink-0 flex-col">
+            <span className="text-soft flex min-h-[18px] items-center gap-2 text-[12px] leading-[18px]">
+              <span aria-hidden className="bg-soft size-1.5 shrink-0 animate-pulse rounded-full motion-reduce:animate-none" />
+              <span className="min-w-0 flex-1 truncate">
+                {BACKGROUND_LABELS[task.type]}
+                {task.description ? ` · ${task.description}` : ""}
+              </span>
+              <span className="text-faint shrink-0 tabular-nums">{elapsed(task.startedAt, now)}</span>
+            </span>
+            {line && <span className="text-subtle block truncate pl-3.5 text-[12px] leading-[18px]">{line}</span>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function LiveSteps({
+  tools,
+  thinking,
+  count = tools.length,
+  background = [],
+  replying = true,
+}: {
+  tools: LiveTool[];
+  thinking: boolean;
+  count?: number;
+  background?: BackgroundTask[];
+  replying?: boolean;
+}) {
   const list = useRef<HTMLOListElement>(null);
   const rows = tools.length + (thinking ? 1 : 0);
+  const showSteps = background.length === 0 || (replying && rows > 0);
 
   useEffect(() => {
     const node = list.current;
@@ -659,30 +715,40 @@ function LiveSteps({ tools, thinking, count = tools.length }: { tools: LiveTool[
   }, [rows, tools]);
 
   return (
-    <div className="rounded-xl border border-dashed border-white/15 px-3 py-2" aria-live="polite">
-      <span className="text-subtle font-mono text-[10.5px] leading-4 tracking-[0.08em] uppercase">
-        Working{count > 0 ? ` · ${count}` : ""}
-      </span>
-      <ol
-        ref={list}
-        aria-label="Steps so far"
-        className="mt-1.5 flex max-h-[62px] flex-col gap-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {rows > 3 && <li aria-hidden className="pointer-events-none sticky top-0 z-10 -mb-[18px] h-3.5 shrink-0 bg-gradient-to-b from-[#1c1c1c] to-transparent" />}
-        {tools.map((tool) => (
-          <li key={tool.id} className="text-subtle flex min-h-[18px] shrink-0 items-center gap-2 text-[12px] leading-[18px]">
-            <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", tool.status === "running" ? "bg-soft animate-pulse" : "bg-faint")} />
-            <span className="truncate">{tool.label}</span>
-            <span className="text-faint shrink-0">{tool.status === "done" ? "✓" : "…"}</span>
-          </li>
-        ))}
-        {thinking && (
-          <li className="text-subtle flex min-h-[18px] shrink-0 items-center gap-2 text-[12px] leading-[18px]">
-            <span aria-hidden className="bg-soft size-1.5 shrink-0 animate-pulse rounded-full" />
-            Thinking…
-          </li>
-        )}
-      </ol>
+    <div className="rounded-xl border border-dashed border-white/15 px-3 py-2">
+      {showSteps && (
+        <div aria-live="polite">
+          <span className="text-subtle font-mono text-[10.5px] leading-4 tracking-[0.08em] uppercase">
+            Working{count > 0 ? ` · ${count}` : ""}
+          </span>
+          <ol
+            ref={list}
+            aria-label="Steps so far"
+            className="mt-1.5 flex max-h-[62px] flex-col gap-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {rows > 3 && <li aria-hidden className="pointer-events-none sticky top-0 z-10 -mb-[18px] h-3.5 shrink-0 bg-gradient-to-b from-[#1c1c1c] to-transparent" />}
+            {tools.map((tool) => (
+              <li key={tool.id} className="text-subtle flex min-h-[18px] shrink-0 items-center gap-2 text-[12px] leading-[18px]">
+                <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", tool.status === "running" ? "bg-soft animate-pulse" : "bg-faint")} />
+                <span className="truncate">{tool.label}</span>
+                <span className="text-faint shrink-0">{tool.status === "done" ? "✓" : "…"}</span>
+              </li>
+            ))}
+            {thinking && (
+              <li className="text-subtle flex min-h-[18px] shrink-0 items-center gap-2 text-[12px] leading-[18px]">
+                <span aria-hidden className="bg-soft size-1.5 shrink-0 animate-pulse rounded-full" />
+                Thinking…
+              </li>
+            )}
+          </ol>
+        </div>
+      )}
+      {background.length > 0 && (
+        <div className={cn(showSteps && "mt-2 border-t border-white/[0.08] pt-2")}>
+          <span className="text-subtle font-mono text-[10.5px] leading-4 tracking-[0.08em] uppercase">Background · {background.length}</span>
+          <BackgroundList tasks={background} />
+        </div>
+      )}
     </div>
   );
 }
@@ -723,6 +789,7 @@ function Message({ message, onAnswer }: { message: DisplayMessage; onAnswer: Ans
             )}
           </div>
         )}
+        {message.seen && !message.waiting && <p className="caption-style text-subtle text-right">Seen</p>}
       </div>
     );
   }
@@ -811,6 +878,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [working, setWorking] = useState<Working | null>(null);
+  const [background, setBackground] = useState<BackgroundWork | null>(null);
   const [history, setHistory] = useState<ConversationSummary[] | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [handledBrief, setHandledBrief] = useState<string | null>(null);
@@ -829,6 +897,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const streams = useRef(new Set<AbortController>());
   const steerQueue = useRef<Promise<void>>(Promise.resolve());
   const pickedUp = useRef(new Set<string>());
+  const seenUp = useRef(new Set<string>());
   const shownMessages = useRef<DisplayMessage[]>([]);
   const resumedFor = useRef<string | null>(null);
   const steerEpoch = useRef(0);
@@ -1020,7 +1089,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       setConversation(event.conversation);
     }
     if (event.type === "user") {
-      const saved = pickedUp.current.has(event.message.id) ? { ...event.message, waiting: false } : event.message;
+      const saved = pickedUp.current.has(event.message.id) ? { ...event.message, waiting: false, ...(seenUp.current.has(event.message.id) ? { seen: true } : {}) } : event.message;
       setMessages((current) => {
         if (current.some((message) => message.id === saved.id)) return current;
         if (!event.message.waiting) return [...current.filter((message) => !message.id.startsWith("local-") || message.waiting), saved];
@@ -1030,9 +1099,12 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     }
     if (event.type === "steered") {
       const ids = new Set(event.ids);
-      for (const id of event.ids) pickedUp.current.add(id);
+      for (const id of event.ids) {
+        pickedUp.current.add(id);
+        if (event.seen) seenUp.current.add(id);
+      }
       setMessages((current) => {
-        const moved = current.filter((message) => ids.has(message.id)).map((message) => ({ ...message, waiting: false }));
+        const moved = current.filter((message) => ids.has(message.id)).map((message) => ({ ...message, waiting: false, ...(event.seen ? { seen: true } : {}) }));
         return moved.length > 0 ? [...current.filter((message) => !ids.has(message.id)), ...moved] : current;
       });
     }
@@ -1042,6 +1114,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
         return [...others, { id: event.id, label: event.label, status: event.status }];
       });
     }
+    if (event.type === "background") setBackground(event.background);
     if (event.type === "draft") setStreamed(event.text);
     if (event.type === "message" || event.type === "actions" || event.type === "error") setStreamed(null);
     if (event.type === "message") {
@@ -1091,6 +1164,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     setBusy(false);
     setStreamed(null);
     setLive([]);
+    setBackground(null);
     return view.current;
   }
 
@@ -1187,6 +1261,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
         setBusy(false);
         setLive([]);
         setStreamed(null);
+        setBackground(null);
       }
       if (current() && last && kind === "run" && waiting.current && conversationId.current) {
         waiting.current = false;
@@ -1213,6 +1288,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     setNotice(null);
     setLive([]);
     setStreamed(null);
+    setBackground(null);
     return stream(body, mine, "run", { held });
   }
 
@@ -1486,6 +1562,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     recovering.current += 1;
     waiting.current = false;
     setWorking(null);
+    setBackground(null);
     setNotice(null);
     const queued = shownMessages.current.filter((message) => message.waiting && message.id.startsWith("local-"));
     putBack(queued.flatMap((message) => unsent.current.get(message.id) ?? []));
@@ -1494,6 +1571,16 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       current.filter((message) => !(message.waiting && message.id.startsWith("local-"))).map((message) => (message.waiting ? { ...message, waiting: false } : message)),
     );
     if (stopped && unsaved.length === 0) void finishStop(stopped, null);
+  }
+
+  async function stopReplyOnly() {
+    const id = conversationId.current;
+    if (!id) return;
+    setError(null);
+    const result = await stopReplyAction(id).catch(() => ({ error: "Couldn't stop that reply. Try again.", everything: false }));
+    if (conversationId.current !== id) return;
+    if (result.error) setError(result.error);
+    else if (result.everything) stopTurn();
   }
 
   function submit(event: FormEvent) {
@@ -1665,6 +1752,8 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   );
   const noAgent = connected !== null && connected.length === 0;
   const following = !busy && working?.where === "mac" ? working : null;
+  const backgroundNow = busy ? (background?.tasks ?? []) : (following?.background ?? []);
+  const replyingNow = busy ? (background?.replying ?? true) : (following?.replying ?? true);
   const statusLine = error ? null : (notice ?? (working && !busy && !following ? workingText(working) : null));
   const signedOut = !noAgent && connected !== null && chatSource !== null && !connected.includes(chatSource) ? signInLine(chatSource) : null;
   const position = {
@@ -1876,8 +1965,10 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                   )}
                 </div>
               )}
-              {following && !error && <LiveSteps tools={following.recent ?? []} count={following.steps} thinking={!following.current} />}
-              {busy && (live.length > 0 || !streamed) && <LiveSteps tools={live} thinking={live.every((tool) => tool.status === "done") && !streamed} />}
+              {following && !error && <LiveSteps tools={following.recent ?? []} count={following.steps} thinking={!following.current} background={backgroundNow} replying={replyingNow} />}
+              {busy && (live.length > 0 || !streamed || backgroundNow.length > 0) && (
+                <LiveSteps tools={live} thinking={live.every((tool) => tool.status === "done") && !streamed} background={backgroundNow} replying={replyingNow} />
+              )}
               {busy && streamed && (
                 <div className="flex flex-col gap-2">
                   <div aria-busy="true">
@@ -2025,11 +2116,27 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
               </button>
               <AttachButton compact id="assistant-files" onFiles={(picked) => void files.add(picked)} />
               <span className="flex-1" />
-              {(busy || Boolean(working)) && (
-                <Button variant="secondary" size="icon" type="button" aria-label="Stop" className="shrink-0" onClick={stopTurn}>
-                  <StopIcon aria-hidden className="size-3.5" />
-                </Button>
-              )}
+              {(busy || Boolean(working)) &&
+                (backgroundNow.length > 0 ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="secondary" size="icon" type="button" aria-label="Stop" className="shrink-0">
+                        <StopIcon aria-hidden className="size-3.5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent side="top" align="end" className={cn(MENU_LAYER, "w-60")}>
+                      <DropdownMenuItem onSelect={() => void stopReplyOnly()} className="flex-col items-start gap-0">
+                        Stop reply
+                        <span className="caption-style text-subtle">Background work keeps running.</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={stopTurn}>Stop everything</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <Button variant="secondary" size="icon" type="button" aria-label="Stop" className="shrink-0" onClick={stopTurn}>
+                    <StopIcon aria-hidden className="size-3.5" />
+                  </Button>
+                ))}
               <Button
                 variant="primary"
                 size="icon"

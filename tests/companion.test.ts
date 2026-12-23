@@ -39,7 +39,7 @@ import { launchPath, launchPlist, strayAgents } from "@/companion/src/launch";
 import { keepSessions, sessionFileExists } from "@/companion/src/config";
 import { imageBlock, savedFile } from "@/companion/src/images";
 import { UNSAVED_STEP, createOutbox } from "@/companion/src/outbox";
-import { READ_ONLY_COMMANDS, READ_ONLY_TOOLS, cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
+import { CLAUDE_WORK_NOTE, READ_ONLY_COMMANDS, READ_ONLY_TOOLS, cleanEnv, grantedFromSuggestions, permissionRules, rejected, retrying, runSession, transient, type SessionApi, type Sdk } from "@/companion/src/turn";
 import { agentPackageUrl, versionBefore } from "@/companion/src/release";
 import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, CLOCK_TICK_MAX_MS, TIMER_MAX_MS, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock } from "@/companion/src/check-in";
 
@@ -1204,7 +1204,7 @@ describe("Orbit Agent session runner", () => {
     assert.deepEqual(api.opened, [true]);
     assert.equal(options.model, "claude-opus-5-5");
     assert.equal(options.effort, "high");
-    assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: "Be Orbit." });
+    assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: `Be Orbit.${CLAUDE_WORK_NOTE}` });
     assert.equal(options.resume, "sess-1");
     assert.equal(options.cwd, folder);
     assert.equal(options.settingSources, undefined);

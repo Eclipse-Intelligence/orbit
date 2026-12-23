@@ -866,8 +866,8 @@ A group only appears once Orbit Agent reports that account signed in. Reasoning 
 1. You send a message (up to 200,000 characters). A turn still running in that chat is cancelled first.
 2. Orbit queues a job for your Orbit Agent, which hands the message to the chat's own Claude Code session or Codex thread. The model gets Claude Code's or Codex's own system prompt with Orbit's instructions added (who you are, the brand profile, a map of tool areas and guides, the rules and answer style), every Orbit tool, and only what the session hasn't had yet: normally your message, with a short Orbit block giving the date and time in London, whether web search is on and any learned notes related to it that have changed. Guides for jobs such as first emails, proposals and workflows are read when needed.
 3. Read tools run straight away as you, and the dock shows each step as it lands (for example "Checking tasks").
-4. You can keep typing while it works ("actually, only the London ones"). The message shows in the chat straight away, marked "Sent while Orbit was working", and the agent reads it at its next step, or Orbit answers it in a follow-on job if the turn had already finished. A message sent while a card waits declines the card, with the message as the reason. A message that couldn't be sent goes back in the message box.
-5. The turn ends when the model finishes. Stop ends it on the agent too, not just in the browser, and closes any card still waiting. A read tool that runs for more than 90 seconds is stopped, and an approved change runs only once even if it is approved twice.
+4. You can keep typing while it works ("actually, only the London ones"). The message shows in the chat straight away, marked "Sent while Orbit was working" and then "Seen" once the agent has read it. The agent reads it at its next step (on Claude, a command or helper agent that has run for 20 seconds moves to the background so it reads it at once), or Orbit answers it in a follow-on job if the turn had already finished. A message sent while a card waits declines the card, with the message as the reason. A message that couldn't be sent goes back in the message box.
+5. The turn ends when the model finishes. On Claude with Orbit Agent 2.9.0, work Claude runs in the background (helper agents, long commands) keeps going after the reply: the chat stays working, the working box lists each task under "Background · N" with what it is doing, and Claude reports when each one ends. Stop ends it on the agent too, not just in the browser, and closes any card still waiting. While background work runs, Stop offers Stop reply, which stops only the current answer, and Stop everything. A read tool that runs for more than 90 seconds is stopped, and an approved change runs only once even if it is approved twice.
 
 Replies are markdown, with links to the records they mention. Copy copies a reply as plain text. If the connection drops, the dock keeps checking the chat and shows the answer when it is saved.
 
@@ -953,7 +953,7 @@ Claude account models run through Orbit Agent, a small command-line program on y
 2. In Settings › Connections, AI accounts, choose Pair a Mac. Orbit shows a command with a one-time code that works for 10 minutes:
 
    ```bash
-   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.8.0.tgz orbit-agent --pair ABCD-EFGH --install
+   npx -y --package=https://orbit.geteclipse.co/downloads/orbit-agent-2.9.0.tgz orbit-agent --pair ABCD-EFGH --install
    ```
 
    The version in the address is the one current when the command was shown. Every `/downloads/orbit-agent-<version>.tgz` address serves the current package (a rewrite in `next.config.ts`), so an older command or an installed agent never gets a 404. On any other Orbit address the command uses that address for the package and adds `--url <address>`.
@@ -997,7 +997,7 @@ ChatGPT in Orbit is Codex as it runs in a terminal: each chat is one Codex threa
 | `POST` | `/api/companion/jobs/{id}/permission` | `Authorization: Bearer oa_…`, job claimed by this Mac | Turns a permission request into a card, or answers it at once |
 | `POST` | `/api/companion/jobs/{id}/permission/{toolUseId}` | `Authorization: Bearer oa_…`, job claimed by this Mac | Waits up to 25 seconds for the card's decision |
 | `POST` | `/api/companion/jobs/{id}/tool` | `Authorization: Bearer oa_…`, job claimed by this Mac | Runs one read tool as the paired user, or returns the result of an approved change |
-| `POST` | `/api/companion/jobs/{id}/messages` | `Authorization: Bearer oa_…`, job claimed by this Mac | The messages sent in the chat while the job runs |
+| `POST` | `/api/companion/jobs/{id}/messages` | `Authorization: Bearer oa_…`, job claimed by this Mac | The messages sent in the chat while the job runs, and `interruptAt` when the person chose Stop reply |
 | `POST` | `/api/companion/jobs/{id}/complete` | `Authorization: Bearer oa_…`, job claimed by this Mac | Ends the job |
 | `POST` | `/api/companion/jobs/{id}/fail` | `Authorization: Bearer oa_…`, job claimed by this Mac | Marks the job failed with a message |
 

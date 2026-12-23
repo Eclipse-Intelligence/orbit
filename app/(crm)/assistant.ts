@@ -3,7 +3,7 @@
 import { listActiveChats, markChatSeen } from "@/lib/assistant/active";
 import type { ModelSource } from "@/lib/assistant/models";
 import type { AgentAnswer } from "@/lib/assistant/agent";
-import { answerCard, chatDefaults, deleteConversation, getConversation, listConversations, openBrief, stopConversation, type AssistantAction } from "@/lib/assistant/chat";
+import { answerCard, chatDefaults, deleteConversation, getConversation, listConversations, openBrief, stopConversation, stopReply, type AssistantAction } from "@/lib/assistant/chat";
 import { discardChatFiles, prepareChatFile, type PreparedChatFile } from "@/lib/assistant/files";
 import { getUserActor } from "@/lib/auth/user";
 import { CrmError } from "@/lib/crm/errors";
@@ -55,6 +55,16 @@ export async function deleteConversationAction(id: string) {
     return {};
   } catch (error) {
     return { error: error instanceof CrmError ? error.message : "Couldn't delete that chat. Try again." };
+  }
+}
+
+export async function stopReplyAction(id: string): Promise<{ error?: string; everything?: boolean }> {
+  const user = await getUserActor();
+  if (!user) return { error: "Sign in again." };
+  try {
+    return await stopReply(user, id);
+  } catch (error) {
+    return { error: error instanceof CrmError ? error.message : "Couldn't stop that reply. Try again." };
   }
 }
 

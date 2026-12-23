@@ -6,6 +6,8 @@ export const MINIMUM_AGENT_VERSION = "2.8.0";
 
 export const TASK_RUN_AGENT_VERSION = "2.4.0";
 
+export const BACKGROUND_AGENT_VERSION = "2.9.0";
+
 export type AgentProvider = "claude" | "codex";
 
 export type AgentAccounts = { claude?: boolean; codex?: boolean; codexApiKey?: boolean };
@@ -65,11 +67,24 @@ export type CompanionSteer = CompanionMessage;
 
 export type StepCall = { id: string; name: string; input: Record<string, unknown> };
 
+export type BackgroundTaskType = "agent" | "command" | "other";
+
+export type BackgroundTask = { id: string; type: BackgroundTaskType; description: string; status: string | null; steps: number | null; startedAt: string };
+
+export type BackgroundWork = { tasks: BackgroundTask[]; replying: boolean };
+
+export const BACKGROUND_TASKS_MAX = 20;
+export const BACKGROUND_TEXT_MAX = 300;
+export const BACKGROUND_STATUS_MAX = 160;
+
+export type CompanionPoll = { messages: CompanionSteer[]; interruptAt?: string | null };
+
 export type CompanionPost =
   | { seq: number; kind: "session"; sessionId: string; through: number; pending?: boolean; promptHash?: string }
   | { seq: number; kind: "step"; key: string; text: string; calls: StepCall[] }
   | { seq: number; kind: "result"; key: string; name: string; content: string; isError: boolean; part: number; parts: number; length: number }
-  | { seq: number; kind: "steered"; id: string };
+  | { seq: number; kind: "steered"; id: string }
+  | ({ seq: number; kind: "background" } & BackgroundWork);
 
 export type CompanionPermission = {
   toolUseId: string;

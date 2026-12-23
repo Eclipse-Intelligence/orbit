@@ -1,6 +1,7 @@
-import type { CanUseTool, Options, PermissionResult, PermissionUpdate, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { CanUseTool, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
 import { CHECK_IN_HOOK_SECONDS, CHECK_IN_UNANSWERED, CHECK_IN_WAIT_MS, STOPPED_IN_ORBIT, StoppedInOrbit, beforeDeadline, createCheckIn, createWorkClock, holding, stopIfStopped, type WorkClock } from "./check-in";
+import { createBackground, type ReadOutput } from "./background";
 import { readOnlyCommand } from "./read-only";
 import { imageBlock, savedFile, type ConvertImage, type ImageBlock, type TextBlock } from "./images";
 import { createOutbox, type Outbox } from "./outbox";
@@ -32,6 +33,7 @@ export type SessionApi = {
   wait: (toolUseId: string) => Promise<CompanionWait>;
   tool: (call: CompanionCall) => Promise<CompanionToolResult>;
   steers?: () => Promise<CompanionSteer[]>;
+  interruptAt?: () => string | null;
 };
 
 export type SessionDeps = {
@@ -52,6 +54,10 @@ export type SessionDeps = {
   outbox?: { partChars?: number; batchBytes?: number };
   clock?: WorkClock;
   checkInWaitMs?: number;
+  backgroundPostMs?: number;
+  outputEveryMs?: number;
+  foregroundAfterMs?: number;
+  settleMs?: number;
 };
 
 export type SessionEnding = CompanionEnding & { reply: string | null };
@@ -68,6 +74,16 @@ export function readsFreely(toolName: string, webSearch: boolean) {
 const STEER_EVERY_MS = 3_000;
 const RETRY_MS = 2_000;
 const TOOL_USE_KEY = "claudecode/toolUseId";
+export const FOREGROUND_AFTER_MS = 20_000;
+export const SETTLE_MS = 20_000;
+const BLOCKING_TOOLS = new Set(["Bash", "Agent", "Task"]);
+
+export const CLAUDE_WORK_NOTE = `
+
+# Long work
+Run anything that takes more than a couple of minutes in the background: Bash with run_in_background, or an Agent in the background. Never block waiting on it: no sleep loops and no blocking waits. You stay in the chat while it runs and hear when it finishes. The user's messages reach you while you work and never stop you or your background work. Answer them straight away.`;
+
+type ControlledQuery = Partial<Pick<Query, "interrupt" | "backgroundTasks">> & { getTaskOutput?: ReadOutput };
 
 export const STRIPPED_ENV = [
   "ANTHROPIC_API_KEY",
@@ -359,7 +375,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const options: Options = {
     model: request.model,
     effort: request.effort,
-    systemPrompt: { type: "preset", preset: "claude_code", append: request.system },
+    systemPrompt: { type: "preset", preset: "claude_code", append: `${request.system}${CLAUDE_WORK_NOTE}` },
     cwd: deps.folder,
     ...(sessionFound && job.sessionId ? { resume: job.sessionId } : {}),
     mcpServers: { [SERVER]: orbit },
@@ -375,6 +391,8 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     canUseTool,
     ...(request.checkInAfterMs ? { hooks: { PreToolUse: [{ hooks: [pause], timeout: CHECK_IN_HOOK_SECONDS }] } } : {}),
     includePartialMessages: true,
+    agentProgressSummaries: true,
+    perTaskStopAffordance: true,
     extraArgs: { "replay-user-messages": null },
     env: cleanEnv(deps.env),
     abortController: abort,
@@ -390,6 +408,8 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   const folded = new Set<string>(input.messages.map((message) => message.id));
   const unanswered = new Set<string>(input.messages.map((message) => message.id));
   const lastSent = input.messages.at(-1)?.id ?? null;
+  const foreground = new Map<string, number>();
+  const backgrounding = new Set<string>();
   let sessionId: string | null = null;
   let model: string | null = null;
   let usage: Record<string, unknown> | null = null;
@@ -399,12 +419,83 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
   let wrote = false;
   let outputs = 0;
   let draft = "";
+  let turning = true;
+  let queuedTurns = 0;
+  let interrupting = false;
+  let interruptSeen: string | null = null;
+  let settle: ReturnType<typeof setTimeout> | null = null;
 
   const fold = (ids: string[]) => {
     for (const id of ids) {
       if (!pushed.has(id) || folded.has(id)) continue;
       folded.add(id);
       outbox.push({ kind: "steered", id });
+    }
+  };
+
+  abort.signal.addEventListener("abort", () => queue.close(), { once: true });
+  const stream = deps.sdk.query({ prompt: queue.messages(), options });
+  const control = stream as unknown as ControlledQuery;
+
+  const unsettle = () => {
+    if (settle) clearTimeout(settle);
+    settle = null;
+  };
+  const idle = () => !turning && queuedTurns === 0 && unanswered.size === 0 && background.size === 0;
+  const maybeClose = () => {
+    if (queue.closed) return;
+    if (!idle()) {
+      unsettle();
+      return;
+    }
+    if (!background.seen) {
+      queue.close();
+      return;
+    }
+    settle ??= setTimeout(() => {
+      settle = null;
+      if (idle()) queue.close();
+    }, deps.settleMs ?? SETTLE_MS);
+  };
+  const background = createBackground({
+    post: (work) => outbox.push({ kind: "background", ...work }),
+    replying: () => turning,
+    onChange: () => maybeClose(),
+    readOutput: (taskId) => (typeof control.getTaskOutput === "function" ? control.getTaskOutput(taskId) : Promise.resolve(undefined)),
+    postEveryMs: deps.backgroundPostMs,
+    outputEveryMs: deps.outputEveryMs,
+  });
+  const setTurning = (value: boolean) => {
+    if (turning === value) return;
+    turning = value;
+    if (value) unsettle();
+    background.touch();
+  };
+
+  const interruptIfAsked = () => {
+    const asked = deps.api.interruptAt?.() ?? null;
+    if (!asked || asked === interruptSeen) return;
+    interruptSeen = asked;
+    if (!turning || typeof control.interrupt !== "function") return;
+    interrupting = true;
+    control.interrupt().catch(() => {
+      interrupting = false;
+    });
+  };
+
+  const freeBlockedTurn = () => {
+    if (typeof control.backgroundTasks !== "function" || ![...pushed].some((id) => !folded.has(id))) return;
+    const now = Date.now();
+    for (const [id, since] of foreground) {
+      if (now - since < (deps.foregroundAfterMs ?? FOREGROUND_AFTER_MS) || backgrounding.has(id)) continue;
+      backgrounding.add(id);
+      control.backgroundTasks(id).then(
+        (moved) => {
+          backgrounding.delete(id);
+          if (moved) foreground.delete(id);
+        },
+        () => foreground.delete(id),
+      );
     }
   };
 
@@ -416,8 +507,14 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
       for (const steer of await deps.api.steers()) {
         if (pushed.has(steer.id) || queue.closed) continue;
         pushed.add(steer.id);
-        queue.push(await userMessage({ ...steer, composed: true }, deps.folder, deps));
+        const message = await userMessage({ ...steer, composed: true }, deps.folder, deps);
+        if (queue.closed) continue;
+        if (!turning) unanswered.add(steer.id);
+        setTurning(true);
+        queue.push(message);
       }
+      interruptIfAsked();
+      freeBlockedTurn();
     } catch {
       return;
     } finally {
@@ -425,22 +522,32 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
     }
   };
   const timer = deps.api.steers ? setInterval(() => void poll(), deps.steerEveryMs ?? STEER_EVERY_MS) : null;
-  abort.signal.addEventListener("abort", () => queue.close(), { once: true });
 
-  const stream = deps.sdk.query({ prompt: queue.messages(), options });
   let crashed: unknown = null;
   try {
     for await (const message of stream as AsyncIterable<SDKMessage>) {
       const lifecycle = message as { type: string; command_uuid?: unknown; state?: unknown };
       if (lifecycle.type === "command_lifecycle") {
-        if (lifecycle.state === "started" && typeof lifecycle.command_uuid === "string") fold([lifecycle.command_uuid]);
+        if (lifecycle.state === "started" && typeof lifecycle.command_uuid === "string") {
+          setTurning(true);
+          fold([lifecycle.command_uuid]);
+        }
       } else if (message.type === "system" && message.subtype === "init") {
         if (message.session_id && message.session_id !== sessionId) {
           sessionId = message.session_id;
           outbox.push({ kind: "session", sessionId, through: input.through });
         }
+      } else if (message.type === "system" && message.subtype === "background_tasks_changed") {
+        background.replace(Array.isArray(message.tasks) ? message.tasks : []);
+      } else if (message.type === "system" && message.subtype === "task_started") {
+        background.started(message);
+      } else if (message.type === "system" && message.subtype === "task_progress") {
+        background.progress(message);
+      } else if (message.type === "system" && message.subtype === "task_notification") {
+        background.ended(message.task_id);
       } else if (message.type === "stream_event") {
         if (message.parent_tool_use_id) continue;
+        setTurning(true);
         const event = message.event as { type?: string; delta?: { type?: string; text?: string } };
         if (event.type === "message_start") draft = "";
         else if (event.type === "content_block_delta" && event.delta?.type === "text_delta" && event.delta.text) {
@@ -449,6 +556,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         }
       } else if (message.type === "assistant") {
         if (message.parent_tool_use_id) continue;
+        setTurning(true);
         fold(echoedIds(message));
         const id = message.message.id ?? message.uuid;
         const step = steps.get(id) ?? { text: "", calls: [] };
@@ -464,6 +572,7 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
           } else if (block.type === "tool_use" && !step.calls.some((call) => call.id === block.id)) {
             step.calls.push({ id: block.id, name: block.name, input: (block.input ?? {}) as Record<string, unknown> });
             if (block.name === "WebSearch") webCalls.add(block.id);
+            if (BLOCKING_TOOLS.has(block.name) && (block.input as { run_in_background?: unknown } | undefined)?.run_in_background !== true) foreground.set(block.id, Date.now());
             changed = true;
           }
         }
@@ -475,17 +584,21 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
         if (!Array.isArray(content)) continue;
         for (const block of content) {
           if (block.type !== "tool_result") continue;
+          foreground.delete(block.tool_use_id);
           if (webCalls.has(block.tool_use_id)) collectSources(message.tool_use_result, sources);
           const name = [...steps.values()].flatMap((step) => step.calls).find((call) => call.id === block.tool_use_id)?.name ?? "tool";
           outbox.push({ kind: "result", key: block.tool_use_id, name, content: text(block.content), isError: block.is_error === true });
         }
       } else if (message.type === "result") {
         fold(echoedIds(message));
+        const stopped = interrupting;
+        interrupting = false;
         usage = (message.usage as unknown as Record<string, unknown>) ?? null;
         cutOff = turnCut || message.stop_reason === "max_tokens";
         turnCut = false;
         failure = null;
-        if (message.subtype !== "success") failure = message.errors.join(" ") || "Claude Code stopped before finishing.";
+        if (stopped) cutOff = false;
+        else if (message.subtype !== "success") failure = message.errors.join(" ") || "Claude Code stopped before finishing.";
         else if (message.is_error && !cutOff) failure = message.result || "Claude Code couldn't answer.";
         else if (!wrote && message.result) outbox.push({ kind: "step", key: `output-${job.id}-${++outputs}`, text: message.result, calls: [] });
         wrote = false;
@@ -495,15 +608,20 @@ export async function runSession(job: CompanionJob, deps: SessionDeps): Promise<
           if (!oldest.done) unanswered.delete(oldest.value);
         }
         for (const id of answered) unanswered.delete(id);
-        if (lastSent && answered.includes(lastSent)) unanswered.clear();
+        if (stopped || (lastSent && answered.includes(lastSent))) unanswered.clear();
         const queued = (message as { queued_turn_count?: unknown }).queued_turn_count;
-        if (!(typeof queued === "number" && queued > 0) && unanswered.size === 0) queue.close();
+        queuedTurns = typeof queued === "number" && queued > 0 ? queued : 0;
+        foreground.clear();
+        setTurning(false);
+        maybeClose();
       }
     }
   } catch (error) {
     crashed = error;
   } finally {
     if (timer) clearInterval(timer);
+    unsettle();
+    background.stop();
     if (!deps.clock) clock.stop();
     queue.close();
   }
