@@ -44,6 +44,8 @@ type CompaniesState = {
   remindersDue: number | null;
   remindersDetail: string | null;
   remindersStamp: { count: number; by: string };
+  daysStamp: { count: number; by: string };
+  touchDays: (by: string) => void;
   openReminders: (focus?: boolean) => void;
   openReminder: (id: string) => void;
   touchReminders: (by: string) => void;
@@ -91,6 +93,8 @@ export const useCompaniesStore = create<CompaniesState>((set) => ({
   remindersDue: null,
   remindersDetail: null,
   remindersStamp: { count: 0, by: "" },
+  daysStamp: { count: 0, by: "" },
+  touchDays: (by) => set((state) => ({ daysStamp: { count: state.daysStamp.count + 1, by } })),
   openReminders: (focus = true) => set((state) => ({ remindersOpen: true, remindersAsked: state.remindersAsked + 1, remindersFocus: focus, remindersDetail: null })),
   openReminder: (id) => set((state) => ({ remindersOpen: true, remindersAsked: state.remindersAsked + 1, remindersFocus: false, remindersDetail: id })),
   touchReminders: (by) => set((state) => ({ remindersStamp: { count: state.remindersStamp.count + 1, by } })),

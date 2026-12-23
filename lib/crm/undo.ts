@@ -1,3 +1,4 @@
+import { BRING_BACK_OPERATION } from "@/lib/crm/task-parking";
 import { auditWho, type AuditWho } from "@/lib/crm/audit-actor";
 import { durationLabel } from "@/lib/crm/task-time";
 import { taskStatusLabel } from "@/lib/crm/task-status";
@@ -577,6 +578,9 @@ async function describeEvent(
   if (event.event_type.endsWith(".undone")) return refuse(`Undid a change to ${entityName}`, "This is already an undo.");
   if (entity === "task" && REPEAT_MOVES.has(event.operation)) {
     return refuse(event.operation === "repeat_roll" ? `Moved ${entityName} on to its next date` : `Made the next ${entityName}`, "Can't undo a repeat. Undo the Done, or change or skip the task instead.");
+  }
+  if (entity === "task" && event.operation === BRING_BACK_OPERATION) {
+    return refuse(`Brought back ${entityName}`, "Can't undo: it came back from Waiting. Move the task instead.");
   }
   if (entity === "task" && event.operation === "undo_repeat") {
     return refuse(`Archived task ${entityName}`, "Can't undo: it was archived when the one before it was reopened.");

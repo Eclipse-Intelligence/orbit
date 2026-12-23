@@ -33,7 +33,7 @@ import {
   docsDailyNote,
   docsLinkTargets,
   docsListPage,
-  docsMeetings,
+  docsDay,
   docsMentions,
   docsNav,
   docsNoteTitles,
@@ -168,7 +168,7 @@ export const docsReads = {
     const params = search(request);
     return docsDailyList(actor, { from: params.get("from") ?? undefined, to: params.get("to") ?? undefined });
   },
-  meetings: ({ actor, request }: DocsCall) => docsMeetings(actor, dateParam(search(request).get("date"))),
+  day: ({ actor, request }: DocsCall) => docsDay(actor, dateParam(search(request).get("date"))),
   activity: ({ actor }: DocsCall) => docsActivity(actor),
   async live({ actor, params }: DocsCall) {
     const opened = await openLiveDoc(actor, params.id);

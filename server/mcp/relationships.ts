@@ -488,7 +488,7 @@ export function registerRelationshipTools(server: McpServer, actor: Actor) {
     "get_due_actions",
     {
       description:
-        "List tasks: all open tasks (overdue first, then by due date, undated last), overdue, today (including undated, the default), upcoming, recently completed, or companies with no open task (view none). Each task has dueDate (its London day), dueHasTime (false means due any time that day; dueAt is then London midnight), durationMinutes and scheduledBy (person when someone gave it a time, including dragging or resizing it on the Calendar page; planner when Plan placed it). Plan never moves a block a person placed. Open tasks have looksDone: null, or the activityId, kind (email, call or meeting), when and note of something Orbit thinks does what the task asks.",
+        "List tasks: all open tasks (overdue first, then by due date, undated last), overdue, today (including undated, the default), upcoming, waiting (in a Waiting column; parkedAt set means it comes back by itself on its dueDate, or when its contact replies if backOnReply), recently completed, or companies with no open task (view none). Each task has dueDate (its London day), dueHasTime (false means due any time that day; dueAt is then London midnight), durationMinutes and scheduledBy (person when someone gave it a time, including dragging or resizing it on the Calendar page; planner when Plan placed it). Plan never moves a block a person placed. Open tasks have looksDone: null, or the activityId, kind (email, call or meeting), when and note of something Orbit thinks does what the task asks.",
       inputSchema: { view: z.enum(TASK_VIEWS).optional() },
     },
     async (args) =>

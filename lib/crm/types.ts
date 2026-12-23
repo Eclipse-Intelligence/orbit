@@ -217,7 +217,7 @@ export type TaskBoardColumn = {
 export const TASK_LAYOUTS = ["list", "board"] as const;
 export type TaskLayout = (typeof TASK_LAYOUTS)[number];
 
-export const TASK_VIEWS = ["all", "overdue", "today", "upcoming", "completed", "none", "agent"] as const;
+export const TASK_VIEWS = ["all", "overdue", "today", "upcoming", "waiting", "completed", "none", "agent"] as const;
 export type TaskView = (typeof TASK_VIEWS)[number];
 
 export type Contact = {
@@ -434,6 +434,11 @@ export type Task = {
   scheduledBy: TaskScheduledBy | null;
   remindMinutes: number | null;
   completedAt: string | null;
+  parkedAt: string | null;
+  backOnReply: boolean;
+  followUps: number;
+  returnedAt: string | null;
+  returnedOnReply: boolean;
   status: TaskColumnKind;
   columnId: string;
   columnName: string;

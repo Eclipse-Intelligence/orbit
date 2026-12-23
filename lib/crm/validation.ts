@@ -48,6 +48,7 @@ export const SYSTEM_SOURCES = [
   "mail_share",
   "chat",
   "task_outcome",
+  "background",
   "backfill",
   "meta_lead_ad",
   "booking",

@@ -26,6 +26,7 @@ import { relativeWhen } from "@/lib/companies";
 import { companyHref, contactHref, dealHref } from "@/lib/crm/hrefs";
 import type { TitleColleague, TitleHere } from "@/lib/crm/task-title";
 import { durationLabel, isTaskOverdue } from "@/lib/crm/task-time";
+import { backLabel, followUpLabel, repliedLabel } from "@/lib/crm/task-parking";
 import { taskDueLabel, taskDueState } from "@/lib/crm/task-views";
 import type { Task } from "@/lib/crm/types";
 import { KEYBOARD_ROW_CLASS } from "@/lib/shortcuts";
@@ -217,6 +218,9 @@ function ActionTask({
     : undefined;
   const overdue = isTaskOverdue(task, now);
   const due = dueBadge ? { kind: taskDueState(task.dueAt, now).kind, label: taskDueLabel(task, now) } : null;
+  const back = completed ? null : backLabel(task, now);
+  const replied = completed ? null : repliedLabel(task, now);
+  const followUp = completed ? null : followUpLabel(task);
   const canChange = canChangeTaskAs(viewer, task);
   const details = useTaskDetails(task, canChange, expanded, viewer.id);
   const finish = complete
@@ -416,7 +420,17 @@ function ActionTask({
                   </span>
                 )}
                 {repeats && <RepeatIcon aria-hidden className="hidden size-3 shrink-0 text-(--tag-purple-text) @xl:block" />}
-                {due ? (
+                {replied && <span className="caption-style text-subtle shrink-0 tabular-nums">{replied}</span>}
+                {followUp && (
+                  <Tag size="sm" tone="neutral" className="text-[12px]">
+                    {followUp}
+                  </Tag>
+                )}
+                {back ? (
+                  <Tag size="sm" tone="neutral" className="text-[12px]">
+                    {back}
+                  </Tag>
+                ) : due ? (
                   <Tag size="sm" tone={due.kind === "overdue" ? "red" : due.kind === "today" ? "amber" : "neutral"} className="text-[12px]">
                     {task.dueHasTime && due.kind !== "none" && <ClockIcon aria-hidden className="size-3 shrink-0" />}
                     {due.label}

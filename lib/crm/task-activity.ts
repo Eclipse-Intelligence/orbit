@@ -149,6 +149,8 @@ function describe(row: AuditRow, names: Map<string, string>): string | null {
     case "task.updated": {
       const fields = Array.isArray(changes.fields) ? changes.fields.filter((field): field is string => typeof field === "string") : [];
       const after = record(changes.after) ?? {};
+      const cameBack = record(changes.cameBack);
+      if (cameBack) return cameBack.repliedAt && typeof cameBack.name === "string" ? `Brought it back: ${cameBack.name} replied` : cameBack.repliedAt ? "Brought it back: they replied" : "Brought it back";
       const parts: string[] = [];
       if (fields.includes("archivedAt")) parts.push("Restored it");
       if (fields.includes("status") || fields.includes("columnId")) parts.push(movedText(changes, after));
@@ -204,7 +206,7 @@ export async function taskActivityInDb(db: Db, actor: Actor, taskId: string, lim
     if (row.event_type === "task.completed" && closedByAgentOffer.has(new Date(row.created_at).getTime())) return [];
     const text = describe(row, names);
     if (!text) return [];
-    const { kind, who, askedBy } = auditWho(row);
+    const { kind, who, askedBy } = record(record(row.changes)?.cameBack) ? { kind: "system" as const, who: "Orbit", askedBy: null } : auditWho(row);
     return [{ id: row.id, at: iso(row.created_at) ?? new Date(0).toISOString(), who, kind, askedBy, text, ...(row.event_type === "task.created" ? { created: true as const } : {}) }];
   });
 }

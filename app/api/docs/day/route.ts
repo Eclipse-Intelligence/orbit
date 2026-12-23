@@ -5,5 +5,5 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   const actor = await getUserActor();
-  return docsRespond(actor, (signedIn) => docsReads.meetings({ actor: signedIn, request, params: {} }));
+  return docsRespond(actor, (signedIn) => docsReads.day({ actor: signedIn, request, params: {} }));
 }

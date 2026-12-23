@@ -43,6 +43,7 @@ import {
 import { isReminderMinutes, REMINDER_LOOKAHEAD_MS } from "@/lib/crm/reminder-options";
 import { directTaskSql } from "@/lib/crm/task-access";
 import { wallMinutes } from "@/lib/calendar-view";
+import { shiftDay } from "@/lib/crm/working-days";
 import { dayStartIso, DEFAULT_TASK_DURATION, isTaskDuration, MAX_TASK_DURATION, MIN_TASK_DURATION, taskDueDay } from "@/lib/crm/task-time";
 import { queueTaskBlock } from "@/lib/crm/task-block-queue";
 import { TASKS_PATH } from "@/lib/crm/task-views";
@@ -68,6 +69,11 @@ const TASK_SQL = `
     t.scheduled_by,
     t.remind_minutes,
     t.completed_at,
+    t.parked_at,
+    t.back_on_reply,
+    t.follow_ups,
+    t.returned_at,
+    t.returned_on_reply,
     t.status,
     t.column_id,
     tc.name as column_name,
@@ -166,6 +172,11 @@ type TaskRow = {
   scheduled_by: TaskScheduledBy | null;
   remind_minutes: number | null;
   completed_at: Date | string | null;
+  parked_at: Date | string | null;
+  back_on_reply: boolean;
+  follow_ups: number;
+  returned_at: Date | string | null;
+  returned_on_reply: boolean;
   status: TaskColumnKind;
   column_id: string;
   column_name: string | null;
@@ -272,6 +283,11 @@ function mapTask(row: TaskRow): Task {
     scheduledBy: row.due_has_time ? (row.scheduled_by ?? null) : null,
     remindMinutes: row.remind_minutes,
     completedAt: iso(row.completed_at),
+    parkedAt: iso(row.parked_at),
+    backOnReply: row.back_on_reply,
+    followUps: row.follow_ups,
+    returnedAt: iso(row.returned_at),
+    returnedOnReply: row.returned_on_reply,
     status: row.status ?? "todo",
     columnId: row.column_id,
     columnName: row.column_name ?? taskStatusLabel(row.status),
@@ -1141,7 +1157,9 @@ export async function listTasks(actor: Actor, query: TaskListQuery = {}, options
     } else if (view === "upcoming") {
       where.push("t.completed_at is null");
       values.push(window.end.toISOString());
-      where.push(`t.due_at >= $${values.length}`);
+      where.push(`t.due_at >= $${values.length} and t.parked_at is null`);
+    } else if (view === "waiting") {
+      where.push("t.completed_at is null and t.status = 'waiting'");
     } else if (view === "completed") {
       values.push(new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString());
       where.push(`t.completed_at is not null and t.completed_at >= $${values.length}`);
@@ -1464,6 +1482,32 @@ export async function listPlannerTasksInDb(db: Db, actor: UserActor, now = Date.
     );
     return result.rows.map(mapTask);
   }
+}
+
+export async function listDayTasks(actor: UserActor, day: string, options: { left?: boolean } = {}): Promise<{ tasks: Task[]; left: Task[] }> {
+  assertScope(actor.scopes, "crm:read");
+  const start = dayStartIso(day);
+  const end = dayStartIso(shiftDay(day, 1));
+  return withActor(actor, async (db) => {
+    const values: unknown[] = [actor.workspaceId, start, end];
+    const mine = mineFilter(actor, values)!;
+    const result = await db.query<TaskRow>(
+      `${TASK_SQL}
+       where t.workspace_id = $1
+         and t.archived_at is null
+         and ${mine}
+         and (
+           (t.due_at >= $2::timestamptz and t.due_at < $3::timestamptz)
+           or (t.completed_at >= $2::timestamptz and t.completed_at < $3::timestamptz)
+           ${options.left ? "or (t.completed_at is null and t.due_at < $2::timestamptz)" : ""}
+         )
+       order by t.due_at asc nulls last, t.created_at asc, t.id asc`,
+      values,
+    );
+    const tasks = result.rows.map(mapTask);
+    const old = (task: Task) => !task.completedAt && task.dueAt !== null && new Date(task.dueAt) < new Date(start);
+    return { tasks: tasks.filter((task) => !old(task)), left: tasks.filter(old) };
+  });
 }
 
 export async function listTaskParticipants(actor: UserActor, taskIds: string[]): Promise<Record<string, string[]>> {

@@ -1,6 +1,8 @@
 import { withActor } from "@/lib/crm/context";
 import { CrmError } from "@/lib/crm/errors";
 import { isUuid } from "@/lib/crm/mutate";
+import { readDayTasks } from "@/lib/crm/day-tasks";
+import type { DayMeeting, DayPlan } from "@/lib/crm/day-view";
 import type { UserActor } from "@/lib/crm/types";
 import type {
   Backlinks,
@@ -10,7 +12,6 @@ import type {
   Folder,
   LinkContext,
   LinkTarget,
-  Meeting,
   NoteTitle,
   Page,
   PageFilter,
@@ -476,11 +477,16 @@ export async function docsDailyNote(actor: UserActor, date: string): Promise<Pag
   return toPage(actor, note.page);
 }
 
-export async function docsMeetings(actor: UserActor, date: string): Promise<Meeting[]> {
+async function dayMeetings(actor: UserActor, date: string): Promise<DayMeeting[]> {
   const meetings = await dailyMeetings(actor, date).catch(() => []);
   return meetings
     .filter((meeting) => !meeting.isAllDay)
-    .map((meeting) => ({ id: meeting.id, title: meeting.subject, start: meeting.startsAt, href: `/calendar?date=${date}` }));
+    .map((meeting) => ({ id: meeting.id, title: meeting.subject, start: meeting.startsAt, end: meeting.endsAt, href: `/calendar?date=${date}` }));
+}
+
+export async function docsDay(actor: UserActor, date: string): Promise<DayPlan> {
+  const [meetings, tasks] = await Promise.all([dayMeetings(actor, date), readDayTasks(actor, date)]);
+  return { meetings, ...tasks };
 }
 
 export type DocsActivity = { activity: Record<string, Participant[]>; revisions: Record<string, number> };

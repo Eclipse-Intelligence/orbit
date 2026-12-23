@@ -164,7 +164,8 @@ export async function countTaskViews(actor: Actor, options: { mine?: boolean; ta
          count(*) filter (
            where t.completed_at is null and (t.due_at is null or (t.due_at >= $2 and t.due_at < $3))
          )::int as today,
-         count(*) filter (where t.completed_at is null and t.due_at >= $3)::int as upcoming,
+         count(*) filter (where t.completed_at is null and t.due_at >= $3 and t.parked_at is null)::int as upcoming,
+         count(*) filter (where t.completed_at is null and t.status = 'waiting')::int as waiting,
          count(*) filter (where t.completed_at >= $4)::int as completed,
          count(*) filter (where t.completed_at is null and ${waitingOnViewer})::int as agent,
          (

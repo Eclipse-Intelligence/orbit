@@ -9,6 +9,7 @@ import { useShortcut } from "@/components/shortcuts/shortcuts-provider";
 import { useDiscussion } from "@/components/chat/use-discussion";
 import { CommentsButton, DocCommentsPanel, PhoneCommentsSheet } from "@/components/docs/doc-comments";
 import { DiscussionButton, DocDiscussionPanel, PhoneDiscussionSheet } from "@/components/docs/doc-discussion";
+import DayPlan from "@/components/docs/day-plan";
 import DailyStream from "@/components/docs/daily-stream";
 import { HistoryRail, VersionBanner, VersionPreview, useVersions, type Selected } from "@/components/docs/history";
 import JotLine from "@/components/docs/jot-line";
@@ -20,10 +21,10 @@ import { OnlyYou, PageShare } from "@/components/docs/share-control";
 import { liveRemoteTitle } from "@/components/docs/remote-title";
 import { TITLE_FORBIDDEN, TITLE_RULE, useTitleRename } from "@/components/docs/title-rename";
 import { navigateWithinDocs, useDocsNav, useDocsNavigate, useDocsNow, useMedia, useToday } from "@/components/docs/use-docs";
-import type { Meeting, Page, PageFilter, PageSummary, Participant, Presence } from "@/lib/docs/client-types";
+import type { Page, PageFilter, PageSummary, Participant, Presence } from "@/lib/docs/client-types";
 import { docsData } from "@/lib/docs/connection";
 import { shiftDate } from "@/lib/docs/daily";
-import { clockTime, createdLabel, editedLabel, longDay, shortDay } from "@/lib/docs/format";
+import { createdLabel, editedLabel, longDay, shortDay } from "@/lib/docs/format";
 import { DISCUSSION_PARAM } from "@/lib/chat/discussions";
 import { COMMENT_PARAM, COMMENTS_PARAM } from "@/lib/docs/comment-params";
 import { dailyHref, listHref } from "@/lib/docs/routes";
@@ -259,43 +260,11 @@ function NoteMeta({ page, summary }: { page: Page; summary: PageSummary }) {
   );
 }
 
-function DailyHeading({ date, id }: { date: string; id?: string }) {
-  const [meetings, setMeetings] = useState<{ date: string; list: Meeting[] } | null>(null);
-  useEffect(() => {
-    let live = true;
-    void docsData()
-      .meetingsOn(date)
-      .then((list) => {
-        if (live) setMeetings({ date, list });
-      });
-    return () => {
-      live = false;
-    };
-  }, [date]);
-  const list = meetings?.date === date ? meetings.list : [];
-  const today = useToday() === date;
+function DailyHeading({ date, id, own }: { date: string; id?: string; own: boolean }) {
   return (
     <>
       <h1 className="note-title">{longDay(date)}</h1>
-      <div className="text-subtle mt-3 mb-8 flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-5">
-        {list.length > 0 && (
-          <>
-            <span>
-              {list.length} {list.length === 1 ? "meeting" : "meetings"}
-              {today ? " today" : ""}:
-            </span>
-            {list.map((meeting, index) => (
-              <span key={meeting.id} className="flex items-center gap-2">
-                <Link href={meeting.href} className="text-soft hover:text-foreground underline decoration-white/15 underline-offset-[3px] transition-colors duration-150">
-                  {meeting.title}, {clockTime(meeting.start)}
-                </Link>
-                {index < list.length - 1 && <Dot />}
-              </span>
-            ))}
-          </>
-        )}
-        {id && <SaveState id={id} />}
-      </div>
+      <DayPlan day={date} showTasks={own} active={Boolean(id)} aside={id && <SaveState id={id} />} />
     </>
   );
 }
@@ -688,7 +657,7 @@ export default function NoteView({
               date={dailyDate}
               liveId={page && page.dailyDate === dailyDate ? page.id : null}
               onDate={(next) => navigate(dailyHref(next), { replace: true })}
-              renderHeading={(day, id) => <DailyHeading key={day} date={day} id={id} />}
+              renderHeading={(day, id) => <DailyHeading key={day} date={day} id={id} own />}
               renderLive={() =>
                 page && (
                   <>
@@ -704,7 +673,7 @@ export default function NoteView({
               {page ? (
                 <>
                   {daily ? (
-                    <DailyHeading date={page.dailyDate ?? ""} id={page.id} />
+                    <DailyHeading key={page.dailyDate} date={page.dailyDate ?? ""} id={page.id} own={page.owner.id === viewer?.id} />
                   ) : (
                     <>
                       <TitleField key={`${page.id}:${epoch}`} page={page} inputRef={titleRef} replaced={epoch > 0} />

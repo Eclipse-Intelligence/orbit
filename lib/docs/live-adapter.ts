@@ -1,3 +1,4 @@
+import type { DayPlan } from "@/lib/crm/day-view";
 import {
   archiveDocAction,
   createDocAction,
@@ -23,7 +24,6 @@ import {
   type DocsNav,
   type Folder,
   type LinkTarget,
-  type Meeting,
   type NoteTitle,
   type Page,
   type PageSummary,
@@ -276,7 +276,7 @@ export function createLiveDocs(options: Options = {}): DocsData & { refreshActiv
     restoreVersion: async (pageId, versionId) => unwrap(await restoreVersionAction(pageId, versionId)),
     dailyNote: (date) => postJson<Page>(`/api/docs/daily/${encodeURIComponent(date)}`, "POST", {}),
     listDailyNotes: (range) => getJson<DailySummary[]>(range ? `/api/docs/daily?from=${range.from}&to=${range.to}` : "/api/docs/daily"),
-    meetingsOn: (date) => getJson<Meeting[]>(`/api/docs/meetings${query({ date })}`).catch(() => []),
+    dayOn: (date) => getJson<DayPlan>(`/api/docs/day${query({ date })}`),
     backlinks: (pageId) => getJson<Backlinks>(`/api/docs/pages/${encodeURIComponent(pageId)}/backlinks`),
     pageTasks: (pageId) => getJson<PageTask[]>(`/api/docs/pages/${encodeURIComponent(pageId)}/tasks`),
     linkTargets: (text, fromPageId) => getJson<LinkTarget[]>(`/api/docs/link-targets${query({ q: text, from: fromPageId })}`),
