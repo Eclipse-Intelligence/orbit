@@ -1,8 +1,9 @@
-import { INLINE, isInternalHref, nestedRuns, parseBlocks, type ListItem } from "@/components/assistant/markdown";
+import { INLINE, isInternalHref, nestedRuns, parseBlocks, type Block, type ListItem } from "@/components/assistant/markdown";
 import { siteOrigin } from "@/lib/site-url";
 
 const LEAD_IN = /(:|^\*\*[^*]+\*\*)$/;
 const CELL = 'style="padding:4px 10px;border-bottom:1px solid #e5e5e5;text-align:left;vertical-align:top"';
+const QUOTE = 'style="margin:0;padding-left:12px;border-left:2px solid #d6d6d2"';
 const NESTED_INDENT = "  ";
 
 function escapeHtml(text: string) {
@@ -93,8 +94,8 @@ function nestedText(ordered: boolean, start: number, items: ListItem[], origin: 
     .join("\n");
 }
 
-export function emailHtml(markdown: string, origin: string | null = siteOrigin()) {
-  const blocks = parseBlocks(markdown.trim()).map((block) => {
+function blocksHtml(blocks: Block[], origin: string | null): string {
+  const parts = blocks.map((block) => {
     if (block.kind === "heading") return `<p><strong>${inlineHtml(block.text, origin)}</strong></p>`;
     if (block.kind === "rule") return "<hr>";
     if (block.kind === "code") return `<pre style="white-space:pre-wrap">${escapeHtml(block.text)}</pre>`;
@@ -103,19 +104,31 @@ export function emailHtml(markdown: string, origin: string | null = siteOrigin()
       const rows = block.rows.map((row) => `<tr>${row.map((cell) => `<td ${CELL}>${inlineHtml(cell, origin)}</td>`).join("")}</tr>`).join("");
       return `<table style="border-collapse:collapse"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>`;
     }
+    if (block.kind === "quote") return `<blockquote ${QUOTE}>${blocksHtml(block.blocks, origin)}</blockquote>`;
     if (block.kind === "list") return nestedHtml(block.ordered, block.start, block.items, origin);
     return `<p>${linesHtml(block.text, origin)}</p>`;
   });
-  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5">${blocks.join("\n")}</div>`;
+  return parts.join("\n");
 }
 
-export function emailText(markdown: string, origin: string | null = siteOrigin()) {
-  const blocks = parseBlocks(markdown.trim());
+export function emailHtml(markdown: string, origin: string | null = siteOrigin()) {
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5">${blocksHtml(parseBlocks(markdown.trim()), origin)}</div>`;
+}
+
+function quoteText(text: string) {
+  return text
+    .split("\n")
+    .map((line) => (line ? `> ${line}` : ">"))
+    .join("\n");
+}
+
+function blocksText(blocks: Block[], origin: string | null): string {
   const parts = blocks.map((block) => {
     if (block.kind === "heading") return inlineText(block.text, origin);
     if (block.kind === "rule") return "***";
     if (block.kind === "code") return block.text;
     if (block.kind === "table") return [block.head, ...block.rows].map((row) => row.map((cell) => inlineText(cell, origin)).join(" | ")).join("\n");
+    if (block.kind === "quote") return quoteText(blocksText(block.blocks, origin));
     if (block.kind === "list") return nestedText(block.ordered, block.start, block.items, origin);
     return block.text
       .split("\n")
@@ -128,4 +141,8 @@ export function emailText(markdown: string, origin: string | null = siteOrigin()
     const leadIn = blocks[index].kind === "list" && (previous.kind === "paragraph" || previous.kind === "heading") && LEAD_IN.test(previous.text.trim());
     return `${text}${leadIn ? "\n" : "\n\n"}${part}`;
   }, "");
+}
+
+export function emailText(markdown: string, origin: string | null = siteOrigin()) {
+  return blocksText(parseBlocks(markdown.trim()), origin);
 }

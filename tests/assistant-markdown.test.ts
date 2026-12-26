@@ -143,6 +143,69 @@ describe("assistant markdown blocks", () => {
   });
 });
 
+type Quote = { kind: "quote"; blocks: { kind: string; text?: string }[] };
+
+describe("assistant markdown quotes", () => {
+  it("shows a quoted draft without its markers", () => {
+    const draft = ">\n> Where we beat them:\n> Reviews. They have 24.\n>\n> One thing to watch.";
+    const blocks = parseBlocks(`Here it is:\n${draft}\nWant changes?`);
+    assert.deepEqual(
+      blocks.map((block) => block.kind),
+      ["paragraph", "quote", "paragraph"],
+    );
+    assert.deepEqual((blocks[1] as Quote).blocks, [
+      { kind: "paragraph", text: "Where we beat them:\nReviews. They have 24." },
+      { kind: "paragraph", text: "One thing to watch." },
+    ]);
+    const out = html(draft);
+    assert.match(out, /<blockquote class="[^"]*border-l-2[^"]*"><p>Where we beat them:<br\/>Reviews\. They have 24\.<\/p><p>One thing to watch\.<\/p><\/blockquote>/);
+    assert.doesNotMatch(out, /&gt;/);
+  });
+
+  it("formats what is inside a quote", () => {
+    const [quote] = parseBlocks("> ## Title\n> - One\n>   - Nested\n>\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n>\n> ```\n> a\n>   b\n> ```") as Quote[];
+    assert.deepEqual(
+      quote.blocks.map((block) => block.kind),
+      ["heading", "list", "table", "code"],
+    );
+    assert.equal(quote.blocks[3].text, "a\n  b");
+    assert.match(html("> **Bold** and [Acme](/companies/1)"), /<blockquote[^>]*><p><strong[^>]*>Bold<\/strong> and <a [^>]*href="\/companies\/1"/);
+  });
+
+  it("shows a quote under a numbered step and carries on numbering", () => {
+    for (const gap of ["\n", "\n\n"]) {
+      const blocks = parseBlocks(`1. Reply to Priya:${gap}   > Hi Priya\n   > Thanks${gap}2. Next`);
+      assert.deepEqual(
+        blocks.map((block) => block.kind),
+        ["list", "quote", "list"],
+      );
+      assert.deepEqual((blocks[1] as Quote).blocks, [{ kind: "paragraph", text: "Hi Priya\nThanks" }]);
+      assert.equal((blocks[2] as List).start, 2);
+    }
+  });
+
+  it("nests quotes and stops at a sensible depth", () => {
+    const [quote] = parseBlocks("> Outer\n>> Inner") as Quote[];
+    assert.deepEqual(
+      quote.blocks.map((block) => block.kind),
+      ["paragraph", "quote"],
+    );
+    const deep = html(`${">".repeat(20000)} text`);
+    assert.equal((deep.match(/<blockquote/g) ?? []).length, 5);
+  });
+
+  it("leaves a greater-than sign alone", () => {
+    assert.match(html(">50% of leads replied"), /<p>&gt;50% of leads replied<\/p>/);
+    assert.match(html("Total > 5"), /<p>Total &gt; 5<\/p>/);
+    assert.match(html("```\n> not a quote\n```"), /<pre[^>]*>&gt; not a quote<\/pre>/);
+  });
+
+  it("shows nothing for a quote with no text yet", () => {
+    assert.deepEqual(parseBlocks(">"), []);
+    assert.deepEqual(parseBlocks("> \n>"), []);
+  });
+});
+
 describe("assistant markdown inline", () => {
   it("keeps underscores inside words, identifiers and URLs", () => {
     assert.doesNotMatch(html("updated lib_foo_bar.ts"), /<em/);
