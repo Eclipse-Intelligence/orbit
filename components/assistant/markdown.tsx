@@ -77,18 +77,21 @@ function inline(text: string, key: string, inLink = false): ReactNode[] {
 
 export type ListItem = { text: string; depth: number; ordered: boolean };
 
-type Block =
+export type Block =
   | { kind: "heading"; level: number; text: string }
   | { kind: "paragraph"; text: string }
   | { kind: "list"; ordered: boolean; start: number; items: ListItem[] }
   | { kind: "table"; head: string[]; rows: string[][] }
   | { kind: "code"; text: string }
+  | { kind: "quote"; blocks: Block[] }
   | { kind: "rule" };
 
 const LIST_ITEM = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 const HEADING = /^(#{1,6})\s+(.*)$/;
+const QUOTE = /^\s*>(?:[ \t]|(?=>)|$)/;
+const MAX_QUOTE_DEPTH = 5;
 
 function cells(line: string) {
   return line
@@ -121,8 +124,9 @@ function outdent(line: string, indent: number) {
   return line.slice(cut);
 }
 
-export function parseBlocks(source: string): Block[] {
+export function parseBlocks(source: string, quoteDepth = 0): Block[] {
   const lines = source.replace(/\r\n/g, "\n").split("\n");
+  const isQuote = (line: string) => quoteDepth < MAX_QUOTE_DEPTH && QUOTE.test(line);
   const blocks: Block[] = [];
   let index = 0;
   while (index < lines.length) {
@@ -138,6 +142,13 @@ export function parseBlocks(source: string): Block[] {
       while (index < lines.length && !isFence(lines[index])) body.push(outdent(lines[index++], indent));
       index += 1;
       blocks.push({ kind: "code", text: body.join("\n") });
+      continue;
+    }
+    if (isQuote(line)) {
+      const body: string[] = [];
+      while (index < lines.length && isQuote(lines[index])) body.push(lines[index++].replace(QUOTE, ""));
+      const quoted = parseBlocks(body.join("\n"), quoteDepth + 1);
+      if (quoted.length) blocks.push({ kind: "quote", blocks: quoted });
       continue;
     }
     const heading = HEADING.exec(line);
@@ -177,14 +188,14 @@ export function parseBlocks(source: string): Block[] {
             index = ahead;
             continue;
           }
-          if (!nextItem && indentOf(following) >= base + 2 && !isFence(following) && !RULE.test(following)) {
+          if (!nextItem && indentOf(following) >= base + 2 && !isFence(following) && !RULE.test(following) && !isQuote(following)) {
             items[items.length - 1].text += `\n${following.trim()}`;
             index = ahead + 1;
             continue;
           }
           break;
         }
-        if (isFence(current) || RULE.test(current)) break;
+        if (isFence(current) || RULE.test(current) || isQuote(current)) break;
         const next = LIST_ITEM.exec(current);
         if (next) {
           const depth = next[1].length >= base + 2 ? 1 : 0;
@@ -212,6 +223,7 @@ export function parseBlocks(source: string): Block[] {
       !HEADING.test(lines[index]) &&
       !isFence(lines[index]) &&
       !RULE.test(lines[index]) &&
+      !isQuote(lines[index]) &&
       !startsTable(lines, index)
     ) {
       paragraph.push(lines[index].trim());
@@ -270,57 +282,64 @@ function ListBlock({ block, id }: { block: Extract<Block, { kind: "list" }>; id:
   );
 }
 
-export default function Markdown({ text }: { text: string }) {
-  return (
-    <div className="text-soft flex min-w-0 flex-col gap-3 text-[14px] leading-6 [overflow-wrap:anywhere]">
-      {parseBlocks(text).map((block, index) => {
-        const key = `b${index}`;
-        if (block.kind === "heading") {
-          return (
-            <p key={key} className="text-foreground pt-1 text-[14px] leading-6 font-medium">
-              {inline(block.text, key)}
-            </p>
-          );
-        }
-        if (block.kind === "rule") return <hr key={key} className="border-white/[0.06]" />;
-        if (block.kind === "code") {
-          return (
-            <pre key={key} className="bg-muted overflow-x-auto rounded-lg px-3 py-2 font-mono text-[12.5px] leading-5">
-              {block.text}
-            </pre>
-          );
-        }
-        if (block.kind === "table") {
-          return (
-            <div key={key} className="overflow-x-auto rounded-xl bg-white/[0.03]">
-              <table className="w-full border-collapse text-left text-[13px] leading-5">
-                <thead>
-                  <tr>
-                    {block.head.map((cell, cellIndex) => (
-                      <th key={cellIndex} className="text-subtle px-3 py-2 font-medium whitespace-nowrap">
-                        {inline(cell, `${key}-h${cellIndex}`)}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {block.rows.map((row, rowIndex) => (
-                    <tr key={rowIndex} className="border-t border-white/[0.05]">
-                      {row.map((cell, cellIndex) => (
-                        <td key={cellIndex} className="px-3 py-2 align-top">
-                          {inline(cell, `${key}-${rowIndex}-${cellIndex}`)}
-                        </td>
-                      ))}
-                    </tr>
+function renderBlocks(blocks: Block[], prefix = ""): ReactNode[] {
+  return blocks.map((block, index) => {
+    const key = `${prefix}b${index}`;
+    if (block.kind === "heading") {
+      return (
+        <p key={key} className="text-foreground pt-1 text-[14px] leading-6 font-medium">
+          {inline(block.text, key)}
+        </p>
+      );
+    }
+    if (block.kind === "rule") return <hr key={key} className="border-white/[0.06]" />;
+    if (block.kind === "code") {
+      return (
+        <pre key={key} className="bg-muted overflow-x-auto rounded-lg px-3 py-2 font-mono text-[12.5px] leading-5">
+          {block.text}
+        </pre>
+      );
+    }
+    if (block.kind === "table") {
+      return (
+        <div key={key} className="overflow-x-auto rounded-xl bg-white/[0.03]">
+          <table className="w-full border-collapse text-left text-[13px] leading-5">
+            <thead>
+              <tr>
+                {block.head.map((cell, cellIndex) => (
+                  <th key={cellIndex} className="text-subtle px-3 py-2 font-medium whitespace-nowrap">
+                    {inline(cell, `${key}-h${cellIndex}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={rowIndex} className="border-t border-white/[0.05]">
+                  {row.map((cell, cellIndex) => (
+                    <td key={cellIndex} className="px-3 py-2 align-top">
+                      {inline(cell, `${key}-${rowIndex}-${cellIndex}`)}
+                    </td>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          );
-        }
-        if (block.kind === "list") return <ListBlock key={key} block={block} id={key} />;
-        return <p key={key}>{withBreaks(block.text, key)}</p>;
-      })}
-    </div>
-  );
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+    if (block.kind === "quote") {
+      return (
+        <blockquote key={key} className="border-line-strong flex min-w-0 flex-col gap-3 border-l-2 pl-3">
+          {renderBlocks(block.blocks, `${key}-`)}
+        </blockquote>
+      );
+    }
+    if (block.kind === "list") return <ListBlock key={key} block={block} id={key} />;
+    return <p key={key}>{withBreaks(block.text, key)}</p>;
+  });
+}
+
+export default function Markdown({ text }: { text: string }) {
+  return <div className="text-soft flex min-w-0 flex-col gap-3 text-[14px] leading-6 [overflow-wrap:anywhere]">{renderBlocks(parseBlocks(text))}</div>;
 }

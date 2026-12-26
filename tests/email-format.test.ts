@@ -30,6 +30,21 @@ describe("emailed reply lists", () => {
   });
 });
 
+describe("emailed reply quotes", () => {
+  it("sends a quote as a quote, with what is inside it formatted", () => {
+    const reply = "Draft:\n\n> **Hi** Priya\n>\n> - One\n> - Two\n\nOK?";
+    assert.match(
+      emailHtml(reply, ORIGIN),
+      /<p>Draft:<\/p>\n<blockquote style="[^"]*border-left[^"]*"><p><strong>Hi<\/strong> Priya<\/p>\n<ul><li>One<\/li><li>Two<\/li><\/ul><\/blockquote>\n<p>OK\?<\/p>/,
+    );
+    assert.equal(emailText(reply, ORIGIN), "Draft:\n\n> Hi Priya\n>\n> - One\n> - Two\n\nOK?");
+  });
+
+  it("escapes markup inside a quote", () => {
+    assert.match(emailHtml("> <script>x</script>", ORIGIN), /<blockquote[^>]*><p>&lt;script&gt;x&lt;\/script&gt;<\/p><\/blockquote>/);
+  });
+});
+
 describe("emailed reply inline text", () => {
   it("keeps underscores in identifiers and asterisks in globs", () => {
     const reply = "Updated lib_foo_bar.ts, mcp__orbit__create_task and *.ts and *.tsx";
