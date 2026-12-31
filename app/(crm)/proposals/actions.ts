@@ -19,6 +19,7 @@ import {
 import {
   archiveDocument,
   countersignDocument,
+  createAgreement,
   createDocument,
   getDocument,
   reviseDocument,
@@ -67,6 +68,14 @@ export async function createProposalAction(input: {
   title?: string;
 }): Promise<Result<string>> {
   return run((user) => createDocument(user, input, { operation: "create_proposal", source: "web" }));
+}
+
+export async function createAgreementAction(input: { docId: string; companyId: string; contactId: string; title?: string }): Promise<Result<string>> {
+  return run((user) => createAgreement(user, input, { operation: "create_agreement", source: "web" }));
+}
+
+export async function readProposalAction(id: string): Promise<Result<DocumentDetail>> {
+  return run((user) => getDocument(user, id));
 }
 
 export async function saveProposalAction(id: string, input: Record<string, unknown>): Promise<Result<DocumentDetail>> {

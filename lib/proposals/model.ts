@@ -1,8 +1,20 @@
 import { z } from "zod";
 
-export const DOCUMENT_KINDS = ["proposal", "nda"] as const;
+export const TEMPLATE_KINDS = ["proposal", "nda"] as const;
+export type TemplateKind = (typeof TEMPLATE_KINDS)[number];
+
+export const DOCUMENT_KINDS = [...TEMPLATE_KINDS, "agreement"] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
-export const KIND_LABELS: Record<DocumentKind, string> = { proposal: "Proposal", nda: "NDA" };
+export const KIND_LABELS: Record<DocumentKind, string> = { proposal: "Proposal", nda: "NDA", agreement: "Agreement" };
+export const KIND_NOUNS: Record<DocumentKind, string> = { proposal: "proposal", nda: "NDA", agreement: "agreement" };
+export const READING_LABELS: Record<DocumentKind, string> = { proposal: "Proposal", nda: "Proposal", agreement: "Agreement" };
+export const EMAIL_NOUNS: Record<DocumentKind, string> = { proposal: "our proposal", nda: "the non-disclosure agreement", agreement: "the agreement" };
+export const WORKSPACE_READS = "Everyone in the workspace will be able to read this.";
+export const AGREEMENT_KINDS: DocumentKind[] = ["agreement", "nda"];
+
+export function documentHref(id: string, kind: DocumentKind) {
+  return `${kind === "proposal" ? "/proposals" : "/agreements"}/${id}`;
+}
 
 export const TEMPLATE_STATUSES = ["draft", "active", "archived"] as const;
 export type TemplateStatus = (typeof TEMPLATE_STATUSES)[number];
@@ -242,6 +254,7 @@ export type Content = {
   sender: Party;
   business?: BusinessDetails;
   blocks: RenderedBlock[];
+  doc?: string;
   items: Item[];
   totals: Totals;
   consent: string;
@@ -272,7 +285,7 @@ export const FIELD_OPTIONS: { path: string; label: string }[] = [
   { path: "today", label: "Today's date" },
 ];
 
-const TOKEN = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;
+export const TOKEN = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;
 const PLACEHOLDER = /\[([^\]\n]{2,160})\](?!\()/g;
 
 export function formatMoney(amount: number, currency: Currency) {
@@ -331,7 +344,7 @@ function plain(value: string) {
   return value.replace(/\*\*/g, "*").replace(/\]\s*\(/g, "] (");
 }
 
-function fill(template: string, values: Record<string, string>, missing: Set<string>) {
+export function fill(template: string, values: Record<string, string>, missing: Set<string>) {
   return template.replace(TOKEN, (_, path: string) => {
     const value = Object.hasOwn(values, path) ? values[path] : undefined;
     if (typeof value !== "string" || value === "") {
@@ -367,7 +380,7 @@ export function renderBlocks(blocks: Block[], values: Record<string, string>) {
 }
 
 export function consentText(kind: DocumentKind, sender: string, hasTerms: boolean) {
-  const what = kind === "nda" ? "this agreement" : `this proposal${hasTerms ? " and the terms and conditions it includes" : ""}`;
+  const what = kind !== "proposal" ? "this agreement" : `this proposal${hasTerms ? " and the terms and conditions it includes" : ""}`;
   return `By typing your name and selecting Agree and sign, you agree to ${what} with ${sender}, and you sign it electronically. Your electronic signature has the same effect as a handwritten signature.`;
 }
 

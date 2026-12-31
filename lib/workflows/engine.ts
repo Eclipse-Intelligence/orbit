@@ -443,7 +443,7 @@ async function buildContext(actor: UserActor, trigger: Trigger, event: RunEvent)
   } else if (trigger.type === "proposal_event") {
     if (event.type !== `document.${trigger.event}`) return { vars, matches: false };
     const document = event.entityId ? await maybe(() => getDocument(actor, event.entityId!)) : null;
-    if (!document) return { vars, matches: false };
+    if (!document || document.kind === "agreement") return { vars, matches: false };
     if (trigger.kind && document.kind !== trigger.kind) matches = false;
     const client = document.signatures.find((signature) => signature.role === "client");
     vars.proposal = {

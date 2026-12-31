@@ -32,6 +32,7 @@ import TargetIcon from "@/public/assets/images/companies/sidebar/target-05.svg";
 import ZapIcon from "@/public/assets/images/companies/sidebar/zap.svg";
 import BarChartIcon from "@/public/assets/images/companies/sidebar/bar-chart.svg";
 import SendIcon from "@/public/assets/images/campaigns/send.svg";
+import EditIcon from "@/public/assets/images/workflows/edit.svg";
 import MessageIcon from "@/public/assets/images/companies/sidebar/message-question.svg";
 import RemindersIcon from "@/public/assets/images/reminders/list.svg";
 
@@ -155,6 +156,12 @@ export default function SidebarContent({
               icon={FileSignatureIcon}
               label="Proposals"
               active={current("/proposals")}
+            />
+            <SidebarNavItem
+              href="/agreements"
+              icon={EditIcon}
+              label="Agreements"
+              active={current("/agreements")}
             />
             <SidebarNavItem
               href={TASKS_PATH}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { extractText, getDocumentProxy } from "unpdf";
-import { renderDocPdf } from "@/lib/docs/pdf";
+import { renderDocPdf, unprintable } from "@/lib/docs/pdf";
 import { pdfDisposition } from "@/lib/docs/public";
 
 async function read(buffer: Buffer) {
@@ -81,6 +81,30 @@ describe("Docs PDF writer", () => {
     for (let row = 1; row <= 70; row += 1) assert.ok(all.includes(`Row ${row} `), `row ${row}`);
     assert.match(text[pages - 1], /Outro/);
     assert.ok(!text[pages - 1].startsWith("Post Before After Outro"));
+  });
+
+  it("keeps every cell under its own heading when some are empty", async () => {
+    const content = "| Item | Setup | Monthly |\n| :-- | :-- | :-- |\n| Strategy |  | 2500 |\n| Audit | 900 |  |\n\n|  | First | Second |\n| - | - | - |\n| Fee | 11 | 22 |";
+    const pdf = await getDocumentProxy(new Uint8Array(await renderDocPdf({ title: "Cells", content, updatedAt: UPDATED })));
+    const { items } = await (await pdf.getPage(1)).getTextContent();
+    const left = (text: string) => {
+      const item = items.find((candidate) => "str" in candidate && candidate.str === text);
+      assert.ok(item && "transform" in item, text);
+      return Math.round(item.transform[4]);
+    };
+    assert.deepEqual([left("Strategy"), left("2500"), left("900")], [left("Item"), left("Monthly"), left("Setup")]);
+    assert.deepEqual([left("11"), left("22")], [left("First"), left("Second")]);
+  });
+
+  it("prints every line of indented and nested blocks, and names what it can't print", async () => {
+    const content = "The Supplier shall:\n\n    (a) provide it;\n    (b) comply;\n\n    (c) keep records.\n\n- Bank\n\n  ```\n  ACC 1\n  SORT 2\n  ```";
+    const { text } = await read(await renderDocPdf({ title: "Clauses", content, updatedAt: UPDATED }));
+    for (const wanted of ["(a) provide it;", "(b) comply;", "(c) keep records.", "ACC 1", "SORT 2"]) assert.ok(text[0].includes(wanted), wanted);
+    const long = `(a) ${"provide the Services with reasonable skill and care ".repeat(6)}at all times;`;
+    const wrapped = (await read(await renderDocPdf({ title: "Long", content: `Shall:\n\n    ${long}\n    ${"x".repeat(400)}`, updatedAt: UPDATED }))).text[0];
+    assert.ok(wrapped.includes(long));
+    assert.equal(wrapped.match(/x/g)?.length, 400);
+    assert.deepEqual(await unprintable("Uptime ≥ 99%\t☐ “yes” \u200b\u00a0£5, ≥\n"), ["≥", "☐"]);
   });
 
   it("splits a single row taller than a page", async () => {

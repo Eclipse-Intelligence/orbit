@@ -1,6 +1,6 @@
-import type { Block, DocumentKind, TemplateSettings } from "@/lib/proposals/model";
+import type { Block, TemplateKind, TemplateSettings } from "@/lib/proposals/model";
 
-type Starter = { key: string; kind: DocumentKind; name: string; blocks: Block[]; settings: TemplateSettings };
+type Starter = { key: string; kind: TemplateKind; name: string; blocks: Block[]; settings: TemplateSettings };
 
 const NDA_GENERAL =
   "This agreement is governed by the law of England and Wales, and the courts of England and Wales have exclusive jurisdiction. It is the whole agreement between the parties about its subject. Neither party may assign it without the other's written consent. A change to it only counts if it is in writing and signed by both parties.";

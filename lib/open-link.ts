@@ -1,5 +1,6 @@
 const OPEN_SECTIONS = new Set([
   "activities",
+  "agreements",
   "boards",
   "calendar",
   "campaigns",

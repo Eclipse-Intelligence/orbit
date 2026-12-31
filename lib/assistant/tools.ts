@@ -43,8 +43,8 @@ import { listLifecycles } from "@/lib/crm/lifecycles";
 import { getMailThread, mailSyncStatus, searchMail } from "@/lib/mail/store";
 import { cancelScheduledDraft, changeScheduledDraft, composeAccounts, defaultSender, getScheduledDraft, plannedRecipients, plannedSender, listScheduledDrafts, saveDraftForAgent, sendForAgent } from "@/lib/mail/compose";
 import { createProduct, createTemplate, getTemplate, listProducts, listTemplates, updateProduct, updateTemplate } from "@/lib/proposals/catalogue";
-import { createDocument, getDocument, listDocuments, reviseDocument, sendDocument, updateDocument, withdrawDocument, type DocumentDetail } from "@/lib/proposals/documents";
-import { STATUS_LABELS } from "@/lib/proposals/model";
+import { createAgreement, createDocument, getDocument, listDocuments, reviseDocument, sendDocument, updateDocument, withdrawDocument, type DocumentDetail } from "@/lib/proposals/documents";
+import { DOCUMENT_KINDS, KIND_NOUNS, STATUS_LABELS, WORKSPACE_READS } from "@/lib/proposals/model";
 import { copyProposalImage } from "@/lib/proposals/media";
 import { STARTER_TEMPLATES as PROPOSAL_STARTERS } from "@/lib/proposals/starters";
 import { addStep, removeStep, updateStep } from "@/lib/proposals/steps";
@@ -1433,7 +1433,7 @@ function scheduledLines(id: string, name: Names) {
 }
 
 function withdrawRefusal(proposal: DocumentDetail) {
-  const noun = proposal.kind === "nda" ? "NDA" : "proposal";
+  const noun = KIND_NOUNS[proposal.kind];
   if (proposal.status === "draft" && !proposal.version) return `This ${noun} hasn't been sent, so there's nothing to withdraw. Archive the draft instead.`;
   if (proposal.status === "completed") return `This ${noun} has been signed by both sides, so it can't be withdrawn.`;
   if (proposal.status === "declined") return `The client declined this ${noun}, so it's already closed.`;
@@ -1899,13 +1899,14 @@ export const TOOL_DOMAINS = {
     ],
   },
   proposals: {
-    summary: "proposals, NDAs, products and proposal templates",
+    summary: "proposals, agreements, NDAs, products and proposal templates",
     tools: [
       "list_proposals",
       "get_proposal",
       "list_products",
       "list_proposal_templates",
       "create_proposal",
+      "create_agreement",
       "update_proposal",
       "update_proposal_steps",
       "send_proposal",
@@ -5563,7 +5564,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "list_proposals",
     label: "Looking at proposals",
     description:
-      "List proposals and NDAs, newest first, with status (draft, sent, viewed (shown as Opened), client_signed, completed, declined, withdrawn or expired), value, views and links. Filter by company, contact, status (or open for anything waiting on a signature) or search.",
+      "List proposals, agreements and NDAs, newest first, with status (draft, sent, viewed (shown as Opened), client_signed, completed, declined, withdrawn or expired), value, views and links. Filter by company, contact, status (or open for anything waiting on a signature) or search.",
     parameters: {
       type: "object",
       properties: {
@@ -5574,26 +5575,29 @@ const TOOL_LIST: AssistantTool[] = [
           enum: ["all", "draft", "open", "sent", "viewed", "client_signed", "completed", "declined", "withdrawn", "expired"],
           description: "Only this status. viewed is shown as Opened. open means anything waiting on a signature. Defaults to all.",
         },
-        kind: { type: "string", enum: ["proposal", "nda"], description: "Only proposals or only NDAs." },
+        kind: { type: "string", enum: [...DOCUMENT_KINDS], description: "Only proposals, only agreements or only NDAs." },
         search: { type: "string", description: "One phrase, matched as written against the title, company or contact, for example \"Acme\"." },
       },
     },
-    run: async (actor, args) => ({
-      proposals: await listDocuments(actor, {
-        companyId: optionalStr(args.companyId),
-        contactId: optionalStr(args.contactId),
-        status: optionalStr(args.status),
-        kind: oneOf(args.kind, ["proposal", "nda"] as const),
-        search: optionalStr(args.search),
-        limit: 50,
-      }),
-    }),
+    run: async (actor, args) => {
+      const kind = oneOf(args.kind, DOCUMENT_KINDS);
+      return {
+        proposals: await listDocuments(actor, {
+          companyId: optionalStr(args.companyId),
+          contactId: optionalStr(args.contactId),
+          status: optionalStr(args.status),
+          kinds: kind ? [kind] : undefined,
+          search: optionalStr(args.search),
+          limit: 50,
+        }),
+      };
+    },
   },
   {
     name: "get_proposal",
     label: "Reading a proposal",
     description:
-      "One proposal or NDA: its products and prices, blocks (tabs and sections), status, the client's link once sent, signatures, the live Next steps plan, reading time per tab, and every event (sent, opened, documents opened, steps ticked off, signed).",
+      "One proposal, agreement or NDA: its products and prices, blocks (tabs and sections), status, the client's link once sent, signatures, the live Next steps plan, reading time per tab, and every event (sent, opened, documents opened, steps ticked off, signed). An agreement has wording instead of blocks, and a draft's source is the doc it comes from (null when the user can't open that doc).",
     parameters: { type: "object", properties: { id: idParam("Proposal id.") }, required: ["id"] },
     run: async (actor, args) => {
       return proposalForAgent(await getDocument(actor, required(args.id, "A proposal id")));
@@ -5666,11 +5670,37 @@ const TOOL_LIST: AssistantTool[] = [
     },
   },
   {
+    name: "create_agreement",
+    label: "Creating an agreement",
+    write: true,
+    description:
+      "Create a draft agreement from a doc, ready for a person at a company to sign (the contact must work there). The wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} and {{today}} filled in. The draft follows the doc until send_proposal sends it, so change the wording with save_doc. missing and placeholders in the result must be sorted in the doc before it can be sent.",
+    parameters: {
+      type: "object",
+      properties: {
+        docId: idParam("Doc id. The doc holds the agreement's full wording."),
+        companyId: idParam("Company id."),
+        contactId: idParam("Contact id, the person at that company who signs."),
+        title: { type: "string", description: "The agreement's title. Defaults to the doc's." },
+      },
+      required: ["docId", "companyId", "contactId"],
+    },
+    describe: (args, name) => ({
+      title: `New agreement: ${str(args.title) || name(args.docId)}`,
+      lines: [`For ${name(args.contactId)} at ${name(args.companyId)}`, `From the doc: ${name(args.docId)}`],
+    }),
+    run: async (actor, args) => {
+      const id = await createAgreement(actor, onlyFields(args, ["docId", "companyId", "contactId", "title"]), { operation: "create_agreement", ...provenanceSource() });
+      const detail = await getDocument(actor, id);
+      return { id, href: detail.href, title: detail.title, missing: detail.missing, placeholders: detail.placeholders };
+    },
+  },
+  {
     name: "update_proposal",
     label: "Updating a proposal",
     write: true,
     description:
-      `Change a draft proposal: title, currency, valid-until date (YYYY-MM-DD), products (replaces the list) or blocks (replaces them; read them with get_proposal first). A sent one needs revise_proposal first. The live Next steps plan is changed with update_proposal_steps. ${BLOCKS_GUIDE} Before adding a booking block, check with get_settings that the booking page is enabled. Copy image, cover and photo links in with add_proposal_image first.`,
+      `Change a draft proposal: title, currency, valid-until date (YYYY-MM-DD), products (replaces the list) or blocks (replaces them; read them with get_proposal first). A sent one needs revise_proposal first. An agreement only takes a title and valid-until date here: change its wording in its doc with save_doc. The live Next steps plan is changed with update_proposal_steps. ${BLOCKS_GUIDE} Before adding a booking block, check with get_settings that the booking page is enabled. Copy image, cover and photo links in with add_proposal_image first.`,
     parameters: {
       type: "object",
       properties: {
@@ -5756,7 +5786,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Sending a proposal",
     write: true,
     description:
-      "Send a draft proposal or NDA: locks this version, makes a private link for the contact and emails it from the user's mailbox with an optional subject and message. On a sent one, emails the same link again. The client signs first, then the user countersigns in Orbit.",
+      "Send a draft proposal, agreement or NDA: locks this version, makes a private link for the contact and emails it from the user's mailbox with an optional subject and message. On a sent one, emails the same link again. The client signs first, then the user countersigns in Orbit.",
     parameters: {
       type: "object",
       properties: {
@@ -5769,20 +5799,35 @@ const TOOL_LIST: AssistantTool[] = [
     details: async (actor, args) => {
       const id = str(args.id);
       if (!isUuid(id)) return {};
-      const links = blockLinks((await getDocument(actor, id)).blocks);
+      const document = await getDocument(actor, id);
+      if (document.kind === "agreement") {
+        return {
+          [`${id}:to`]: `${document.contactName}${document.contactEmail ? ` (${document.contactEmail})` : ""}`,
+          [`${id}:links`]: blockLinks({ doc: document.preview.doc ?? "" }).slice(0, 20).join(", "),
+          [`${id}:seen`]: document.source && !document.source.shared ? WORKSPACE_READS : "",
+        };
+      }
+      const links = blockLinks(document.blocks);
       return { [`${id}:links`]: links.length ? links.slice(0, 20).join(", ") : "none" };
     },
     describe: (args, name) => {
       const links = detail(name, `${str(args.id)}:links`);
+      const to = detail(name, `${str(args.id)}:to`);
       return {
         title: `Send ${name(args.id)}`,
-        lines: [str(args.subject) ? `Subject: ${str(args.subject)}` : "", links ? `Links in it: ${links}` : "", str(args.message)].filter(Boolean),
+        lines: [
+          to ? `To ${to}` : "",
+          str(args.subject) ? `Subject: ${str(args.subject)}` : "",
+          links ? `Links in it: ${links}` : "",
+          str(args.message),
+          detail(name, `${str(args.id)}:seen`),
+        ].filter(Boolean),
       };
     },
     run: async (actor, args) => {
       const id = required(args.id, "A proposal id");
       const sent = await sendDocument(actor, id, { subject: optionalStr(args.subject), message: optionalStr(args.message) }, { provenance: { operation: "send_proposal", ...provenanceSource() } });
-      return { sent: true, link: sent.url, warning: sent.warning, href: `/proposals/${id}` };
+      return { sent: true, link: sent.url, warning: sent.warning, href: (await getDocument(actor, id)).href };
     },
   },
   {
@@ -5790,7 +5835,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Reopening a proposal",
     write: true,
     description:
-      "Make changes to a sent, declined or withdrawn proposal or NDA: it becomes a draft again so update_proposal can edit it. Until send_proposal sends it again (to the same link), the client's page says it's being updated and can't be signed. Not possible once the client has signed.",
+      "Make changes to a sent, declined or withdrawn proposal, agreement or NDA: it becomes a draft again so update_proposal can edit it. An agreement then shows its doc as it is now, so change the wording there. Until send_proposal sends it again (to the same link), the client's page says it's being updated and can't be signed. Not possible once the client has signed.",
     parameters: { type: "object", properties: { id: idParam("Proposal id.") }, required: ["id"] },
     describe: (args, name) => ({ title: `Make changes to ${name(args.id)}`, lines: ["The client can't sign it until it's sent again."] }),
     run: async (actor, args) => {
@@ -5805,7 +5850,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Withdrawing a proposal",
     write: true,
     description:
-      "Withdraw a sent proposal or NDA, as Withdraw does on its page: the client's link stops working and it can no longer be signed. Works while it's sent, viewed, being changed or signed by the client but not yet countersigned. It stays in Orbit, and revise_proposal can reopen it to send again.",
+      "Withdraw a sent proposal, agreement or NDA, as Withdraw does on its page: the client's link stops working and it can no longer be signed. Works while it's sent, viewed, being changed or signed by the client but not yet countersigned. It stays in Orbit, and revise_proposal can reopen it to send again.",
     parameters: { type: "object", properties: { id: idParam("Proposal id from list_proposals.") }, required: ["id"] },
     details: async (actor, args) => {
       const id = str(args.id);
@@ -5814,7 +5859,7 @@ const TOOL_LIST: AssistantTool[] = [
       if (!proposal) return {};
       const refusal = withdrawRefusal(proposal);
       return {
-        [`${id}:kind`]: proposal.kind === "nda" ? "NDA" : "proposal",
+        [`${id}:kind`]: KIND_NOUNS[proposal.kind],
         [`${id}:title`]: proposal.title,
         [`${id}:client`]: `${proposal.contactName} at ${proposal.companyName}`,
         [`${id}:status`]: `${STATUS_LABELS[proposal.status]}${proposal.sentAt ? `, sent ${formatDateLabel(londonTime(proposal.sentAt).slice(0, 10))}` : ""}${proposal.viewCount ? `, opened ${counted(proposal.viewCount, "time", "times")}` : ""}`,
@@ -7110,6 +7155,7 @@ const EXTERNAL_TOOLS = new Set([
   "list_activities",
   "get_workflow_run",
   "get_proposal",
+  "create_agreement",
   "list_calendar_events",
   "get_overview",
   "list_tasks",

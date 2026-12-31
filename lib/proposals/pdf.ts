@@ -1,7 +1,7 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument, rgb, type PDFFont, type PDFPage, type RGB } from "pdf-lib";
+import { numberPages, renderDocPdf } from "@/lib/docs/pdf";
+import { loadFonts } from "@/lib/pdf-fonts";
 import {
   bandAccent,
   BILLING_LABELS,
@@ -48,19 +48,7 @@ const ON_BAND_SOFT = rgb(0.78, 0.78, 0.8);
 const ON_BAND_MUTED = rgb(0.66, 0.66, 0.7);
 
 const REPLACEMENTS: Record<string, string> = { "\u00a0": " ", "\u202f": " " };
-const FONT_DIR = path.join(process.cwd(), "lib", "proposals", "fonts");
-let fontFiles: Promise<{ regular: Buffer; bold: Buffer; italic: Buffer }> | null = null;
 let glyphs: Set<number> = new Set();
-
-export function loadFonts() {
-  fontFiles ??= Promise.all(["Regular", "Bold", "Italic"].map((style) => readFile(path.join(FONT_DIR, `NotoSans-${style}.ttf`))))
-    .then(([regular, bold, italic]) => ({ regular, bold, italic }))
-    .catch((error: unknown) => {
-      fontFiles = null;
-      throw error;
-    });
-  return fontFiles;
-}
 
 function clean(value: string) {
   return [...value.normalize("NFC").replace(/\t/g, "  ")]
@@ -92,14 +80,14 @@ class Writer {
   constructor(
     private pdf: PDFDocument,
     private fonts: Fonts,
-    private footer: string,
+    private footer: string | null,
   ) {
     this.page = this.newPage();
   }
 
   newPage() {
     const page = this.pdf.addPage([WIDTH, HEIGHT]);
-    page.drawText(clean(this.footer), { x: MARGIN, y: 28, size: 8, font: this.fonts.regular, color: MUTED });
+    if (this.footer) page.drawText(clean(this.footer), { x: MARGIN, y: 28, size: 8, font: this.fonts.regular, color: MUTED });
     this.page = page;
     this.y = HEIGHT - MARGIN;
     return page;
@@ -365,20 +353,21 @@ async function band(pdf: PDFDocument, writer: Writer, fonts: Fonts, content: Con
   writer.y = HEIGHT - height - 34;
 }
 
-export async function renderPdf(input: {
+type PdfInput = {
   content: Content;
   contentHash: string;
   documentId: string;
   versionNumber: number;
   signatures?: PdfSignature[];
   events?: PdfEvent[];
-}) {
-  const pdf = await PDFDocument.create();
-  pdf.setTitle(clean(input.content.title));
-  pdf.setAuthor(clean(senderCompany(input.content)));
+};
+
+async function prepare(pdf: PDFDocument, content: Content): Promise<Fonts> {
+  pdf.setTitle(clean(content.title));
+  pdf.setAuthor(clean(senderCompany(content)));
   pdf.setCreator("Orbit");
-  pdf.setCreationDate(new Date(input.content.issuedAt));
-  pdf.setModificationDate(new Date(input.content.issuedAt));
+  pdf.setCreationDate(new Date(content.issuedAt));
+  pdf.setModificationDate(new Date(content.issuedAt));
   pdf.registerFontkit(fontkit);
   const files = await loadFonts();
   const fonts: Fonts = {
@@ -387,51 +376,10 @@ export async function renderPdf(input: {
     italic: await pdf.embedFont(files.italic, { subset: true }),
   };
   if (glyphs.size === 0) glyphs = new Set(fonts.regular.getCharacterSet());
-  const accent = hexColour(bandAccent(input.content.accent));
-  const writer = new Writer(pdf, fonts, `${input.content.title} · ${senderCompany(input.content)} · Reference ${input.documentId.slice(0, 8)} v${input.versionNumber}`);
-  await band(pdf, writer, fonts, input.content, accent);
-  for (const block of input.content.blocks) {
-    if (block.type === "cover" || block.type === "tab" || block.type === "video" || block.type === "image" || block.type === "embed" || block.type === "booking" || block.type === "steps") continue;
-    if (block.type === "documents" && block.items.length === 0) continue;
-    if (block.type === "quote" && !block.quote.trim()) continue;
-    if (block.type === "team" && !block.people.some((person) => person.name.trim())) continue;
-    writer.space(40);
-    writer.gap(8);
-    if ("heading" in block && block.heading) writer.lines([{ text: block.heading }], { size: 15, font: fonts.bold, leading: 20 });
-    writer.gap(4);
-    if (block.type === "section") body(writer, fonts, block.body);
-    if (block.type === "pricing") {
-      if (block.intro) body(writer, fonts, block.intro);
-      pricing(writer, fonts, input.content);
-    }
-    if (block.type === "documents") {
-      if (block.intro) body(writer, fonts, block.intro);
-      for (const item of block.items) {
-        writer.lines([{ text: `- ${item.title}` }], { size: 10.5 });
-        if (item.fingerprint) writer.lines([{ text: `  Fingerprint (SHA-256) ${item.fingerprint}` }], { size: 8, color: MUTED });
-      }
-    }
-    if (block.type === "faq") {
-      for (const item of block.items.filter((entry) => entry.question.trim())) {
-        writer.lines([{ text: item.question }], { size: 11, font: fonts.bold, leading: 15 });
-        body(writer, fonts, item.answer);
-        writer.gap(4);
-      }
-    }
-    if (block.type === "quote") {
-      writer.lines([{ text: `"${block.quote.trim()}"` }], { size: 12, font: fonts.italic, leading: 17 });
-      if (block.name || block.role) writer.lines([{ text: [block.name, block.role].filter(Boolean).join(", ") }], { size: 9.5, color: MUTED });
-    }
-    if (block.type === "team") {
-      for (const person of block.people.filter((entry) => entry.name.trim())) {
-        writer.lines([{ text: [person.name, person.role, person.email].filter(Boolean).join(", ") }], { size: 10.5 });
-      }
-    }
-    if (block.type === "terms") {
-      body(writer, fonts, block.body);
-      if (block.linkUrl) writer.lines([{ text: block.linkLabel || block.linkUrl, href: block.linkUrl }], { size: 10.5 });
-    }
-  }
+  return fonts;
+}
+
+async function signingPages(pdf: PDFDocument, writer: Writer, fonts: Fonts, input: PdfInput) {
   await signatures(pdf, writer, fonts, input.content, input.signatures ?? []);
   if (input.events?.length) {
     writer.newPage();
@@ -461,5 +409,71 @@ export async function renderPdf(input: {
       });
     }
   }
+}
+
+async function save(pdf: PDFDocument) {
   return Buffer.from(await pdf.save({ useObjectStreams: false }));
+}
+
+async function renderAgreement(input: PdfInput, doc: string) {
+  const { content } = input;
+  const pdf = await PDFDocument.load(await renderDocPdf({ title: content.title, content: doc, updatedAt: content.issuedAt }, { pagesOnly: true }));
+  const fonts = await prepare(pdf, content);
+  await signingPages(pdf, new Writer(pdf, fonts, null), fonts, input);
+  numberPages(pdf, fonts.regular, clean(content.title));
+  return save(pdf);
+}
+
+export async function renderPdf(input: PdfInput) {
+  const { content } = input;
+  if (content.doc !== undefined) return renderAgreement(input, content.doc);
+  const pdf = await PDFDocument.create();
+  const fonts = await prepare(pdf, content);
+  const accent = hexColour(bandAccent(content.accent));
+  const writer = new Writer(pdf, fonts, `${content.title} · ${senderCompany(content)} · Reference ${input.documentId.slice(0, 8)} v${input.versionNumber}`);
+  await band(pdf, writer, fonts, content, accent);
+  for (const block of content.blocks) {
+    if (block.type === "cover" || block.type === "tab" || block.type === "video" || block.type === "image" || block.type === "embed" || block.type === "booking" || block.type === "steps") continue;
+    if (block.type === "documents" && block.items.length === 0) continue;
+    if (block.type === "quote" && !block.quote.trim()) continue;
+    if (block.type === "team" && !block.people.some((person) => person.name.trim())) continue;
+    writer.space(40);
+    writer.gap(8);
+    if ("heading" in block && block.heading) writer.lines([{ text: block.heading }], { size: 15, font: fonts.bold, leading: 20 });
+    writer.gap(4);
+    if (block.type === "section") body(writer, fonts, block.body);
+    if (block.type === "pricing") {
+      if (block.intro) body(writer, fonts, block.intro);
+      pricing(writer, fonts, content);
+    }
+    if (block.type === "documents") {
+      if (block.intro) body(writer, fonts, block.intro);
+      for (const item of block.items) {
+        writer.lines([{ text: `- ${item.title}` }], { size: 10.5 });
+        if (item.fingerprint) writer.lines([{ text: `  Fingerprint (SHA-256) ${item.fingerprint}` }], { size: 8, color: MUTED });
+      }
+    }
+    if (block.type === "faq") {
+      for (const item of block.items.filter((entry) => entry.question.trim())) {
+        writer.lines([{ text: item.question }], { size: 11, font: fonts.bold, leading: 15 });
+        body(writer, fonts, item.answer);
+        writer.gap(4);
+      }
+    }
+    if (block.type === "quote") {
+      writer.lines([{ text: `"${block.quote.trim()}"` }], { size: 12, font: fonts.italic, leading: 17 });
+      if (block.name || block.role) writer.lines([{ text: [block.name, block.role].filter(Boolean).join(", ") }], { size: 9.5, color: MUTED });
+    }
+    if (block.type === "team") {
+      for (const person of block.people.filter((entry) => entry.name.trim())) {
+        writer.lines([{ text: [person.name, person.role, person.email].filter(Boolean).join(", ") }], { size: 10.5 });
+      }
+    }
+    if (block.type === "terms") {
+      body(writer, fonts, block.body);
+      if (block.linkUrl) writer.lines([{ text: block.linkLabel || block.linkUrl, href: block.linkUrl }], { size: 10.5 });
+    }
+  }
+  await signingPages(pdf, writer, fonts, input);
+  return save(pdf);
 }

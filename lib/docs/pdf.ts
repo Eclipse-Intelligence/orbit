@@ -2,10 +2,11 @@ import fontkit from "@pdf-lib/fontkit";
 import type { SyntaxNode } from "@lezer/common";
 import { PDFDocument, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { safeHref } from "@/lib/docs/editor/links";
-import { MENTION_ID } from "@/lib/docs/markdown";
+import { MENTION_ID, withoutComments } from "@/lib/docs/markdown";
 import { docsParser } from "@/lib/docs/editor/syntax";
+import { splitRow } from "@/lib/docs/editor/tables";
 import { updatedLabel } from "@/lib/docs/public-link";
-import { loadFonts } from "@/lib/proposals/pdf";
+import { loadFonts } from "@/lib/pdf-fonts";
 
 type Fonts = { regular: PDFFont; bold: PDFFont; italic: PDFFont };
 type Style = { bold: boolean; italic: boolean; code: boolean; strike: boolean };
@@ -54,6 +55,7 @@ const NO_STYLE: Style = { bold: false, italic: false, code: false, strike: false
 const INVISIBLE = new Set([0xfe0e, 0xfe0f, 0x200d, 0x7f]);
 
 export type DocPdfInput = { title: string; content: string; updatedAt: string | Date };
+export type DocPdfOptions = { deadline?: number; pagesOnly?: boolean };
 
 export class PdfDeadlineError extends Error {
   constructor() {
@@ -75,18 +77,6 @@ let definitions = new Set<string>();
 
 function referenceKey(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
-}
-
-function withoutComments(value: string) {
-  let output = "";
-  let last = 0;
-  for (let open = value.indexOf("<!--"); open >= 0; open = value.indexOf("<!--", last)) {
-    const close = value.indexOf("-->", open + 4);
-    if (close < 0) break;
-    output += value.slice(last, open);
-    last = close + 3;
-  }
-  return last === 0 ? value : output + value.slice(last);
 }
 
 function labelsOfLinks(raw: string) {
@@ -192,6 +182,24 @@ function runsOf(text: string, node: SyntaxNode, bold = false) {
   return out;
 }
 
+function printed(char: string, known: Set<number>) {
+  const point = char.codePointAt(0) ?? 0;
+  if (char === "\n") return char;
+  if (char === "\t") return "  ";
+  if (char === "\u00a0" || char === "\u202f") return " ";
+  if (INVISIBLE.has(point) || (point >= 0x80 && point <= 0x9f)) return "";
+  if (point < 0x20) return " ";
+  return known.has(point) ? char : null;
+}
+
+let printable: Set<number> | null = null;
+
+export async function unprintable(text: string) {
+  printable ??= new Set(fontkit.create((await loadFonts()).regular).characterSet);
+  const known = printable;
+  return [...new Set(text.normalize("NFC"))].filter((char) => printed(char, known) === null);
+}
+
 export class DocPdfWriter {
   private page: PDFPage;
   private y = TOP;
@@ -228,17 +236,9 @@ export class DocPdfWriter {
   }
 
   clean(value: string) {
-    const out: string[] = [];
-    for (const char of value.normalize("NFC")) {
-      const point = char.codePointAt(0) ?? 0;
-      if (char === "\n") out.push(char);
-      else if (char === "\t") out.push("  ");
-      else if (char === " " || char === " ") out.push(" ");
-      else if (INVISIBLE.has(point) || (point >= 0x80 && point <= 0x9f)) continue;
-      else if (point < 0x20) out.push(" ");
-      else out.push(this.known.has(point) ? char : "?");
-    }
-    return out.join("");
+    let output = "";
+    for (const char of value.normalize("NFC")) output += printed(char, this.known) ?? "?";
+    return output;
   }
 
   private space(height: number) {
@@ -408,8 +408,10 @@ export class DocPdfWriter {
   }
 
   private code(node: SyntaxNode, context: Context) {
-    const body = node.getChild("CodeText");
-    const source = body ? this.text.slice(body.from, body.to) : "";
+    const source = node
+      .getChildren("CodeText")
+      .map((part) => this.text.slice(part.from, part.to))
+      .join("");
     const width = WIDTH - MARGIN * 2 - context.indent - 12;
     const leading = CODE * 1.5;
     const font = this.fonts.regular;
@@ -421,9 +423,13 @@ export class DocPdfWriter {
       for (const char of this.clean(raw)) {
         const unit = this.unit(font, char);
         if (row && ((rowUnits + unit) * CODE) / 1000 > width) {
-          rows.push(row);
-          row = "";
+          const space = char === " " ? row.length : row.lastIndexOf(" ");
+          const cut = space > 0 && row.slice(0, space).trim() ? space : row.length;
+          rows.push(row.slice(0, cut));
+          row = row.slice(cut + 1);
           rowUnits = 0;
+          for (const kept of row) rowUnits += this.unit(font, kept);
+          if (char === " ") continue;
         }
         row += char;
         rowUnits += unit;
@@ -542,7 +548,15 @@ export class DocPdfWriter {
     if (known) return known;
     const rows: Run[][][] = [];
     let alignments: Align[] = [];
-    const cells = (row: SyntaxNode) => row.getChildren("TableCell").map((cell) => runsOf(this.text, cell));
+    const cells = (row: SyntaxNode) => {
+      const filled = row.getChildren("TableCell");
+      let next = 0;
+      return splitRow(this.text.slice(row.from, row.to)).map((piece) => {
+        while (filled[next] && filled[next].to <= row.from + piece.from) next += 1;
+        const cell = filled[next];
+        return cell && cell.from < row.from + piece.to ? runsOf(this.text, cell) : [];
+      });
+    };
     const header = node.getChild("TableHeader");
     if (!header) return null;
     rows.push(cells(header));
@@ -676,27 +690,30 @@ export class DocPdfWriter {
     }
   }
 
-  render(input: DocPdfInput) {
+  render(input: DocPdfInput, pagesOnly = false) {
     const title = input.title.trim() || "Untitled";
     const context: Context = { indent: 0, bars: [] };
-    this.paragraph([plain(updatedLabel(input.updatedAt))], context, { size: 8.5, after: 4 });
+    if (!pagesOnly) this.paragraph([plain(updatedLabel(input.updatedAt))], context, { size: 8.5, after: 4 });
     this.paragraph([plain(title, { bold: true })], context, { size: 21, after: 10 });
     definitions = new Set([...this.text.matchAll(DEFINITION)].map((match) => referenceKey(match[1])));
     const tree = docsParser.parse(this.text);
     for (let child = tree.topNode.firstChild; child; child = child.nextSibling) this.block(child, context);
-    const pages = this.pdf.getPages();
-    const regular = this.fonts.regular;
-    const flat = this.clean(title).replace(/\s+/g, " ");
-    const room = WIDTH - MARGIN * 2 - this.measure(regular, ` · Page ${pages.length} of ${pages.length}`, 8);
-    let head = flat;
-    while (head.length > 1 && this.measure(regular, head, 8) > room) head = `${head.slice(0, -2).trimEnd()}…`;
-    pages.forEach((page, index) => {
-      page.drawText(`${head} · Page ${index + 1} of ${pages.length}`, { x: MARGIN, y: 30, size: 8, font: regular, color: MUTED });
-    });
+    if (!pagesOnly) numberPages(this.pdf, this.fonts.regular, this.clean(title));
   }
 }
 
-export async function renderDocPdf(input: DocPdfInput, options: { deadline?: number } = {}) {
+export function numberPages(pdf: PDFDocument, font: PDFFont, title: string) {
+  const pages = pdf.getPages();
+  const wide = (value: string) => font.widthOfTextAtSize(value, 8);
+  const room = WIDTH - MARGIN * 2 - wide(` · Page ${pages.length} of ${pages.length}`);
+  let head = title.replace(/\s+/g, " ");
+  while (head.length > 1 && wide(head) > room) head = `${head.slice(0, -2).trimEnd()}…`;
+  pages.forEach((page, index) => {
+    page.drawText(`${head} · Page ${index + 1} of ${pages.length}`, { x: MARGIN, y: 30, size: 8, font, color: MUTED });
+  });
+}
+
+export async function renderDocPdf(input: DocPdfInput, options: DocPdfOptions = {}) {
   const deadline = options.deadline ?? Date.now() + DEADLINE_MS;
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
@@ -713,6 +730,6 @@ export async function renderDocPdf(input: DocPdfInput, options: { deadline?: num
   pdf.setProducer("Orbit");
   pdf.setCreationDate(new Date(input.updatedAt));
   pdf.setModificationDate(new Date(input.updatedAt));
-  writer.render(input);
+  writer.render(input, options.pagesOnly);
   return Buffer.from(await pdf.save({ useObjectStreams: false }));
 }

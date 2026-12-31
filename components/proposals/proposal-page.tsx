@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import Button from "@/components/_ui/button";
 import ProposalSite, { SIGN_TAB, visibleTabs } from "@/components/proposals/proposal-site";
 import { useReadingTime } from "@/components/proposals/use-reading-time";
-import { accentText, bandAccent, longDate, senderCompany } from "@/lib/proposals/model";
+import { accentText, bandAccent, KIND_NOUNS, longDate, READING_LABELS, senderCompany } from "@/lib/proposals/model";
 import type { PublicDocument, PublicState } from "@/lib/proposals/public";
 import { cn } from "@/lib/utils";
 import SignaturePad, { type SignatureMode } from "@/components/proposals/signature-pad";
@@ -33,7 +33,19 @@ const NOTICES: Partial<Record<PublicState, { title: string; body: string }>> = {
   expired: { title: "This has expired", body: "Ask the sender for a new one." },
 };
 
-export default function ProposalPage({ token, initial, preview, logoDark }: { token: string; initial: PublicDocument; preview: boolean; logoDark?: boolean }) {
+export default function ProposalPage({
+  token,
+  initial,
+  preview,
+  logoDark,
+  wording,
+}: {
+  token: string;
+  initial: PublicDocument;
+  preview: boolean;
+  logoDark?: boolean;
+  wording?: ReactNode;
+}) {
   const [doc, setDoc] = useState(initial);
   const [name, setName] = useState(initial.content.client.name);
   const [title, setTitle] = useState(initial.content.client.title ?? "");
@@ -51,9 +63,10 @@ export default function ProposalPage({ token, initial, preview, logoDark }: { to
   const content = doc.content;
   const tabs = visibleTabs(content, { booking: doc.booking, steps: doc.steps });
   const [active, setActive] = useState(tabs?.[0]?.slug ?? SIGN_TAB);
-  const activeLabel = !tabs ? "Proposal" : active === SIGN_TAB ? "Sign" : (tabs.find((tab) => tab.slug === active)?.label ?? tabs[0]?.label ?? "Proposal");
+  const whole = READING_LABELS[content.kind];
+  const activeLabel = !tabs ? whole : active === SIGN_TAB ? "Sign" : (tabs.find((tab) => tab.slug === active)?.label ?? tabs[0]?.label ?? whole);
   useReadingTime(token, activeLabel, !preview);
-  const label = content.kind === "nda" ? "NDA" : "proposal";
+  const label = KIND_NOUNS[content.kind];
   const signable = doc.state === "open" && !preview;
   const clientSignature = doc.signatures.find((item) => item.role === "client");
 
@@ -159,7 +172,7 @@ export default function ProposalPage({ token, initial, preview, logoDark }: { to
             : undefined
         }
         lead={
-          (stepError || notice) && (
+          (stepError || notice || content.doc !== undefined) && (
             <>
               {stepError && (
                 <p role="alert" className="bg-card rounded-2xl p-4 text-[14px] text-[#c2410c] shadow-[0_0_0_1px_rgba(0,0,0,0.06)]">
@@ -172,6 +185,7 @@ export default function ProposalPage({ token, initial, preview, logoDark }: { to
                   <span className="doc-body text-soft">{notice.body}</span>
                 </div>
               )}
+              {content.doc !== undefined && wording}
             </>
           )
         }

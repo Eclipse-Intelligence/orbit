@@ -15,6 +15,7 @@ import { mentionsIn } from "@/lib/mentions";
 import type { UserActor } from "@/lib/crm/types";
 import { isLeadSource } from "@/lib/assistant/web-gate";
 import type { Db } from "@/lib/db/pool";
+import { KIND_NOUNS, type DocumentKind } from "@/lib/proposals/model";
 
 export const PAGE_SELECTION_KINDS = ["companies", "contacts"] as const;
 export type PageSelectionKind = (typeof PAGE_SELECTION_KINDS)[number];
@@ -60,6 +61,7 @@ const SETTINGS_PAGES: Record<string, string> = {
 const SECTIONS: Record<string, string> = {
   activities: "Activity",
   proposals: "Proposals",
+  agreements: "Agreements",
   quiet: "Quiet relationships",
   workflows: "Workflows",
   boards: "Boards",
@@ -254,7 +256,7 @@ function briefLine(brief: BriefContent, preparedAt: Date) {
 }
 
 async function proposal(db: Db, actor: UserActor, id: string) {
-  const result = await db.query<{ title: string; kind: string; status: string; company_id: string | null; company_name: string | null }>(
+  const result = await db.query<{ title: string; kind: DocumentKind; status: string; company_id: string | null; company_name: string | null }>(
     `select d.title, d.kind, d.status, d.company_id, co.name as company_name from crm.documents d
      left join crm.companies co on co.id = d.company_id and co.archived_at is null
      where d.id = $1 and d.workspace_id = $2 and d.archived_at is null`,
@@ -262,7 +264,7 @@ async function proposal(db: Db, actor: UserActor, id: string) {
   );
   const row = result.rows[0];
   if (!row) return null;
-  return `${row.kind === "nda" ? "NDA" : "proposal"} ${quoted(row.title, "Untitled")} [proposal id ${id}], ${word(row.status) ?? "draft"}${row.company_id && row.company_name ? `, for company ${quoted(row.company_name, "Unnamed company")} [company id ${row.company_id}]` : ""}`;
+  return `${KIND_NOUNS[row.kind]} ${quoted(row.title, "Untitled")} [proposal id ${id}], ${word(row.status) ?? "draft"}${row.company_id && row.company_name ? `, for company ${quoted(row.company_name, "Unnamed company")} [company id ${row.company_id}]` : ""}`;
 }
 
 async function workflow(db: Db, actor: UserActor, id: string) {
@@ -550,8 +552,8 @@ async function pageLines(db: Db, actor: UserActor, input: PageInput): Promise<Li
     lines.push(`Page: Calendar${view ? `, ${view} view` : ""}${date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? ` around ${date}` : ""}.`);
   } else if (first === "capture") {
     lines.push("Page: Capture (what's waiting on the user: approvals, follow-ups, replies and things to file).");
-  } else if (first === "proposals" && second && isUuid(second)) {
-    lines.push("Page: a proposal.", opened("proposal", await proposal(db, actor, second)));
+  } else if ((first === "proposals" || first === "agreements") && second && isUuid(second)) {
+    lines.push(first === "proposals" ? "Page: a proposal." : "Page: an agreement or NDA.", opened("proposal", await proposal(db, actor, second)));
   } else if (first === "workflows" && second && isUuid(second)) {
     lines.push("Page: a workflow.", opened("workflow", await workflow(db, actor, second)));
   } else if (first === "settings") {

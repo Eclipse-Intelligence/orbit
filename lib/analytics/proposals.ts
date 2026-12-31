@@ -21,8 +21,9 @@ import { companyHref } from "@/lib/crm/hrefs";
 import { assertScope } from "@/lib/crm/scopes";
 import type { Actor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
-import { documentHref, isExpired } from "@/lib/proposals/documents";
+import { isExpired } from "@/lib/proposals/documents";
 import {
+  documentHref,
   firstYearValue,
   readingTotals,
   totalLabel,
@@ -154,6 +155,7 @@ export async function getProposalAnalyticsInDb(
        left join crm.document_templates t on t.id = d.template_id
        left join crm.document_versions v on v.id = d.current_version_id
        where d.workspace_id = $1
+         and d.kind <> 'agreement'
          and d.archived_at is null
          and ($2::uuid is null or d.owner_id = $2::uuid)
        order by coalesce(d.last_viewed_at, d.sent_at, d.updated_at) desc`,
@@ -370,7 +372,7 @@ export async function getProposalAnalyticsInDb(
         id: doc.id,
         kind: doc.kind,
         title: doc.title,
-        href: documentHref(doc.id),
+        href: documentHref(doc.id, doc.kind),
         companyId: doc.company_id,
         companyName: doc.company_name,
         companyHref: companyHref(doc.company_id),

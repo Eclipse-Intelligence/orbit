@@ -6,12 +6,12 @@ import type { Actor, Provenance } from "@/lib/crm/types";
 import {
   BILLINGS,
   blocksSchema,
-  DOCUMENT_KINDS,
+  TEMPLATE_KINDS,
   settingsSchema,
   TEMPLATE_STATUSES,
   type Billing,
   type Block,
-  type DocumentKind,
+  type TemplateKind,
   type TemplateSettings,
   type TemplateStatus,
 } from "@/lib/proposals/model";
@@ -30,7 +30,7 @@ export type Product = {
 
 export type Template = {
   id: string;
-  kind: DocumentKind;
+  kind: TemplateKind;
   name: string;
   status: TemplateStatus;
   blocks: Block[];
@@ -49,7 +49,7 @@ type ProductRow = {
   updated_at: Date;
 };
 
-type TemplateRow = { id: string; kind: DocumentKind; name: string; status: TemplateStatus; blocks: unknown; settings: unknown; updated_at: Date };
+type TemplateRow = { id: string; kind: TemplateKind; name: string; status: TemplateStatus; blocks: unknown; settings: unknown; updated_at: Date };
 
 const PRODUCT_COLUMNS = "id, name, description, price_gbp, price_usd, billing, archived_at, updated_at";
 const TEMPLATE_COLUMNS = "id, kind, name, status, blocks, settings, updated_at";
@@ -199,7 +199,7 @@ export async function updateProduct(actor: Actor, id: string, input: ProductInpu
   });
 }
 
-export async function listTemplates(actor: Actor, options: { status?: TemplateStatus | "usable"; kind?: DocumentKind } = {}) {
+export async function listTemplates(actor: Actor, options: { status?: TemplateStatus | "usable"; kind?: TemplateKind } = {}) {
   assertScope(actor.scopes, "crm:read");
   return withActor(actor, async (db) => {
     const values: unknown[] = [actor.workspaceId];
@@ -239,7 +239,7 @@ export async function createTemplate(
   assertScope(actor.scopes, "opportunities:write");
   const starter = STARTER_TEMPLATES.find((item) => item.key === input.starter);
   const source = typeof input.copyOf === "string" ? await getTemplate(actor, input.copyOf) : null;
-  const kind = source?.kind ?? starter?.kind ?? DOCUMENT_KINDS.find((item) => item === input.kind) ?? "proposal";
+  const kind = source?.kind ?? starter?.kind ?? TEMPLATE_KINDS.find((item) => item === input.kind) ?? "proposal";
   const name =
     (typeof input.name === "string" && input.name.trim()) || (source ? `${source.name} (copy)` : starter?.name ?? (kind === "nda" ? "New NDA" : "New proposal"));
   const blocks = source?.blocks ?? starter?.blocks ?? [{ id: "b1", type: "cover", title: "{{proposal.title}}", subtitle: "Prepared for {{company.name}}" }];
