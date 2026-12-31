@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import PdfPages from "@/components/_common/pdf-pages";
 import Button from "@/components/_ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/_ui/dialog";
 import { Input } from "@/components/_ui/input";
@@ -27,7 +28,7 @@ import { companyHref, contactHref } from "@/lib/crm/hrefs";
 import { editedLabel } from "@/lib/docs/format";
 import { pageHref } from "@/lib/docs/routes";
 import type { Product } from "@/lib/proposals/catalogue";
-import type { DocumentDetail, SourceDoc } from "@/lib/proposals/documents";
+import type { AgreementSource, DocumentDetail } from "@/lib/proposals/documents";
 import {
   BILLING_LABELS,
   BUSINESS_NAME_FIELD,
@@ -55,6 +56,7 @@ import { signatureFont } from "@/components/proposals/signature-font";
 import SignaturePad, { type SignatureMode } from "@/components/proposals/signature-pad";
 import DocIcon from "@/public/assets/images/docs/doc.svg";
 import LockIcon from "@/public/assets/images/docs/lock.svg";
+import FileIcon from "@/public/assets/images/settings/file-text.svg";
 
 const AgreementWording = dynamic(() => import("@/components/proposals/agreement-wording"));
 
@@ -77,8 +79,6 @@ const EVENT_LABELS: Record<string, string> = {
   steps_emailed: "Emailed the next steps",
 };
 
-const UNREADABLE_DOC = "You can't open this doc";
-const DELETED_DOC = "This doc was deleted";
 const DOC_UNREAD = "Couldn't load the doc. Try again.";
 
 const TITLED: Record<string, string> = { document_opened: "Opened", step_done: "Ticked off", step_reopened: "Unticked" };
@@ -377,7 +377,7 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
 
             {draft && (
               <div className="flex flex-col gap-5">
-                {agreement && <WordingSource source={doc.source} deleted={doc.sourceDeleted} />}
+                {agreement && <WordingSource source={doc.source} missing={doc.sourceMissing} />}
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="proposal-title" className="caption-style text-subtle">
                     Title
@@ -502,7 +502,16 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
                 content={draft ? { ...preview, items, currency, totals: totalsOf(items) } : preview}
                 signatures={doc.signatures.map((signature) => ({ role: signature.role, name: signature.name, title: signature.title, signatureText: signature.signatureText, signatureImage: signature.signatureImage, signedAt: signature.signedAt }))}
                 compact
-                lead={agreement && (content.doc === undefined ? <p className="doc-body text-subtle">{doc.sourceDeleted ? DELETED_DOC : UNREADABLE_DOC}</p> : <AgreementWording body={content.doc} />)}
+                lead={
+                  agreement &&
+                  (content.pdf ? (
+                    <PdfPages url={`/api/proposals/${doc.id}/pdf?view=1`} pages={content.pdf.pages} />
+                  ) : content.doc === undefined ? (
+                    <p className="doc-body text-subtle">{doc.sourceMissing}</p>
+                  ) : (
+                    <AgreementWording body={content.doc} />
+                  ))
+                }
               />
             </div>
           </div>
@@ -529,23 +538,35 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
   );
 }
 
-function WordingSource({ source, deleted }: { source: SourceDoc | null; deleted: boolean }) {
+function WordingSource({ source, missing }: { source: AgreementSource | null; missing: string | null }) {
   const [now] = useState(() => new Date().toISOString());
+  const row = "border-line-strong flex min-w-0 items-center gap-2.5 rounded-xl border px-3 py-2.5";
+  const title = <span className="truncate text-[14px] leading-5">{source?.title || "Untitled"}</span>;
   return (
     <div className="flex flex-col gap-1.5">
       <span className="caption-style text-subtle">Wording</span>
-      {source ? (
-        <Link href={pageHref(source.id)} className="border-line-strong flex min-w-0 items-center gap-2.5 rounded-xl border px-3 py-2.5 hover:bg-white/3">
+      {!source ? (
+        <p className="text-[14px] leading-5">{missing}</p>
+      ) : source.kind === "pdf" ? (
+        <div className={row}>
+          <FileIcon aria-hidden className="text-subtle size-3.5 shrink-0" />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            {title}
+            <span className="caption-style text-subtle">PDF in Knowledge</span>
+          </span>
+        </div>
+      ) : (
+        <Link href={pageHref(source.id)} className={cn(row, "hover:bg-white/3")}>
           <DocIcon aria-hidden className="text-subtle size-3.5 shrink-0" />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate text-[14px] leading-5">{source.title || "Untitled"}</span>
-            <span className="caption-style text-subtle" suppressHydrationWarning>
-              {editedLabel(source.editedAt, now)}
-            </span>
+            {title}
+            {source.editedAt && (
+              <span className="caption-style text-subtle" suppressHydrationWarning>
+                {editedLabel(source.editedAt, now)}
+              </span>
+            )}
           </span>
         </Link>
-      ) : (
-        <p className="text-[14px] leading-5">{deleted ? DELETED_DOC : UNREADABLE_DOC}</p>
       )}
     </div>
   );

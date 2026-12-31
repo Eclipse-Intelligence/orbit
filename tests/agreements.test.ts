@@ -355,10 +355,10 @@ describe("agreements", () => {
 
   it("says when its doc is gone", async () => {
     const { doc, id } = await draftFrom("Short terms.");
-    assert.equal((await getDocument(owner, id)).sourceDeleted, false);
+    assert.equal((await getDocument(owner, id)).sourceMissing, null);
     await getAdminPool().query("delete from crm.pages where id = $1", [doc.id]);
     const draft = await getDocument(owner, id);
-    assert.deepEqual([draft.source, draft.sourceDeleted, draft.preview.doc], [null, true, undefined]);
+    assert.deepEqual([draft.source, draft.sourceMissing, draft.preview.doc], [null, "This doc was deleted", undefined]);
     await assert.rejects(() => sendDocument(owner, id, { email: false }), /doc was deleted/);
   });
 

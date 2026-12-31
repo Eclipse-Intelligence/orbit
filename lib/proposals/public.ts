@@ -79,7 +79,7 @@ function stateFor(status: DocumentStatus, validUntil: string | null, revoked: bo
 }
 
 function closedContent(content: Content): Content {
-  return { ...content, blocks: [], doc: undefined, items: [], totals: totalsOf([]), client: { ...content.client, email: "" } };
+  return { ...content, blocks: [], doc: undefined, pdf: undefined, items: [], totals: totalsOf([]), client: { ...content.client, email: "" } };
 }
 
 async function loadIn(db: Db, owner: UserActor, link: LinkRow, lock = false) {

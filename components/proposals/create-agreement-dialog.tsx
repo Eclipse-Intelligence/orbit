@@ -7,19 +7,50 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/_ui/input";
 import RecordPicker, { type PickedRecord } from "@/components/crm/record-picker";
 import { useDocPicks } from "@/components/crm/task-doc-picker";
-import { createAgreementAction, createProposalAction, proposalOptionsAction } from "@/app/(crm)/proposals/actions";
+import { createAgreementAction, createProposalAction, proposalOptionsAction, searchAgreementPdfsAction } from "@/app/(crm)/proposals/actions";
 import type { DocPick } from "@/lib/docs/client-types";
 import type { Template } from "@/lib/proposals/catalogue";
+import type { PdfPick } from "@/lib/proposals/knowledge";
 import { documentHref } from "@/lib/proposals/model";
 import { reloadIfStaleDeploy } from "@/lib/stale-deploy";
 import { docPickNotice } from "@/lib/task-doc-picks";
 import FileSignatureIcon from "@/public/assets/images/companies/sidebar/file-signature.svg";
 import DocIcon from "@/public/assets/images/docs/doc.svg";
 import LockIcon from "@/public/assets/images/docs/lock.svg";
+import FileIcon from "@/public/assets/images/settings/file-text.svg";
 
 const DOCS_SHOWN = 5;
 
-type Source = { kind: "doc"; doc: DocPick } | { kind: "template"; template: Template };
+type Source = { kind: "doc"; doc: DocPick } | { kind: "pdf"; pdf: PdfPick } | { kind: "template"; template: Template };
+
+function usePdfPicks(query: string, companyId: string | null) {
+  const [results, setResults] = useState<{ pdfs: PdfPick[]; query: string; failed: boolean } | null>(null);
+  const text = query.trim();
+  useEffect(() => {
+    let live = true;
+    const timer = window.setTimeout(
+      () => {
+        searchAgreementPdfsAction(text, companyId).then(
+          (found) => live && setResults({ pdfs: found.data ?? [], query: text, failed: !found.data }),
+          () => live && setResults({ pdfs: [], query: text, failed: true }),
+        );
+      },
+      text ? 150 : 0,
+    );
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [text, companyId]);
+  return results;
+}
+
+function pdfNotice(found: ReturnType<typeof usePdfPicks>) {
+  if (!found) return "Loading…";
+  if (found.failed) return "Couldn't search. Try again.";
+  if (found.pdfs.length > 0) return null;
+  return found.query ? "No PDFs match" : "No PDFs. Add one in Settings › Knowledge.";
+}
 
 export default function CreateAgreementDialog({
   open,
@@ -60,12 +91,17 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const found = useDocPicks(docQuery, null);
+  const foundPdfs = usePdfPicks(docQuery, contact?.company?.id ?? null);
   const picked = source?.kind === "doc" ? source.doc : null;
+  const pickedPdf = source?.kind === "pdf" ? source.pdf : null;
   const listed = (found.docs ?? []).slice(0, DOCS_SHOWN);
   const docs = picked && !listed.some((doc) => doc.id === picked.id) ? [picked, ...listed] : listed;
+  const listedPdfs = foundPdfs?.pdfs ?? [];
+  const pdfs = pickedPdf && !listedPdfs.some((pdf) => pdf.id === pickedPdf.id) ? [pickedPdf, ...listedPdfs] : listedPdfs;
+  const pdfsNotice = pdfNotice(foundPdfs);
   const notice = found.docs || found.failed ? (docPickNotice(docQuery, found.docs, found.failed) ?? (docs.length === 0 ? "No docs" : null)) : "Loading…";
   const suggested = [source?.kind === "template" ? "NDA" : "Agreement", contact?.company?.name ?? contact?.name].filter(Boolean).join(" with ");
-  const reason = !contact ? "Choose a contact." : !source ? "Choose a doc or an NDA template." : null;
+  const reason = !contact ? "Choose a contact." : !source ? "Choose a doc, a PDF or an NDA template." : null;
 
   useEffect(() => {
     let live = true;
@@ -84,6 +120,11 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
     };
   }, []);
 
+  function changeContact(next: PickedRecord | null) {
+    setContact(next);
+    if (source?.kind === "pdf") setSource(null);
+  }
+
   async function create() {
     if (!contact || !source) return;
     setBusy(true);
@@ -91,9 +132,9 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
     const who = { contactId: contact.id, title: title.trim() || undefined };
     let result: Awaited<ReturnType<typeof createAgreementAction>>;
     try {
-      result = await (source.kind === "doc"
-        ? createAgreementAction({ ...who, docId: source.doc.id })
-        : createProposalAction({ ...who, templateId: source.template.id, currency: "GBP", items: [] }));
+      result = await (source.kind === "template"
+        ? createProposalAction({ ...who, templateId: source.template.id, currency: "GBP", items: [] })
+        : createAgreementAction({ ...who, ...(source.kind === "doc" ? { docId: source.doc.id } : { itemId: source.pdf.id }) }));
     } catch (problem) {
       setBusy(false);
       if (!reloadIfStaleDeploy(problem)) setError("Couldn't create it. Try again.");
@@ -105,7 +146,7 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
       return;
     }
     onClose();
-    router.push(documentHref(result.data, source.kind === "doc" ? "agreement" : "nda"));
+    router.push(documentHref(result.data, source.kind === "template" ? "nda" : "agreement"));
   }
 
   return (
@@ -118,13 +159,13 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
           <label htmlFor="agreement-contact" className="caption-style text-subtle">
             Contact
           </label>
-          <RecordPicker id="agreement-contact" kind="contact" value={contact} onChange={setContact} placeholder="Choose a contact" companyId={companyId} />
+          <RecordPicker id="agreement-contact" kind="contact" value={contact} onChange={changeContact} placeholder="Choose a contact" companyId={companyId} />
           {contact?.company && <p className="caption-style text-subtle">At {contact.company.name}</p>}
         </div>
 
         <fieldset className="flex min-w-0 flex-col gap-1.5">
           <legend className="caption-style text-subtle pb-1.5">Doc</legend>
-          <Input type="search" aria-label="Search docs" placeholder="Search docs" autoComplete="off" value={docQuery} onChange={(event) => setDocQuery(event.target.value)} />
+          <Input type="search" aria-label="Search docs and PDFs" placeholder="Search docs and PDFs" autoComplete="off" value={docQuery} onChange={(event) => setDocQuery(event.target.value)} />
           {notice && (
             <p role={found.failed ? "alert" : "status"} className={found.failed ? "caption-style text-danger py-1" : "caption-style text-subtle py-1"}>
               {notice}
@@ -144,6 +185,30 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
                     {!doc.shared && <LockIcon aria-hidden className="size-3" />}
                     {doc.shared ? "Shared" : "Private"}
                   </span>
+                </SourceOption>
+              ))}
+            </div>
+          )}
+        </fieldset>
+
+        <fieldset className="flex min-w-0 flex-col">
+          <legend className="caption-style text-subtle pb-1.5">Or a PDF in Knowledge</legend>
+          {pdfsNotice && (
+            <p role={foundPdfs?.failed ? "alert" : "status"} className={foundPdfs?.failed ? "caption-style text-danger py-1" : "caption-style text-subtle py-1"}>
+              {pdfsNotice}
+            </p>
+          )}
+          {pdfs.length > 0 && (
+            <div className="border-line-strong overflow-hidden rounded-xl border">
+              {pdfs.map((pdf) => (
+                <SourceOption
+                  key={pdf.id}
+                  name={pdf.title}
+                  icon={<FileIcon aria-hidden className="text-subtle size-3.5 shrink-0" />}
+                  checked={pickedPdf?.id === pdf.id}
+                  onChoose={() => setSource({ kind: "pdf", pdf })}
+                >
+                  <span className="caption-style text-subtle max-w-[40%] shrink-0 truncate">{pdf.place}</span>
                 </SourceOption>
               ))}
             </div>
@@ -171,7 +236,7 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
           <label htmlFor="agreement-title" className="caption-style text-subtle">
             Title (optional)
           </label>
-          <Input id="agreement-title" value={title} maxLength={200} placeholder={picked?.title || suggested} onChange={(event) => setTitle(event.target.value)} />
+          <Input id="agreement-title" value={title} maxLength={200} placeholder={picked?.title || pickedPdf?.title || suggested} onChange={(event) => setTitle(event.target.value)} />
         </div>
       </div>
       <DialogFooter>

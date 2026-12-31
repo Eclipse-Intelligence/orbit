@@ -61,6 +61,7 @@ export default function ProposalPage({
   const [stepError, setStepError] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const content = doc.content;
+  const hasWording = content.doc !== undefined || content.pdf !== undefined;
   const tabs = visibleTabs(content, { booking: doc.booking, steps: doc.steps });
   const [active, setActive] = useState(tabs?.[0]?.slug ?? SIGN_TAB);
   const whole = READING_LABELS[content.kind];
@@ -172,7 +173,7 @@ export default function ProposalPage({
             : undefined
         }
         lead={
-          (stepError || notice || content.doc !== undefined) && (
+          (stepError || notice || hasWording) && (
             <>
               {stepError && (
                 <p role="alert" className="bg-card rounded-2xl p-4 text-[14px] text-[#c2410c] shadow-[0_0_0_1px_rgba(0,0,0,0.06)]">
@@ -185,7 +186,7 @@ export default function ProposalPage({
                   <span className="doc-body text-soft">{notice.body}</span>
                 </div>
               )}
-              {content.doc !== undefined && wording}
+              {hasWording && wording}
             </>
           )
         }
@@ -230,7 +231,7 @@ export default function ProposalPage({
                 <input className={field} value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" required maxLength={200} />
               </label>
               <label className="flex flex-col gap-1.5">
-                <span className="text-[14px] font-medium">Job title</span>
+                <span className="text-[14px] font-medium">{content.client.company ? "Job title" : "Job title (optional)"}</span>
                 <input className={field} value={title} onChange={(event) => setTitle(event.target.value)} autoComplete="organization-title" maxLength={200} />
               </label>
               <label className="flex flex-col gap-1.5 sm:col-span-2">

@@ -109,7 +109,7 @@ async function readLink(row: ItemRow, options: IndexOptions): Promise<Extracted>
   }
 }
 
-const EXTRACTORS: Partial<Record<KnowledgeKind, Extractor>> = { file: readFile, link: readLink, youtube: readYouTubeItem, podcast: readPodcastItem };
+const EXTRACTORS: Partial<Record<KnowledgeKind, Extractor>> = { file: readFile, attachment: readFile, link: readLink, youtube: readYouTubeItem, podcast: readPodcastItem };
 
 function vectorLiteral(values: number[]) {
   return `[${values.join(",")}]`;

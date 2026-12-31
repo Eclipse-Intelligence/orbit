@@ -45,7 +45,7 @@ export function registerProposalTools(server: McpServer, actor: Actor) {
 
   server.registerTool(
     "get_proposal",
-    { description: "One proposal, agreement or NDA with its products, wording, status, the client's link once sent, signatures and events. An agreement has wording instead of blocks, and a draft's source is the doc it comes from (null when you can't open that doc).", inputSchema: { id: z.uuid() } },
+    { description: "One proposal, agreement or NDA with its products, wording, status, the client's link once sent, signatures and events. An agreement has wording instead of blocks, and a draft's source is the doc it comes from (null when you can't open that doc). One made from a PDF in Orbit has pdf instead of wording.", inputSchema: { id: z.uuid() } },
     async (args) =>
       run(async () => {
         return proposalForAgent(await getDocument(actor, args.id));

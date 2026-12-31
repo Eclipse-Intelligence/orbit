@@ -702,14 +702,14 @@ export class DocPdfWriter {
   }
 }
 
-export function numberPages(pdf: PDFDocument, font: PDFFont, title: string) {
+export function numberPages(pdf: PDFDocument, font: PDFFont, title: string, skip = 0) {
   const pages = pdf.getPages();
   const wide = (value: string) => font.widthOfTextAtSize(value, 8);
   const room = WIDTH - MARGIN * 2 - wide(` · Page ${pages.length} of ${pages.length}`);
   let head = title.replace(/\s+/g, " ");
   while (head.length > 1 && wide(head) > room) head = `${head.slice(0, -2).trimEnd()}…`;
-  pages.forEach((page, index) => {
-    page.drawText(`${head} · Page ${index + 1} of ${pages.length}`, { x: MARGIN, y: 30, size: 8, font, color: MUTED });
+  pages.slice(skip).forEach((page, index) => {
+    page.drawText(`${head} · Page ${skip + index + 1} of ${pages.length}`, { x: MARGIN, y: 30, size: 8, font, color: MUTED });
   });
 }
 

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import Button from "@/components/_ui/button";
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "@/components/_ui/sheet";
 import { useStandalone } from "@/hooks/use-standalone";
+import { PDF_INCOMPLETE, renderPdf } from "@/lib/pdf-render";
 import { cn } from "@/lib/utils";
 import ChevronLeftIcon from "@/public/assets/images/_common/chevron-left.svg";
 import DownloadIcon from "@/public/assets/images/_common/download.svg";
@@ -22,7 +23,7 @@ type Picture = { src: string; width: number; height: number };
 type View =
   | { kind: "loading" }
   | { kind: "error"; message: string }
-  | { kind: "pdf"; pages: Picture[]; done: boolean }
+  | { kind: "pdf"; pages: Picture[]; done: boolean; complete: boolean }
   | { kind: "image"; picture: Picture }
   | { kind: "text"; text: string }
   | { kind: "other" };
@@ -89,32 +90,6 @@ async function saveFile(file: AttachmentFile, loaded: Loaded | null) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-async function renderPdf(data: ArrayBuffer, width: number, live: () => boolean, onPage: (page: Blob, width: number, height: number) => void) {
-  const { getDocument } = await import("unpdf/pdfjs");
-  const task = getDocument({ data: new Uint8Array(data), useSystemFonts: true });
-  try {
-    const pdf = await task.promise;
-    const density = Math.min(window.devicePixelRatio || 1, 2);
-    for (let number = 1; number <= pdf.numPages && live(); number += 1) {
-      const page = await pdf.getPage(number);
-      const viewport = page.getViewport({ scale: (width * density) / page.getViewport({ scale: 1 }).width });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("This device couldn't draw the PDF.");
-      await page.render({ canvas, canvasContext: context, viewport }).promise;
-      const image = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-      canvas.width = 0;
-      canvas.height = 0;
-      page.cleanup();
-      if (image && live()) onPage(image, viewport.width, viewport.height);
-    }
-  } finally {
-    await task.destroy();
-  }
-}
-
 function ViewerBody({ file, onLoaded }: { file: AttachmentFile; onLoaded: (loaded: Loaded) => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ kind: "loading" });
@@ -151,17 +126,21 @@ function ViewerBody({ file, onLoaded }: { file: AttachmentFile; onLoaded: (loade
         const text = await blob.text();
         if (live) setView({ kind: "text", text });
       } else if (kind === "pdf") {
-        setView({ kind: "pdf", pages: [], done: false });
-        await renderPdf(await blob.arrayBuffer(), width, () => live, (page, pageWidth, pageHeight) => {
-          const picture = { src: objectUrl(page), width: Math.round(pageWidth), height: Math.round(pageHeight) };
-          setView((current) => (current.kind === "pdf" ? { ...current, pages: [...current.pages, picture] } : current));
+        setView({ kind: "pdf", pages: [], done: false, complete: true });
+        const { complete } = await renderPdf(await blob.arrayBuffer(), {
+          width,
+          live: () => live,
+          onPage: (page) => {
+            const picture = { src: objectUrl(page.image), width: page.width, height: page.height };
+            setView((current) => (current.kind === "pdf" ? { ...current, pages: [...current.pages, picture] } : current));
+          },
         });
-        if (live) setView((current) => (current.kind === "pdf" ? { ...current, done: true } : current));
+        if (live) setView((current) => (current.kind === "pdf" ? { ...current, done: true, complete } : current));
       } else setView({ kind: "other" });
     })().catch((error: unknown) => {
       if (!live) return;
       const message = error instanceof Error && error.message ? error.message : "The attachment didn't open. Try again.";
-      setView((current) => (current.kind === "pdf" && current.pages.length > 0 ? { ...current, done: true } : { kind: "error", message }));
+      setView((current) => (current.kind === "pdf" && current.pages.length > 0 ? { ...current, done: true, complete: false } : { kind: "error", message }));
     });
     return () => {
       live = false;
@@ -208,6 +187,11 @@ function ViewerBody({ file, onLoaded }: { file: AttachmentFile; onLoaded: (loade
           {!view.done && (
             <p role="status" className="caption-style text-subtle py-3">
               {view.pages.length === 0 ? "Opening…" : "Loading more pages…"}
+            </p>
+          )}
+          {!view.complete && (
+            <p role="alert" className="caption-style text-danger py-3">
+              {PDF_INCOMPLETE}
             </p>
           )}
         </div>

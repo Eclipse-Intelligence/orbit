@@ -2,6 +2,9 @@ set lock_timeout = '5s';
 
 alter table crm.documents alter column company_id drop not null;
 
+alter table crm.documents add column if not exists item_id uuid references crm.knowledge_items (id) on delete set null;
+create index if not exists documents_item_idx on crm.documents (item_id) where item_id is not null;
+
 alter table crm.documents drop constraint if exists documents_company;
 alter table crm.documents add constraint documents_company check (kind <> 'proposal' or company_id is not null);
 

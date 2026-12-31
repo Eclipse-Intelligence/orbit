@@ -255,6 +255,7 @@ export type Content = {
   business?: BusinessDetails;
   blocks: RenderedBlock[];
   doc?: string;
+  pdf?: { itemId: string; pages?: number; sha256?: string };
   items: Item[];
   totals: Totals;
   consent: string;

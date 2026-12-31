@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { cache } from "react";
+import PdfPages from "@/components/_common/pdf-pages";
 import StandaloneBack from "@/components/_common/standalone-back";
 import AgreementWording from "@/components/proposals/agreement-wording";
 import ProposalPage from "@/components/proposals/proposal-page";
@@ -32,6 +33,7 @@ export default async function PublicProposalPage({ params }: { params: Promise<{
   const { token } = await params;
   const { document, preview } = await loadDocument(token);
   if (!document) notFound();
+  const { doc, pdf } = document.content;
   return (
     <>
       <ProposalPage
@@ -39,7 +41,7 @@ export default async function PublicProposalPage({ params }: { params: Promise<{
         initial={document}
         preview={preview}
         logoDark={logoIsDark(document.content.logo)}
-        wording={document.content.doc === undefined ? null : <AgreementWording body={document.content.doc} />}
+        wording={pdf ? <PdfPages url={`/api/p/${encodeURIComponent(token)}/pdf?view=1`} pages={pdf.pages} /> : doc === undefined ? null : <AgreementWording body={doc} />}
       />
       <StandaloneBack />
     </>

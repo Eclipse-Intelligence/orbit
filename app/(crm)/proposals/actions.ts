@@ -28,6 +28,7 @@ import {
   withdrawDocument,
   type DocumentDetail,
 } from "@/lib/proposals/documents";
+import { agreementPdfs, type PdfPick } from "@/lib/proposals/knowledge";
 
 import { prepareProposalImage } from "@/lib/proposals/media";
 import { addStep, emailOpenSteps, moveStep, removeStep, updateStep } from "@/lib/proposals/steps";
@@ -70,8 +71,12 @@ export async function createProposalAction(input: {
   return run((user) => createDocument(user, input, { operation: "create_proposal", source: "web" }));
 }
 
-export async function createAgreementAction(input: { docId: string; contactId: string; title?: string }): Promise<Result<string>> {
+export async function createAgreementAction(input: { docId?: string; itemId?: string; contactId: string; title?: string }): Promise<Result<string>> {
   return run((user) => createAgreement(user, input, { operation: "create_agreement", source: "web" }));
+}
+
+export async function searchAgreementPdfsAction(query: string, companyId: string | null): Promise<Result<PdfPick[]>> {
+  return run((user) => agreementPdfs(user, { query, companyId }));
 }
 
 export async function readProposalAction(id: string): Promise<Result<DocumentDetail>> {

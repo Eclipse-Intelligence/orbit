@@ -5609,7 +5609,7 @@ const TOOL_LIST: AssistantTool[] = [
     name: "get_proposal",
     label: "Reading a proposal",
     description:
-      "One proposal, agreement or NDA: its products and prices, blocks (tabs and sections), status, the client's link once sent, signatures, the live Next steps plan, reading time per tab, and every event (sent, opened, documents opened, steps ticked off, signed). An agreement has wording instead of blocks, and a draft's source is the doc it comes from (null when the user can't open that doc).",
+      "One proposal, agreement or NDA: its products and prices, blocks (tabs and sections), status, the client's link once sent, signatures, the live Next steps plan, reading time per tab, and every event (sent, opened, documents opened, steps ticked off, signed). An agreement has wording instead of blocks, and a draft's source is the doc it comes from (null when the user can't open that doc). One made from a PDF has pdf instead of wording: read_knowledge reads its text by pdf.itemId.",
     parameters: { type: "object", properties: { id: idParam("Proposal id.") }, required: ["id"] },
     run: async (actor, args) => {
       return proposalForAgent(await getDocument(actor, required(args.id, "A proposal id")));
@@ -5687,23 +5687,24 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Creating an agreement",
     write: true,
     description:
-      "Create a draft agreement from a doc, ready for a contact to sign, for their company if they have one. The wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} and {{today}} filled in. The draft follows the doc until send_proposal sends it, so change the wording with save_doc. missing and placeholders in the result must be sorted in the doc before it can be sent.",
+      "Create a draft agreement from a doc (docId) or a PDF in Knowledge (itemId), ready for a contact to sign, for their company if they have one. From a doc, the wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} and {{today}} filled in. The draft follows the doc until send_proposal sends it, so change the wording with save_doc. missing and placeholders in the result must be sorted in the doc before it can be sent. From a PDF, its pages are signed exactly as they are, so nothing in it can be filled in or changed. A Word file has to be saved as a PDF first.",
     parameters: {
       type: "object",
       properties: {
-        docId: idParam("Doc id. The doc holds the agreement's full wording."),
+        docId: idParam("Doc id. The doc holds the agreement's full wording. Leave out for a PDF."),
+        itemId: idParam("Knowledge item id of the PDF, from list_knowledge or add_to_knowledge. Leave out for a doc."),
         contactId: idParam("Contact id, the person who signs."),
-        title: { type: "string", description: "The agreement's title. Defaults to the doc's." },
+        title: { type: "string", description: "The agreement's title. Defaults to the doc's or the PDF's." },
       },
-      required: ["docId", "contactId"],
+      required: ["contactId"],
     },
     details: signerDetails,
     describe: (args, name) => ({
-      title: `New agreement: ${str(args.title) || name(args.docId)}`,
-      lines: [signerLine(args, name), `From the doc: ${name(args.docId)}`],
+      title: `New agreement: ${str(args.title) || name(args.docId || args.itemId)}`,
+      lines: [signerLine(args, name), args.docId ? `From the doc: ${name(args.docId)}` : "", args.itemId ? `From the PDF: ${name(args.itemId)}` : ""].filter(Boolean),
     }),
     run: async (actor, args) => {
-      const id = await createAgreement(actor, onlyFields(args, ["docId", "contactId", "title"]), { operation: "create_agreement", ...provenanceSource() });
+      const id = await createAgreement(actor, onlyFields(args, ["docId", "itemId", "contactId", "title"]), { operation: "create_agreement", ...provenanceSource() });
       const detail = await getDocument(actor, id);
       return { id, href: detail.href, title: detail.title, missing: detail.missing, placeholders: detail.placeholders };
     },
@@ -5848,7 +5849,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Reopening a proposal",
     write: true,
     description:
-      "Make changes to a sent, declined or withdrawn proposal, agreement or NDA: it becomes a draft again so update_proposal can edit it. An agreement then shows its doc as it is now, so change the wording there. Until send_proposal sends it again (to the same link), the client's page says it's being updated and can't be signed. Not possible once the client has signed.",
+      "Make changes to a sent, declined or withdrawn proposal, agreement or NDA: it becomes a draft again so update_proposal can edit it. An agreement from a doc then shows the doc as it is now, so change the wording there. One from a PDF keeps the PDF's own pages. Until send_proposal sends it again (to the same link), the client's page says it's being updated and can't be signed. Not possible once the client has signed.",
     parameters: { type: "object", properties: { id: idParam("Proposal id.") }, required: ["id"] },
     describe: (args, name) => ({ title: `Make changes to ${name(args.id)}`, lines: ["The client can't sign it until it's sent again."] }),
     run: async (actor, args) => {

@@ -14,6 +14,7 @@ import type { Db } from "@/lib/db/pool";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/secret";
 import { unprintable } from "@/lib/docs/pdf";
 import { assertDocsRead, loadPage } from "@/lib/docs/store";
+import { getKnowledgeItem, readItem } from "@/lib/knowledge/store";
 import { agreementWording, tooLong } from "@/lib/proposals/agreement";
 import { getTemplate, parseBlocks, readBlocks, readSettings } from "@/lib/proposals/catalogue";
 import {
@@ -39,6 +40,7 @@ import {
   type TemplateSettings,
   type Totals,
 } from "@/lib/proposals/model";
+import { readOriginal } from "@/lib/proposals/original";
 import { renderPdf, type PdfEvent, type PdfSignature } from "@/lib/proposals/pdf";
 import { signatureImage } from "@/lib/proposals/signature";
 import { readSteps, seedSteps } from "@/lib/proposals/steps";
@@ -73,11 +75,11 @@ type DocumentEvent = { id: string; type: string; actor: string; name: string | n
 
 export type SignatureRecord = PdfSignature & { id: string; versionId: string };
 
-export type SourceDoc = { id: string; title: string; shared: boolean; editedAt: string };
+export type AgreementSource = { kind: "doc" | "pdf"; id: string; title: string; shared: boolean; editedAt: string | null };
 
 export type DocumentDetail = DocumentSummary & {
-  source: SourceDoc | null;
-  sourceDeleted: boolean;
+  source: AgreementSource | null;
+  sourceMissing: string | null;
   templateId: string | null;
   templateName: string | null;
   items: Item[];
@@ -103,6 +105,7 @@ type DocumentRow = {
   kind: DocumentKind;
   template_id: string | null;
   page_id: string | null;
+  item_id: string | null;
   title: string;
   status: DocumentStatus;
   company_id: string | null;
@@ -126,7 +129,7 @@ type DocumentRow = {
   updated_at: Date;
 };
 
-const COLUMNS = `d.id, d.workspace_id, d.kind, d.template_id, d.page_id, d.title, d.status, co.id as company_id, co.name as company_name, d.contact_id,
+const COLUMNS = `d.id, d.workspace_id, d.kind, d.template_id, d.page_id, d.item_id, d.title, d.status, co.id as company_id, co.name as company_name, d.contact_id,
   nullif(trim(concat_ws(' ', ct.first_name, ct.last_name)), '') as contact_name, d.opportunity_id, d.owner_id, p.full_name as owner_name,
   d.currency, d.items, d.blocks, d.settings, to_char(d.valid_until, 'YYYY-MM-DD') as valid_until, d.current_version_id, d.sent_at,
   d.last_viewed_at, d.view_count, d.completed_at, d.decline_reason, d.updated_at`;
@@ -138,6 +141,7 @@ const FROM = `crm.documents d
 const OPEN = new Set<DocumentStatus>(["sent", "viewed"]);
 const CERTIFICATE_EVENTS = new Set(["created", "sent", "resent", "viewed", "downloaded", "reopened", "declined", "withdrawn", "client_signed", "countersigned", "completed"]);
 const PRICE_MAX = 9_999_999_999;
+const CHANGED_WHILE_SENDING = "This changed while you were sending. Reload and try again.";
 
 function publicUrl(token: string) {
   return `${siteOrigin() ?? ""}/p/${token}`;
@@ -309,6 +313,16 @@ async function sourceDoc(db: Db, actor: Actor, row: DocumentRow) {
   }
 }
 
+async function sourcePdf(db: Db, actor: Actor, row: DocumentRow) {
+  if (!row.item_id || row.status !== "draft" || actor.type !== "user") return null;
+  return readItem(db, actor.workspaceId, row.item_id);
+}
+
+function sourceMissing(actor: Actor, row: DocumentRow) {
+  if (row.item_id) return actor.type === "user" ? "This PDF was removed from Knowledge" : "You can't open this PDF";
+  return row.page_id ? "You can't open this doc" : "This doc was deleted";
+}
+
 async function buildContent(db: Db, actor: Actor, row: DocumentRow, issuedAt: string) {
   const parties = await partiesFor(db, actor, row);
   const items = Array.isArray(row.items) ? row.items : [];
@@ -327,11 +341,12 @@ async function buildContent(db: Db, actor: Actor, row: DocumentRow, issuedAt: st
     workspace: { name: parties.business.name.trim() },
     proposal: { title: row.title, currency: row.currency, validUntil: row.valid_until, items },
   });
-  const source = await sourceDoc(db, actor, row);
-  const wording = source ? agreementWording(source.content, values) : null;
+  const doc = await sourceDoc(db, actor, row);
+  const pdf = await sourcePdf(db, actor, row);
+  const wording = doc ? agreementWording(doc.content, values) : null;
   const rendered = renderBlocks(readBlocks(row.blocks), values);
   const { missing, placeholders: leftOver } = wording ?? rendered;
-  const symbols = wording ? await unprintable(`${row.title}\n${wording.doc}`) : [];
+  const symbols = doc || pdf ? await unprintable(`${row.title}\n${wording?.doc ?? ""}`) : [];
   const placeholders = [...leftOver, ...symbols.filter((symbol) => !leftOver.some((text) => text.includes(symbol)))];
   const blocks = await withDocuments(db, actor, rendered.blocks);
   const content: Content = {
@@ -346,18 +361,18 @@ async function buildContent(db: Db, actor: Actor, row: DocumentRow, issuedAt: st
     business: parties.business,
     blocks,
     ...(wording ? { doc: wording.doc } : {}),
+    ...(pdf ? { pdf: { itemId: pdf.id } } : {}),
     items,
     totals: totalsOf(items),
     consent: consentText(row.kind, parties.ourCompany, blocks.some((block) => block.type === "terms")),
     issuedAt,
   };
-  return {
-    content,
-    missing,
-    placeholders,
-    contactEmail: parties.contact.email,
-    source: source ? { id: source.id, title: source.title, shared: source.effective_shared, editedAt: iso(source.edited_at)! } : null,
-  };
+  const source: AgreementSource | null = doc
+    ? { kind: "doc", id: doc.id, title: doc.title, shared: doc.effective_shared, editedAt: iso(doc.edited_at) }
+    : pdf
+      ? { kind: "pdf", id: pdf.id, title: pdf.title, shared: true, editedAt: null }
+      : null;
+  return { content, missing, placeholders, contactEmail: parties.contact.email, source };
 }
 
 type ItemInput = { productId?: unknown; quantity?: unknown; name?: unknown; description?: unknown; unitPrice?: unknown; billing?: unknown };
@@ -422,32 +437,48 @@ function titleFrom(value: unknown) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "";
 }
 
+async function docToSign(db: Db, actor: Actor, id: string) {
+  const doc = await loadPage(db, actor, id);
+  if (doc.kind !== "note") throw invalid("Choose a doc, not a daily note.", "docId");
+  if (doc.archived_at) throw invalid("This doc is archived. Restore it first.", "docId");
+  if (tooLong(doc.content)) throw invalid("This doc is too long for an agreement.", "docId");
+  return doc;
+}
+
+async function pdfToSign(actor: Actor, id: string, fetchImpl?: typeof fetch) {
+  if (actor.type !== "user") throw new CrmError("forbidden", "Only a person can make an agreement from a PDF.", 403);
+  const item = await getKnowledgeItem(actor, id);
+  await readOriginal(item, fetchImpl);
+  return item;
+}
+
 export async function createAgreement(
   actor: Actor,
-  input: { docId?: unknown; contactId?: unknown; title?: unknown; ownerId?: unknown },
+  input: { docId?: unknown; itemId?: unknown; contactId?: unknown; title?: unknown; ownerId?: unknown },
   provenance: Provenance = { operation: "create_agreement" },
+  fetchImpl?: typeof fetch,
 ) {
   assertScope(actor.scopes, "opportunities:write");
-  assertDocsRead(actor);
-  const docId = input.docId;
-  if (typeof docId !== "string" || !isUuid(docId)) throw invalid("Choose a doc.", "docId");
+  if (input.docId && input.itemId) throw invalid("Choose a doc or a PDF, not both.", "docId");
+  const fromPdf = Boolean(input.itemId);
+  if (!fromPdf) assertDocsRead(actor);
+  const sourceId = fromPdf ? input.itemId : input.docId;
+  if (typeof sourceId !== "string" || !isUuid(sourceId)) throw invalid(fromPdf ? "Choose a PDF." : "Choose a doc.", fromPdf ? "itemId" : "docId");
   const { company, contact, ownerId } = await whoFor(actor, "agreement", input);
+  const item = fromPdf ? await pdfToSign(actor, sourceId, fetchImpl) : null;
   return withActor(actor, async (db) => {
     await assertOwner(db, actor.workspaceId, ownerId);
-    const doc = await loadPage(db, actor, docId);
-    if (doc.kind !== "note") throw invalid("Choose a doc, not a daily note.", "docId");
-    if (doc.archived_at) throw invalid("This doc is archived. Restore it first.", "docId");
-    if (tooLong(doc.content)) throw invalid("This doc is too long for an agreement.", "docId");
-    const title = titleFrom(input.title) || titleFrom(doc.title) || `Agreement with ${company?.name ?? contact.name}`;
+    const source = item ?? (await docToSign(db, actor, sourceId));
+    const title = titleFrom(input.title) || titleFrom(source.title) || `Agreement with ${company?.name ?? contact.name}`;
     const latest = await db.query<{ settings: unknown }>(
       "select settings from crm.document_templates where workspace_id = $1 and status = 'active' order by updated_at desc limit 1",
       [actor.workspaceId],
     );
     const settings = readSettings(latest.rows[0]?.settings ?? {});
     const result = await db.query<{ id: string }>(
-      `insert into crm.documents (workspace_id, kind, page_id, title, company_id, contact_id, owner_id, settings, valid_until, created_by)
-       values ($1, 'agreement', $2, $3, $4, $5, $6, $7::jsonb, $8, $9) returning id`,
-      [actor.workspaceId, doc.id, title, company?.id ?? null, contact.id, ownerId, JSON.stringify(settings), addDays(settings.validDays), actorUser(actor)],
+      `insert into crm.documents (workspace_id, kind, page_id, item_id, title, company_id, contact_id, owner_id, settings, valid_until, created_by)
+       values ($1, 'agreement', $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10) returning id`,
+      [actor.workspaceId, fromPdf ? null : source.id, fromPdf ? source.id : null, title, company?.id ?? null, contact.id, ownerId, JSON.stringify(settings), addDays(settings.validDays), actorUser(actor)],
     );
     const id = result.rows[0].id;
     await logEvent(db, { workspaceId: actor.workspaceId, documentId: id, type: "created", actor: actor.type === "agent" ? "agent" : "user", userId: actorUser(actor) });
@@ -553,7 +584,7 @@ export async function getDocument(actor: Actor, id: string): Promise<DocumentDet
     return {
       ...toSummary(row),
       source: built.source,
-      sourceDeleted: row.kind === "agreement" && row.page_id === null,
+      sourceMissing: row.kind === "agreement" && row.status === "draft" && !built.source ? sourceMissing(actor, row) : null,
       templateId: row.template_id,
       templateName: template?.rows[0]?.name ?? null,
       items: Array.isArray(row.items) ? row.items : [],
@@ -624,8 +655,8 @@ export async function updateDocument(
     const row = await readRow(db, actor, id);
     if (row.status !== "draft") throw invalid("This has been sent. Choose Make changes first.", "status");
     if (row.kind === "agreement") {
-      if (input.blocks !== undefined) throw invalid("The wording comes from the doc. Change the doc instead.", "blocks");
-      if (input.items !== undefined || input.currency !== undefined) throw invalid("An agreement has no products or prices. Put them in the doc.", "items");
+      if (input.blocks !== undefined) throw invalid(row.item_id ? "The wording is the PDF's own. Make a new agreement from a changed PDF." : "The wording comes from the doc. Change the doc instead.", "blocks");
+      if (input.items !== undefined || input.currency !== undefined) throw invalid(`An agreement has no products or prices. Put them in the ${row.item_id ? "PDF" : "doc"}.`, "items");
     }
     const sets: string[] = [];
     const values: unknown[] = [id];
@@ -705,6 +736,11 @@ export async function archiveDocument(actor: Actor, id: string, archived: boolea
   });
 }
 
+async function draftPdf(actor: UserActor, id: string, fetchImpl?: typeof fetch) {
+  const item = await withActor(actor, async (db) => sourcePdf(db, actor, await readRow(db, actor, id)));
+  return item ? readOriginal(item, fetchImpl) : null;
+}
+
 export async function sendDocument(
   actor: UserActor,
   id: string,
@@ -712,6 +748,7 @@ export async function sendDocument(
   options: { fetchImpl?: typeof fetch; provenance?: Provenance } = {},
 ) {
   const provenance = options.provenance ?? { operation: "send_proposal" };
+  const original = await draftPdf(actor, id, options.fetchImpl);
   const prepared = await withActor(actor, async (db) => {
     const row = await readRow(db, actor, id, true);
     if (row.status === "completed" || row.status === "client_signed") throw invalid("This has already been signed.", "status");
@@ -731,10 +768,16 @@ export async function sendDocument(
     if (row.valid_until && row.valid_until < todayKey()) throw invalid("The valid-until date has passed. Choose a later date.", "validUntil");
     const issuedAt = new Date().toISOString();
     const built = await buildContent(db, actor, row, issuedAt);
-    if (row.kind === "agreement") {
-      if (built.content.doc === undefined) throw invalid(row.page_id ? "You can't open this doc, so you can't send it." : "This agreement's doc was deleted. Delete this draft and make a new one.", "docId");
+    if (row.kind === "agreement" && !built.source) {
+      throw invalid(row.page_id ? "You can't open this doc, so you can't send it." : `${sourceMissing(actor, row)}. Delete this draft and make a new one.`, "docId");
+    }
+    if (built.content.doc !== undefined) {
       if (!built.content.doc.trim()) throw invalid("This doc is empty.", "docId");
       if (tooLong(built.content.doc)) throw invalid("This doc is too long for an agreement.", "docId");
+    }
+    if (built.content.pdf) {
+      if (!original) throw new CrmError("conflict", CHANGED_WHILE_SENDING, 409);
+      built.content.pdf = { ...built.content.pdf, pages: original.pages, sha256: original.sha256 };
     }
     if (built.missing.length) throw invalid(missingMessage(built.missing), "blocks");
     if (built.placeholders.length) throw invalid(`Replace ${built.placeholders.join(", ")} with your own wording before sending.`, "blocks");
@@ -747,7 +790,7 @@ export async function sendDocument(
       [actor.workspaceId, id, number, JSON.stringify(built.content), hash, actor.userId],
     );
     const versionId = version.rows[0].id;
-    const pdf = await renderPdf({ content: built.content, contentHash: hash, documentId: id, versionNumber: number });
+    const pdf = await renderPdf({ content: built.content, contentHash: hash, documentId: id, versionNumber: number, original: original?.data });
     await db.query(
       "insert into crm.document_files (workspace_id, document_id, version_id, kind, data, sha256) values ($1, $2, $3, 'issued', $4, $5)",
       [actor.workspaceId, id, versionId, pdf, sha256(pdf)],
@@ -790,7 +833,7 @@ export async function sendDocument(
       "update crm.documents set status = 'sent', current_version_id = $2, company_id = $3, sent_at = now(), withdrawn_at = null, declined_at = null, decline_reason = null, updated_at = now() where id = $1 and status = 'draft' returning id",
       [id, versionId, row.company_id],
     );
-    if (moved.rowCount === 0) throw new CrmError("conflict", "This changed while you were sending. Reload and try again.", 409);
+    if (moved.rowCount === 0) throw new CrmError("conflict", CHANGED_WHILE_SENDING, 409);
     await logEvent(db, { workspaceId: actor.workspaceId, documentId: id, versionId, type: "sent", actor: "user", userId: actor.userId, email: built.contactEmail, data: { version: number, hash, emailRequested: input.email !== false } });
     await recordAudit(db, actor, "document.sent", "document", id, provenance, { version: number, title: row.title });
     return { row, token, versionId, resend: false };
@@ -898,8 +941,11 @@ async function storeExecuted(db: Db, workspaceId: string, documentId: string, ve
   const pdfEvents: PdfEvent[] = events.rows
     .filter((event) => CERTIFICATE_EVENTS.has(event.type))
     .map((event) => ({ type: event.type, at: new Date(event.occurred_at).toISOString(), who: event.name ?? event.email, ip: event.ip }));
+  const { content } = version.rows[0];
+  const issued = content.pdf ? await db.query<{ data: Buffer }>("select data from crm.document_files where version_id = $1 and kind = 'issued'", [versionId]) : null;
   const pdf = await renderPdf({
-    content: version.rows[0].content,
+    content,
+    original: issued?.rows[0]?.data,
     contentHash: version.rows[0].content_hash,
     documentId,
     versionNumber: version.rows[0].number,
@@ -921,6 +967,11 @@ export async function documentFile(actor: Actor, id: string, kind: "issued" | "e
     if (!file.rows[0]) throw new CrmError("not_found", kind === "executed" ? "The signed PDF is ready once both parties have signed." : "PDF not found.", 404);
     return { data: file.rows[0].data, filename: `${row.title.replace(/[^\w\s.-]+/g, "").trim().slice(0, 80) || KIND_NOUNS[row.kind]}${kind === "executed" ? " (signed)" : ""}.pdf` };
   });
+}
+
+export async function wordingFile(actor: UserActor, id: string, fetchImpl?: typeof fetch) {
+  const draft = await draftPdf(actor, id, fetchImpl);
+  return draft ? { data: draft.data, filename: "agreement.pdf" } : documentFile(actor, id, "issued");
 }
 
 export { logEvent, readRow, toSignature, SIGNATURE_COLUMNS, type SignatureRow };
