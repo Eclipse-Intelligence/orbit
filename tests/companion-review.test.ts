@@ -662,8 +662,8 @@ describe("Orbit Agent jobs and chats on the server", () => {
     for (let index = 0; index < 7; index += 1) ids.push((await createTask(owner, { title: `Tagged ${index}`, ownerId: owner.userId })).body.task.id);
     const focus = ids[5];
     const text = await pageContext(owner, readPageInput({ path: "/tasks", focus: { kind: "task", id: focus } }), { taggedTaskIds: ids });
-    assert.ok(text.includes(`Task they have open: task "Tagged 5" [task id ${focus}]`), text);
+    assert.ok(text.includes(`Task they asked about: task "Tagged 5" [task id ${focus}]`), text);
     const described = await pageContext(owner, readPageInput({ path: "/tasks", focus: { kind: "task", id: ids[1] } }), { taggedTaskIds: ids });
-    assert.ok(!described.includes("Task they have open"), "a described tag isn't described twice");
+    assert.ok(!described.includes("Task they asked about"), "a described tag isn't described twice");
   });
 });

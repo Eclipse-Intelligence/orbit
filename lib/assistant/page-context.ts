@@ -554,7 +554,7 @@ async function gatherPage(db: Db, actor: UserActor, input: PageInput): Promise<G
   }
   if (input.focus?.kind === "calendar_event" && EVENT_PAGES.has(first)) {
     const found = await calendarEvent(db, actor, input.focus.id);
-    if (found) attach(gathered, "focus", "Event they last opened", found);
+    if (found) attach(gathered, "focus", "Event they asked about", found);
   }
   if (input.selection && (parts.length === 0 || (first === "contacts" && !second))) await selected(db, actor, input.selection, gathered);
   return gathered;
@@ -568,7 +568,7 @@ function focusedTaskId(input: PageInput | null) {
 async function focusedTask(actor: UserActor, id: string, into: Gathered) {
   const found = await taskDetailOrNull(actor, id);
   if (!found || found.task.archivedAt) return;
-  into.lines.push(...taskDetailLines(found, "Task they have open"));
+  into.lines.push(...taskDetailLines(found, "Task they asked about"));
   into.items.push({ part: "focus", ...taskItem(found.task.id, found.task.title) });
 }
 
