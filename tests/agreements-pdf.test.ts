@@ -158,6 +158,12 @@ describe("agreements from a PDF", () => {
     const short = await makePdf(["Shown.", "Hidden.", "Hidden too."], (file) => file.catalog.Pages().set(PDFName.of("Count"), PDFNumber.of(1)));
     await assert.rejects(async () => make(await keep("Short.pdf", short)), /Couldn't read this PDF/);
     await assert.rejects(async () => make(await keep("Huge.pdf", Buffer.concat([pdf, Buffer.alloc(ORIGINAL_BYTES_MAX)]))), /over 8 MB/);
+    const swapped = await keep("Swapped.pdf", pdf);
+    const draft = await make(swapped);
+    objects.set(await pathOf(swapped), locked);
+    assert.deepEqual(Buffer.from((await wordingFile(owner, draft)).data), locked);
+    await assert.rejects(() => sendDocument(owner, draft, { email: false }), /password-protected/);
+
     const gone = await keep("Gone.pdf", pdf);
     objects.delete(await pathOf(gone));
     await assert.rejects(() => make(gone), /Couldn't open Gone from Knowledge/);

@@ -144,7 +144,7 @@ export async function getProposalAnalyticsInDb(
   const docs = (
     await db.query<DocRow>(
       `select d.id, d.kind, d.template_id, t.name as template_name, d.title, d.status,
-         d.company_id, co.name as company_name, nullif(trim(concat_ws(' ', ct.first_name, ct.last_name)), '') as contact_name, d.owner_id,
+         d.company_id, co.name as company_name, coalesce(nullif(trim(concat_ws(' ', ct.first_name, ct.last_name)), ''), ct.email) as contact_name, d.owner_id,
          coalesce(nullif(btrim(p.full_name), ''), p.email) as owner_name,
          coalesce(v.content->>'currency', d.currency) as currency, coalesce(v.content->'items', d.items) as items,
          to_char(d.valid_until, 'YYYY-MM-DD') as valid_until,

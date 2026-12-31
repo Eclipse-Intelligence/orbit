@@ -221,8 +221,12 @@ describe("agreements", () => {
 
     const casey = await personOnTheirOwn("Casey");
     const { id } = await draftFrom("Between {{workspace.name}} and {{company.name}}.", { contactId: casey });
-    assert.deepEqual((await getDocument(owner, id)).missing, ["company.name"]);
-    await assert.rejects(() => sendDocument(owner, id, { email: false }), /Fill in \{\{company\.name\}\}/);
+    const alone = await getDocument(owner, id);
+    assert.deepEqual([alone.missing, alone.preview.doc], [[], "Between Eclipse and Casey Solo."]);
+    const unnamed = (await createContact(owner, { email: "unnamed@solo.test" })).body.contact.id;
+    assert.deepEqual((await getDocument(owner, (await draftFrom("For {{company.name}}.", { contactId: unnamed })).id)).missing, ["company.name"]);
+    const { id: needsMore } = await draftFrom("See {{company.website}}.", { contactId: casey });
+    await assert.rejects(() => sendDocument(owner, needsMore, { email: false }), /Fill in \{\{company\.website\}\}/);
     await updateContact(owner, casey, { companyId });
     const joined = await getDocument(owner, id);
     assert.deepEqual([joined.companyId, joined.missing, joined.preview.doc], [companyId, [], "Between Eclipse and Northwind."]);
@@ -243,7 +247,9 @@ describe("agreements", () => {
     const nda = await createDocument(owner, { templateId: ndaTemplateId, contactId: lee });
     const draft = await getDocument(owner, nda);
     assert.deepEqual([draft.title, draft.companyId], ["NDA with Lee Solo", null]);
-    assert.ok(draft.missing.includes("company.name"));
+    assert.deepEqual(draft.missing, []);
+    assert.match(JSON.stringify(draft.preview.blocks), /Lee Solo/);
+    assert.match((await sendDocument(owner, nda, { email: false })).url, /\/p\//);
     assert.equal((await getDocument(owner, await createDocument(owner, { templateId: ndaTemplateId, contactId: danaId }))).companyId, companyId);
     await assert.rejects(() => createDocument(owner, { templateId: ndaTemplateId, companyId, contactId: outsiderId }), /isn't at Northwind/);
     await assert.rejects(() => createDocument(owner, { templateId: proposalTemplateId, contactId: lee }), /Choose a company/);

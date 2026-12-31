@@ -5687,7 +5687,7 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Creating an agreement",
     write: true,
     description:
-      "Create a draft agreement from a doc (docId) or a PDF in Knowledge (itemId), ready for a contact to sign, for their company if they have one. From a doc, the wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} and {{today}} filled in. The draft follows the doc until send_proposal sends it, so change the wording with save_doc. missing and placeholders in the result must be sorted in the doc before it can be sent. From a PDF, its pages are signed exactly as they are, so nothing in it can be filled in or changed. A Word file has to be saved as a PDF first.",
+      "Create a draft agreement from a doc (docId) or a PDF in Knowledge (itemId), ready for a contact to sign, for their company if they have one. From a doc, the wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} (their own name when they have no company) and {{today}} filled in. The draft follows the doc until send_proposal sends it, so change the wording with save_doc. missing and placeholders in the result must be sorted in the doc before it can be sent. From a PDF, its pages are signed exactly as they are, so nothing in it can be filled in or changed. A Word file has to be saved as a PDF first.",
     parameters: {
       type: "object",
       properties: {

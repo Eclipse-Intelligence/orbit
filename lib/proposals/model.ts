@@ -321,8 +321,9 @@ export function totalLabel(totals: Totals, currency: Currency) {
 
 export function fieldValues(context: FieldContext): Record<string, string> {
   const totals = totalsOf(context.proposal.items);
+  const ownName = [context.contact.firstName, context.contact.lastName].filter(Boolean).join(" ");
   return {
-    "company.name": context.company?.name ?? "",
+    "company.name": context.company?.name ?? ownName,
     "company.domain": context.company?.domain ?? "",
     "company.website": context.company?.website ?? "",
     "contact.name": context.contact.name,

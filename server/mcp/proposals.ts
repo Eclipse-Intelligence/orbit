@@ -99,7 +99,7 @@ export function registerProposalTools(server: McpServer, actor: Actor) {
     "create_agreement",
     {
       description:
-        "Create a draft agreement from a doc, for a contact to sign, for their company if they have one. The wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} and {{today}} filled in. The draft follows the doc until a person sends it, so change the wording with update_doc. missing and placeholders must be sorted in the doc before it can be sent. Needs docs:read. Workspace agent tokens pass owner_id (the member who sends and countersigns); personal tokens own it themselves.",
+        "Create a draft agreement from a doc, for a contact to sign, for their company if they have one. The wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} (their own name when they have no company) and {{today}} filled in. The draft follows the doc until a person sends it, so change the wording with update_doc. missing and placeholders must be sorted in the doc before it can be sent. Needs docs:read. Workspace agent tokens pass owner_id (the member who sends and countersigns); personal tokens own it themselves.",
       inputSchema: { doc_id: z.uuid(), contact_id: z.uuid(), title: z.string().max(200).optional(), owner_id: z.uuid().optional() },
     },
     async (args) =>
