@@ -34,7 +34,6 @@ import type { Task } from "@/lib/crm/types";
 import { KEYBOARD_ROW_CLASS } from "@/lib/shortcuts";
 import { descriptionPreview } from "@/lib/task-doc-picks";
 import { cn } from "@/lib/utils";
-import { usePageFocus } from "@/stores/page-context-store";
 import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 import CheckIcon from "@/public/assets/images/assistant/check.svg";
 import ChatIcon from "@/public/assets/images/chat/chat.svg";
@@ -246,7 +245,6 @@ function ActionTask({
   const onDate = Boolean(deadline?.onWhen && due && !back);
   const repeats = Boolean(task.repeat?.current && !task.repeat.ended && !completed);
   const expansion = useExpansion(expanded);
-  usePageFocus("task", task.id, expanded);
   const row = useRef<HTMLLIElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const [offset, setOffset] = useState(0);

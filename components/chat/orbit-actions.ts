@@ -7,7 +7,7 @@ import { useComposer } from "@/components/mail/compose-dock";
 import { isLocal } from "@/lib/chat/timeline";
 import { taskTitleFromMessage } from "@/lib/chat/task-text";
 import type { ChatMessage } from "@/lib/chat/types";
-import { focusChatThreadForAsk } from "@/stores/page-context-store";
+import { askAbout } from "@/stores/page-context-store";
 
 export const CREATE_TASK_LABEL = "Create task";
 
@@ -27,8 +27,11 @@ export function useOrbitActions(message: ChatMessage) {
   }
 
   function ask() {
-    focusChatThreadForAsk(message.parentId ?? message.id);
-    if (!askOrbit("")) composer.showToast({ message: "Ask Orbit isn't available here.", tone: "alert" });
+    if (!askOrbit("")) {
+      composer.showToast({ message: "Ask Orbit isn't available here.", tone: "alert" });
+      return;
+    }
+    askAbout("chat_thread", message.parentId ?? message.id);
   }
 
   return { canCreateTask: listed, canAsk: listed && !discussion, createTask, ask };

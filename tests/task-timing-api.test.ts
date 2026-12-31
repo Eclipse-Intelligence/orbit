@@ -239,10 +239,10 @@ describe("task due day or time in the assistant", () => {
   it("names the due day and whether it has a time in the page context", async () => {
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date());
     const dayTask = (await createTask(owner, { title: "Send the signed order form", dueDate: today, ownerId: owner.userId })).body.task;
-    const dayText = await pageContext(owner, readPageInput({ path: "/capture", focus: { kind: "capture", id: `task:${dayTask.id}` } }));
+    const dayText = await pageContext(owner, readPageInput({ path: "/tasks", focus: { kind: "task", id: dayTask.id } }));
     assert.match(dayText, new RegExp(`dueDate ${today}, date only`));
     const timedTask = (await createTask(owner, { title: "Ring Ashby Freight", dueAt: "2038-01-12T14:30", ownerId: owner.userId })).body.task;
-    const timedText = await pageContext(owner, readPageInput({ path: "/capture", focus: { kind: "capture", id: `task:${timedTask.id}` } }));
-    assert.match(timedText, /due Tue 12 Jan 14:30 \(dueDate 2038-01-12, timed\)/);
+    const timedText = await pageContext(owner, readPageInput({ path: "/tasks", focus: { kind: "task", id: timedTask.id } }));
+    assert.match(timedText, /due Tue 12 Jan 14:30 \(dueDate 2038-01-12, timed[,)]/);
   });
 });

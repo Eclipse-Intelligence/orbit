@@ -28,6 +28,7 @@ import { threadHref } from "@/lib/mail/view";
 import { normalizePhone, teamsCallUrl } from "@/lib/phone";
 import { appTimeZone } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { askAbout } from "@/stores/page-context-store";
 import { useTaskPreparations } from "@/stores/task-preparation-store";
 import MoreIcon from "@/public/assets/images/_common/more.svg";
 import PhoneIcon from "@/public/assets/images/_common/phone.svg";
@@ -165,7 +166,11 @@ function ContactActions({ task, context, kind }: Actions) {
   const askEmail = !email && !findable(find.email, context?.lookups.email);
 
   function ask() {
-    if (!askOrbit(findText(task, { phone: !phone, email: !email }))) composer.showToast({ message: "Ask Orbit isn't available here.", tone: "alert" });
+    if (!askOrbit(findText(task, { phone: !phone, email: !email }))) {
+      composer.showToast({ message: "Ask Orbit isn't available here.", tone: "alert" });
+      return;
+    }
+    askAbout("task", task.id);
   }
 
   function compose(template?: EmailTemplate) {

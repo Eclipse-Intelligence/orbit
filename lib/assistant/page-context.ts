@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
 import type { AttachedItem, AttachedPart } from "@/lib/assistant/attached";
-import { callChangesInDb } from "@/lib/crm/call-changes";
 import { listThread } from "@/lib/crm/chat";
 import { isChatKind } from "@/lib/chat/types";
 import { CrmError } from "@/lib/crm/errors";
-import { taskDueDay } from "@/lib/crm/task-time";
 import { parseDocsRoute } from "@/lib/docs/routes";
 import { withActor } from "@/lib/crm/context";
 import { readyBriefInDb } from "@/lib/crm/meeting-brief-store";
@@ -21,7 +19,7 @@ import { KIND_LABELS, KIND_NOUNS, type DocumentKind } from "@/lib/proposals/mode
 
 export const PAGE_SELECTION_KINDS = ["companies", "contacts"] as const;
 export type PageSelectionKind = (typeof PAGE_SELECTION_KINDS)[number];
-export const PAGE_FOCUS_KINDS = ["calendar_event", "capture", "task", "chat_thread"] as const;
+export const PAGE_FOCUS_KINDS = ["calendar_event", "task", "chat_thread"] as const;
 export type PageFocusKind = (typeof PAGE_FOCUS_KINDS)[number];
 
 export type PageInput = {
@@ -336,19 +334,6 @@ function taskItem(id: string, title: string): Item {
   return { kind: "task", id, name: named(title, "Untitled task"), label: "Task" };
 }
 
-async function task(db: Db, actor: UserActor, id: string): Promise<Found | null> {
-  const result = await db.query<{ title: string; due_at: Date | null; due_has_time: boolean; deadline: string | null; completed_at: Date | null }>(
-    "select title, due_at, due_has_time, deadline::text as deadline, completed_at from crm.tasks where id = $1 and workspace_id = $2 and archived_at is null",
-    [id, actor.workspaceId],
-  );
-  const row = result.rows[0];
-  if (!row) return null;
-  const due = londonWhen(row.due_at, row.due_has_time);
-  const dueDate = taskDueDay(row.due_at ? new Date(row.due_at).toISOString() : null);
-  const timing = due && dueDate ? `, due ${due} (dueDate ${dueDate}, ${row.due_has_time ? "timed" : "date only, due any time that day"})${deadlineNote(row.deadline)}` : "";
-  return { line: `task ${quoted(row.title, "Untitled task")} [task id ${id}]${row.completed_at ? ", done" : timing}`, item: taskItem(id, row.title) };
-}
-
 function text(value: string | null | undefined) {
   const cleaned = (value ?? "").replace(/[\u0000-\u001f\u007f[\]<>]/g, " ").replace(/\s+/g, " ").trim();
   return cleaned ? JSON.stringify(cleaned) : null;
@@ -473,83 +458,6 @@ function preparationLine(preparation: TaskPreparation | null, meeting: boolean) 
   return "";
 }
 
-async function captureItem(db: Db, actor: UserActor, value: string): Promise<Found | null> {
-  const waiting = (name: string, label: string): Item => ({ kind: "capture", id: value, name, label });
-  const about = (lead: string, found: Found | null) => (found ? { line: `${lead}, ${found.line}`, item: found.item } : null);
-  const split = value.indexOf(":");
-  const kind = split > 0 ? value.slice(0, split) : "";
-  const id = split > 0 ? value.slice(split + 1) : "";
-  if (kind === "task" && isUuid(id)) return task(db, actor, id);
-  if (kind === "reply" || kind === "email") {
-    return about(kind === "reply" ? "waiting for a reply" : "email from someone who isn't in Orbit yet", await mailThread(db, actor, id));
-  }
-  if (kind === "nudge" && isUuid(id)) {
-    const result = await db.query<{ source_id: string; thread_key: string }>(
-      "select source_id, thread_key from crm.mail_prepared where id = $1 and user_id = $2 and kind = 'nudge'",
-      [id, actor.userId],
-    );
-    const row = result.rows[0];
-    return row ? about("sent email nobody has replied to, with a follow-up ready", await mailThread(db, actor, `${row.source_id}|${row.thread_key}`)) : null;
-  }
-  if (kind === "reminder" && isUuid(id)) {
-    const result = await db.query<{ source_id: string; thread_key: string }>(
-      "select source_id, thread_key from crm.mail_reminders where id = $1 and user_id = $2",
-      [id, actor.userId],
-    );
-    const row = result.rows[0];
-    return row ? about("email reminder", await mailThread(db, actor, `${row.source_id}|${row.thread_key}`)) : null;
-  }
-  if (kind === "call" && isUuid(id)) {
-    const result = await db.query<{ subject: string | null; to: string | null; call_at: Date | null }>(
-      `select subject, call_at, coalesce((select string_agg(coalesce(r ->> 'name', r ->> 'address'), ', ') from jsonb_array_elements(recipients) r), person_name, person_email) as to
-       from crm.follow_up_suggestions where id = $1 and user_id = $2 and workspace_id = $3`,
-      [id, actor.userId, actor.workspaceId],
-    );
-    const row = result.rows[0];
-    if (!row) return null;
-    const when = londonWhen(row.call_at);
-    return {
-      line: `suggested follow-up email after a call${when ? ` on ${when}` : ""} to ${quoted(row.to, "someone")}, subject ${quoted(row.subject, "(no subject)")}`,
-      item: waiting(named(row.subject, "(no subject)"), "Follow-up"),
-    };
-  }
-  if (kind === "change" && isUuid(id)) {
-    const change = (await callChangesInDb(db, actor, { id }))[0];
-    if (!change) return null;
-    return {
-      line: `suggested change from ${quoted(change.title, "a call")} to the opportunity ${quoted(change.opportunityName, "Untitled")} [opportunity id ${change.opportunityId}], ${change.field.toLowerCase()} from ${quoted(change.from, "Blank")} to ${quoted(change.to, "Blank")}`,
-      item: waiting(named(change.opportunityName, "Untitled"), "Suggested change"),
-    };
-  }
-  if (kind === "import" && isUuid(id)) {
-    const result = await db.query<{ title: string | null; source: string; occurred_at: Date | null }>(
-      "select title, source, occurred_at from crm.conversation_imports where id = $1 and user_id = $2 and workspace_id = $3",
-      [id, actor.userId, actor.workspaceId],
-    );
-    const row = result.rows[0];
-    if (!row) return null;
-    const when = londonWhen(row.occurred_at);
-    return {
-      line: `unfiled ${word(row.source) ?? "call"} conversation ${quoted(row.title, "Untitled")} [conversation id ${id}]${when ? `, ${when}` : ""}. File it with file_conversation and that conversationId.`,
-      item: waiting(named(row.title, "Untitled"), "Conversation"),
-    };
-  }
-  if (kind === "approval" && isUuid(id)) {
-    const result = await db.query<{ name: string }>(
-      `select w.name from crm.workflow_runs r join crm.workflows w on w.id = r.workflow_id
-       where r.id = $1 and r.owner_id = $2 and r.workspace_id = $3`,
-      [id, actor.userId, actor.workspaceId],
-    );
-    const row = result.rows[0];
-    if (!row) return null;
-    return { line: `approval for the workflow ${quoted(row.name, "Untitled workflow")} [workflow run id ${id}]`, item: waiting(named(row.name, "Untitled workflow"), "Approval") };
-  }
-  if (kind === "person" && /^[^\s@"<>[\]]{1,100}@[^\s@"<>[\]]{1,200}$/.test(id)) {
-    return { line: `someone from a meeting who isn't a contact yet, email ${quoted(id, "")}`, item: waiting(named(id, ""), "Person") };
-  }
-  return null;
-}
-
 const SELECTION_SQL: Record<PageSelectionKind, { label: string; one: string; id: string; sql: string }> = {
   companies: { label: "companies", one: "company", id: "company", sql: "select id, name from crm.companies where id = any($1::uuid[]) and workspace_id = $2 and archived_at is null" },
   contacts: {
@@ -647,10 +555,6 @@ async function gatherPage(db: Db, actor: UserActor, input: PageInput): Promise<G
   if (input.focus?.kind === "calendar_event" && EVENT_PAGES.has(first)) {
     const found = await calendarEvent(db, actor, input.focus.id);
     if (found) attach(gathered, "focus", "Event they last opened", found);
-  }
-  if (input.focus?.kind === "capture" && first === "capture") {
-    const found = await captureItem(db, actor, input.focus.id);
-    if (found) attach(gathered, "focus", "Capture item they last selected", found);
   }
   if (input.selection && (parts.length === 0 || (first === "contacts" && !second))) await selected(db, actor, input.selection, gathered);
   return gathered;

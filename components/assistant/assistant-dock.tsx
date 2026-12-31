@@ -68,7 +68,7 @@ import { encodeMentions, liveMentions, splitMentions, type Mention } from "@/lib
 import { openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useDocsStore } from "@/stores/docs-store";
-import { leaveOut, pageSnapshot, unpinPageFocus } from "@/stores/page-context-store";
+import { assistantClosed, assistantOpened, forgetAsked, leaveOut, pageSnapshot } from "@/stores/page-context-store";
 import ArrowUpIcon from "@/public/assets/images/assistant/arrow-up.svg";
 import CopyIconButton from "@/components/_ui/copy-icon-button";
 import GlobeIcon from "@/public/assets/images/assistant/globe.svg";
@@ -928,7 +928,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const { chats: activeChats, setChats: setActiveChats, refresh: refreshActive } = useActiveChats(busy || Boolean(working));
   const pageVisible = usePageVisible();
   const [caughtUp, setCaughtUp] = useState<string | null>(null);
-  const attached = useAttached({ open, typing: Boolean(draft.trim()) });
+  const attached = useAttached(open);
 
   const applyDefaults = useCallback(async () => {
     const saved = readSettings().saved;
@@ -1098,7 +1098,8 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   }, [open, covered, asked]);
 
   useEffect(() => {
-    if (!open) unpinPageFocus();
+    if (open) assistantOpened();
+    else assistantClosed();
   }, [open]);
 
   const onEvent = useCallback((event: AssistantEvent) => {
@@ -1613,6 +1614,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   function newChat() {
     opening.current += 1;
     detach();
+    forgetAsked();
     if (conversation) {
       modelChosen.current = false;
       void applyDefaults();
@@ -1662,6 +1664,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       setError(result === null ? "That chat couldn't be opened." : "Couldn't open that chat. Try again.");
       return;
     }
+    if (conversationId.current !== id) forgetAsked();
     attach(result);
   }
 
@@ -1749,6 +1752,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
       setError(result.error ?? "Couldn't open your brief. Try again.");
       return;
     }
+    forgetAsked();
     attach(result.opened);
     window.requestAnimationFrame(() => input.current?.focus());
   }
