@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { pageContext } from "@/lib/assistant/page-context";
+import { pageContext } from "./page-context-text";
 import { calendarAlerts } from "@/lib/calendar-alerts";
 import { mergeDuplicateEvents } from "@/lib/calendar-view";
 import { createActivity } from "@/lib/crm/activities";

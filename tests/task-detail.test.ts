@@ -3,7 +3,7 @@ import { after, before, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { GET as restGetTask } from "@/app/api/v1/tasks/[id]/route";
-import { pageContext } from "@/lib/assistant/page-context";
+import { pageContext } from "./page-context-text";
 import { runTool } from "@/lib/assistant/tools";
 import { createActivity } from "@/lib/crm/activities";
 import { createCompany } from "@/lib/crm/companies";

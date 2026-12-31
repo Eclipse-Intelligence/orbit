@@ -3,7 +3,8 @@
 import { listActiveChats, markChatSeen } from "@/lib/assistant/active";
 import type { ModelSource } from "@/lib/assistant/models";
 import type { AgentAnswer } from "@/lib/assistant/agent";
-import { answerCard, chatDefaults, deleteConversation, getConversation, listConversations, openBrief, stopConversation, stopReply, type AssistantAction } from "@/lib/assistant/chat";
+import type { AttachedItem } from "@/lib/assistant/attached";
+import { answerCard, attachedToPage, chatDefaults, deleteConversation, getConversation, listConversations, openBrief, stopConversation, stopReply, type AssistantAction } from "@/lib/assistant/chat";
 import { discardChatFiles, prepareChatFile, type PreparedChatFile } from "@/lib/assistant/files";
 import { getUserActor } from "@/lib/auth/user";
 import { CrmError } from "@/lib/crm/errors";
@@ -34,6 +35,17 @@ export async function getConversationAction(id: string) {
   } catch (error) {
     if (error instanceof CrmError) return null;
     throw error;
+  }
+}
+
+export async function attachedAction(page: unknown): Promise<AttachedItem[]> {
+  const user = await getUserActor();
+  if (!user) return [];
+  try {
+    return await attachedToPage(user, page);
+  } catch (error) {
+    console.error("Couldn't read what the page attaches", error instanceof Error ? error.message : error);
+    return [];
   }
 }
 

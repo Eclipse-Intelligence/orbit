@@ -14,6 +14,8 @@ import { Radio } from "@/components/_ui/radio";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/_ui/select";
 import { ActiveCount, ActiveMark, ActiveStrip, activeSummary, STATE_LABELS, useActiveChats, usePageVisible } from "@/components/assistant/active-chats";
+import AttachedChips from "@/components/assistant/attached-chips";
+import { useAttached } from "@/components/assistant/use-attached";
 import { ASK_ORBIT_EVENT, type AskOrbitDetail } from "@/components/assistant/ask-orbit";
 import Markdown from "@/components/assistant/markdown";
 import MentionInput from "@/components/assistant/mention-input";
@@ -34,6 +36,7 @@ import {
   stopReplyAction,
 } from "@/app/(crm)/assistant";
 import type { ActiveChat } from "@/lib/assistant/active";
+import { chipsToShow, taggedDocNames, type AttachedItem } from "@/lib/assistant/attached";
 import type { AgentAnswer, AgentQuestion } from "@/lib/assistant/agent";
 import type { AssistantAction, AssistantEvent, ConversationSummary, DisplayMessage, Working } from "@/lib/assistant/chat";
 import {
@@ -60,12 +63,12 @@ import type { DocDiffLine } from "@/lib/docs/types";
 import type { UnreadBrief } from "@/lib/learning/nightly";
 import { briefKey, offersCloseThose, offersCreateThose, offersDraftThose, opensBriefOnExpand, pendingBrief as unhandledBrief } from "@/lib/assistant/brief-dock";
 import { CLOSE_THOSE, CREATE_THOSE, DRAFT_THOSE } from "@/lib/learning/brief-format";
-import { companyHref, contactHref } from "@/lib/crm/hrefs";
+import { companyHref, contactHref, dealHref } from "@/lib/crm/hrefs";
 import { encodeMentions, liveMentions, splitMentions, type Mention } from "@/lib/mentions";
 import { openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useDocsStore } from "@/stores/docs-store";
-import { pageSnapshot, unpinPageFocus } from "@/stores/page-context-store";
+import { leaveOut, pageSnapshot, unpinPageFocus } from "@/stores/page-context-store";
 import ArrowUpIcon from "@/public/assets/images/assistant/arrow-up.svg";
 import CopyIconButton from "@/components/_ui/copy-icon-button";
 import GlobeIcon from "@/public/assets/images/assistant/globe.svg";
@@ -88,7 +91,7 @@ const CHAT_PARAM = "chat";
 
 type LiveTool = { id: string; label: string; status: "running" | "done" };
 
-type Unsent = { typed: string; mentions: Mention[]; files: DisplayMessage["files"] };
+type Unsent = { typed: string; mentions: Mention[]; files: DisplayMessage["files"]; attached: AttachedItem[] };
 
 const STARTERS: { match: RegExp; prompts: string[] }[] = [
   { match: /^\/mail/, prompts: ["What needs a reply from me today?", "Summarise what customers emailed this week", "Draft a follow-up to anyone who hasn't replied"] },
@@ -111,6 +114,10 @@ const MENU_LAYER = "z-[70]";
 type StreamOutcome = { echoed: boolean; failure: string | null; following: Promise<DisplayMessage[] | null> | null; unsavedAfterStop: boolean };
 
 type Opened = NonNullable<Awaited<ReturnType<typeof getConversationAction>>>;
+
+function docTag(mention: Mention): AttachedItem[] {
+  return mention.kind === "doc" ? [{ part: "tag", kind: "doc", id: mention.id, name: mention.name, label: "Doc" }] : [];
+}
 
 function placeholder(where: Working["where"]): Working {
   return { where, steps: 0, current: null, since: new Date().toISOString() };
@@ -767,12 +774,13 @@ function CopyableReply({ text }: { text: string }) {
   );
 }
 
-function Message({ message, onAnswer }: { message: DisplayMessage; onAnswer: Answer }) {
+function Message({ message, chips = [], onAnswer }: { message: DisplayMessage; chips?: AttachedItem[]; onAnswer: Answer }) {
   const agentCards = message.actions.filter((action) => action.agent);
   const cards = message.actions.filter((action) => !action.agent);
   if (message.role === "user") {
     return (
       <div className="flex flex-col items-end gap-1.5">
+        <AttachedChips items={chips} />
         {message.files.length > 0 && (
           <ul aria-label="Attached files" className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
             {message.files.map((file) => (
@@ -786,7 +794,7 @@ function Message({ message, onAnswer }: { message: DisplayMessage; onAnswer: Ans
         )}
         {message.content && (
           <div className="text-foreground max-w-[85%] min-w-0 rounded-2xl rounded-br-md bg-white/[0.07] px-3.5 py-2 text-[14px] leading-6 whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {splitMentions(message.content).map((piece, index) =>
+            {splitMentions(message.content, taggedDocNames(message.attached)).map((piece, index) =>
               "mention" in piece ? <MentionChip key={index} mention={piece.mention} /> : <span key={index}>{piece.text}</span>,
             )}
           </div>
@@ -829,12 +837,14 @@ function MentionChip({ mention }: { mention: Mention }) {
       : mention.kind === "company"
         ? companyHref(mention.id)
         : mention.kind === "task"
-          ? "/tasks"
+          ? `/tasks?task=${mention.id}`
           : mention.kind === "proposal"
             ? `/proposals/${mention.id}`
             : mention.kind === "member"
               ? TEAM_HREF
-              : "/opportunities";
+              : mention.kind === "doc"
+                ? pageHref(mention.id)
+                : dealHref(mention.id);
   return (
     <a
       href={href}
@@ -918,6 +928,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   const { chats: activeChats, setChats: setActiveChats, refresh: refreshActive } = useActiveChats(busy || Boolean(working));
   const pageVisible = usePageVisible();
   const [caughtUp, setCaughtUp] = useState<string | null>(null);
+  const attached = useAttached({ open, typing: Boolean(draft.trim()) });
 
   const applyDefaults = useCallback(async () => {
     const saved = readSettings().saved;
@@ -1047,12 +1058,14 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     open,
   );
 
+  const startAsked = useEffectEvent(() => newChat());
+
   useEffect(() => {
     function ask(event: Event) {
       const text = (event as CustomEvent<AskOrbitDetail>).detail?.text;
       if (typeof text !== "string") return;
       event.preventDefault();
-      setHistoryOpen(false);
+      startAsked();
       if (text.trim()) setDraft((current) => (current.includes(text) ? current : current.trim() ? `${current.trimEnd()}\n\n${text}` : text));
       setOpen(true);
       composerWanted.current = true;
@@ -1310,7 +1323,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     const before = savedCopies(shownMessages.current, message);
     setMessages((current) => [
       ...current,
-      { id: local, role: "user", content: message, tools: [], actions: [], sources: [], files: entry.files, createdAt: new Date().toISOString() },
+      { id: local, role: "user", content: message, tools: [], actions: [], sources: [], files: entry.files, attached: entry.attached, createdAt: new Date().toISOString() },
     ]);
     void run(body, true).then(async (outcome) => {
       if (outcome.echoed) return;
@@ -1344,7 +1357,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
     unsent.current.set(local, entry);
     setMessages((current) => [
       ...current,
-      { id: local, role: "user", content: message, tools: [], actions: [], sources: [], files: entry.files, createdAt: new Date().toISOString(), waiting: true },
+      { id: local, role: "user", content: message, tools: [], actions: [], sources: [], files: entry.files, attached: entry.attached, createdAt: new Date().toISOString(), waiting: true },
     ]);
     setBackground((value) => (value && !value.replying ? { ...value, replying: true } : value));
     const body = { conversationId: id, message, files: entry.files.map((file) => file.id), page: pageSnapshot(), steer: true };
@@ -1382,26 +1395,28 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
 
   function send(text: string) {
     const typed = text.trim();
-    const attached = files.files;
+    const attachedFiles = files.files;
     const steering = busy || Boolean(working);
-    if ((!typed && attached.length === 0) || files.uploading || (steering && !conversationId.current)) return;
-    const message = typed ? encodeMentions(typed, liveMentions(typed, mentions)) : "";
+    if ((!typed && attachedFiles.length === 0) || files.uploading || (steering && !conversationId.current)) return;
+    const tagged = liveMentions(typed, mentions);
+    const message = typed ? encodeMentions(typed, tagged) : "";
+    const entry: Unsent = { typed, mentions: tagged, files: attachedFiles, attached: [...attached, ...tagged.flatMap(docTag)] };
     pinned.current = true;
     setDraft("");
     setMentions([]);
     files.clear();
     if (steering) {
       setError(null);
-      steer({ typed, mentions: liveMentions(typed, mentions), files: attached }, message);
+      steer(entry, message);
       return;
     }
-    runMessage({ typed, mentions: liveMentions(typed, mentions), files: attached }, message, {
+    runMessage(entry, message, {
       conversationId: conversation?.id ?? null,
       message,
       model: active.model,
       reasoning: active.reasoning,
       webSearch,
-      files: attached.map((file) => file.id),
+      files: attachedFiles.map((file) => file.id),
       page: pageSnapshot(),
     });
   }
@@ -1409,7 +1424,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   function sendPrompt(text: string) {
     if (busy || working) return;
     pinned.current = true;
-    runMessage({ typed: text, mentions: [], files: [] }, text, {
+    runMessage({ typed: text, mentions: [], files: [], attached }, text, {
       conversationId: conversation?.id ?? null,
       message: text,
       model: active.model,
@@ -1709,6 +1724,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
   useShortcut("assistant-prev-chat", () => stepActive(-1), open);
 
   const activeNow = activeSummary(activeShown);
+  const chips = chipsToShow([...messages.filter((message) => !message.waiting), ...messages.filter((message) => message.waiting)]);
   const pendingBrief = unhandledBrief(brief, handledBrief);
   const canSend = Boolean(draft.trim() || files.ids.length > 0) && !files.uploading;
 
@@ -1948,7 +1964,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                 busy || Boolean(following && !error),
               ).map((item) =>
                 "message" in item ? (
-                  <Message key={item.key} message={item.message} onAnswer={answerCard} />
+                  <Message key={item.key} message={item.message} chips={chips.get(item.message.id)} onAnswer={answerCard} />
                 ) : (
                   <ToolTrail key={item.key} tools={item.tools} />
                 ),
@@ -1993,7 +2009,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                 .filter((message) => message.waiting)
                 .map((message) => (
                   <div key={message.id} className="flex flex-col gap-1">
-                    <Message message={message} onAnswer={answerCard} />
+                    <Message message={message} chips={chips.get(message.id)} onAnswer={answerCard} />
                     <p className="caption-style text-subtle text-right">Sent while Orbit was working</p>
                   </div>
                 ))}
@@ -2042,7 +2058,14 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
                 {signedOut}
               </p>
             )}
-            <AttachmentList items={files.items} onRemove={files.remove} />
+            <AttachedChips
+              items={attached}
+              onLeaveOut={(part, byKeyboard) => {
+                leaveOut(part);
+                if (byKeyboard) input.current?.focus();
+              }}
+            />
+            <AttachmentList items={files.items} onRemove={files.remove} chipClassName="bg-white/[0.07]" />
             <label htmlFor="assistant-input" className="sr-only">
               Message Orbit
             </label>
@@ -2057,6 +2080,7 @@ export default function AssistantDock({ brief = null, workspaceName = "", worksp
               }}
               onSubmit={() => send(draft)}
               placeholder="Ask Orbit… @ to tag"
+              docs
             />
             <div className="flex items-center gap-1.5">
               {!noAgent && groups.length > 0 && (

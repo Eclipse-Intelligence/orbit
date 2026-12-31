@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { pageContext } from "@/lib/assistant/page-context";
+import { pageContext } from "./page-context-text";
 import { runTool } from "@/lib/assistant/tools";
 import { createActivity } from "@/lib/crm/activities";
 import { createCompany } from "@/lib/crm/companies";

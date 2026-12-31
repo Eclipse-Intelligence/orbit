@@ -457,7 +457,7 @@ describe("handing a task to Orbit Agent", () => {
     await handTaskToAgent(mark, unassigned.id);
     const mine = (await getTask(sam, unassigned.id)).withAgent!;
     assert.deepEqual([mine.forUserId, mine.forName], [mark.userId, "Mark Ridgeon"]);
-    const { pageContext } = await import("@/lib/assistant/page-context");
+    const { pageContext } = await import("./page-context-text");
     const block = await pageContext(sam, { path: "/tasks", search: "", selection: null, focus: null }, { taggedTaskIds: [unassigned.id] });
     assert.match(block, /It is with Orbit Agent for "Mark Ridgeon"/);
     const own = await pageContext(mark, { path: "/tasks", search: "", selection: null, focus: null }, { taggedTaskIds: [unassigned.id] });

@@ -3,7 +3,7 @@
 import { getUserActor } from "@/lib/auth/user";
 import { listCompanies } from "@/lib/crm/companies";
 import { findContactsToLink, listContacts } from "@/lib/crm/contacts";
-import { searchMentions, type MentionOption } from "@/lib/crm/mention-search";
+import { searchDocTags, searchMentions, type MentionOption, type TagOption } from "@/lib/crm/mention-search";
 import { getClickUpPicker } from "@/lib/crm/clickup";
 import { listOpportunities } from "@/lib/crm/opportunities";
 import { detectPadRecords } from "@/lib/crm/task-pad";
@@ -15,6 +15,12 @@ export async function searchMentionsAction(query: string): Promise<MentionOption
   const user = await getUserActor();
   if (!user) return [];
   return searchMentions(user, query);
+}
+
+export async function searchDocTagsAction(query: string): Promise<TagOption[]> {
+  const user = await getUserActor();
+  if (!user || typeof query !== "string") return [];
+  return searchDocTags(user, query);
 }
 
 async function taskLineSetup(user: UserActor, text: string): Promise<TaskLineSetup> {

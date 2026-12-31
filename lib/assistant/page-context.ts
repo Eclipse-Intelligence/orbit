@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { AttachedItem, AttachedPart } from "@/lib/assistant/attached";
 import { callChangesInDb } from "@/lib/crm/call-changes";
 import { listThread } from "@/lib/crm/chat";
 import { isChatKind } from "@/lib/chat/types";
@@ -15,7 +17,7 @@ import { mentionsIn } from "@/lib/mentions";
 import type { UserActor } from "@/lib/crm/types";
 import { isLeadSource } from "@/lib/assistant/web-gate";
 import type { Db } from "@/lib/db/pool";
-import { KIND_NOUNS, type DocumentKind } from "@/lib/proposals/model";
+import { KIND_LABELS, KIND_NOUNS, type DocumentKind } from "@/lib/proposals/model";
 
 export const PAGE_SELECTION_KINDS = ["companies", "contacts"] as const;
 export type PageSelectionKind = (typeof PAGE_SELECTION_KINDS)[number];
@@ -27,6 +29,7 @@ export type PageInput = {
   search: string;
   selection: { kind: PageSelectionKind; ids: string[] } | null;
   focus: { kind: PageFocusKind; id: string } | null;
+  recordLeftOut?: boolean;
 };
 
 const EVENT_PAGES = new Set(["calendar", "contacts", "companies"]);
@@ -94,13 +97,17 @@ export function readPageInput(raw: unknown): PageInput | null {
     search,
     selection: selectionKind && ids.length > 0 ? { kind: selectionKind, ids } : null,
     focus: focusKind && focusId ? { kind: focusKind, id: focusId } : null,
+    ...(input.recordLeftOut === true ? { recordLeftOut: true } : {}),
   };
 }
 
-function quoted(value: string | null | undefined, fallback: string) {
+function named(value: string | null | undefined, fallback: string) {
   const text = (value ?? "").replace(/[\u0000-\u001f\u007f[\]<>]/g, " ").replace(/\s+/g, " ").trim();
-  const shown = !text ? fallback : text.length > NAME_MAX ? `${text.slice(0, NAME_MAX - 1).trimEnd()}…` : text;
-  return JSON.stringify(shown);
+  return !text ? fallback : text.length > NAME_MAX ? `${text.slice(0, NAME_MAX - 1).trimEnd()}…` : text;
+}
+
+function quoted(value: string | null | undefined, fallback: string) {
+  return JSON.stringify(named(value, fallback));
 }
 
 function word(value: string | null) {
@@ -133,20 +140,35 @@ function segments(path: string) {
 
 type Lines = string[];
 
+type Item = Omit<AttachedItem, "part">;
+
+type Found = { line: string; item: Item | null };
+
+type Gathered = { lines: Lines; items: AttachedItem[] };
+
+function attach(into: Gathered, part: AttachedPart, lead: string, found: Found) {
+  into.lines.push(`${lead}: ${found.line}`);
+  if (found.item) into.items.push({ part, ...found.item });
+}
+
 const MISSING = "isn't in this workspace, or you can't see it";
 const TASK_PAGES = new Set(["tasks", "companies", "contacts", "opportunities", "calendar"]);
 
-async function company(db: Db, actor: UserActor, id: string) {
+async function company(db: Db, actor: UserActor, id: string): Promise<Found | null> {
   const result = await db.query<{ name: string; domain: string | null; source: string | null }>(
     "select name, domain, source from crm.companies where id = $1 and workspace_id = $2 and archived_at is null",
     [id, actor.workspaceId],
   );
   const row = result.rows[0];
-  const domain = row?.domain && !isLeadSource(row.source) ? row.domain : null;
-  return row ? `company ${quoted(row.name, "Unnamed company")} [company id ${id}]${domain ? `, domain ${quoted(domain, "")}` : ""}` : null;
+  if (!row) return null;
+  const domain = row.domain && !isLeadSource(row.source) ? row.domain : null;
+  return {
+    line: `company ${quoted(row.name, "Unnamed company")} [company id ${id}]${domain ? `, domain ${quoted(domain, "")}` : ""}`,
+    item: { kind: "company", id, name: named(row.name, "Unnamed company"), label: "Company" },
+  };
 }
 
-async function contact(db: Db, actor: UserActor, id: string) {
+async function contact(db: Db, actor: UserActor, id: string): Promise<Found | null> {
   const result = await db.query<{ name: string | null; email: string | null; job_title: string | null; company_id: string | null; company_name: string | null }>(
     `select nullif(trim(concat_ws(' ', c.first_name, c.last_name)), '') as name, c.email, c.job_title, c.company_id, co.name as company_name
      from crm.contacts c left join crm.companies co on co.id = c.company_id and co.archived_at is null
@@ -159,10 +181,13 @@ async function contact(db: Db, actor: UserActor, id: string) {
     row.job_title ? `job title ${quoted(row.job_title, "")}` : "",
     row.company_id && row.company_name ? `at company ${quoted(row.company_name, "Unnamed company")} [company id ${row.company_id}]` : "",
   ].filter(Boolean);
-  return `person ${quoted(row.name ?? row.email, "Unnamed person")} [person id ${id}]${parts.length ? `, ${parts.join(", ")}` : ""}`;
+  return {
+    line: `person ${quoted(row.name ?? row.email, "Unnamed person")} [person id ${id}]${parts.length ? `, ${parts.join(", ")}` : ""}`,
+    item: { kind: "contact", id, name: named(row.name ?? row.email, "Unnamed person"), label: "Person" },
+  };
 }
 
-async function opportunity(db: Db, actor: UserActor, id: string) {
+async function opportunity(db: Db, actor: UserActor, id: string): Promise<Found | null> {
   const result = await db.query<{ name: string; status: string; stage: string | null; pipeline: string | null; kind: string | null; company_id: string | null; company_name: string | null }>(
     `select o.name, o.status, s.name as stage, p.name as pipeline, p.kind, o.company_id, co.name as company_name
      from crm.opportunities o
@@ -180,15 +205,20 @@ async function opportunity(db: Db, actor: UserActor, id: string) {
     row.kind === "board" && row.pipeline ? `on the board ${quoted(row.pipeline, "")}` : "",
     row.company_id && row.company_name ? `for company ${quoted(row.company_name, "Unnamed company")} [company id ${row.company_id}]` : "",
   ].filter(Boolean);
-  return `opportunity ${quoted(row.name, "Unnamed opportunity")} [opportunity id ${id}]${parts.length ? `, ${parts.join(", ")}` : ""}`;
+  return {
+    line: `opportunity ${quoted(row.name, "Unnamed opportunity")} [opportunity id ${id}]${parts.length ? `, ${parts.join(", ")}` : ""}`,
+    item: { kind: "opportunity", id, name: named(row.name, "Unnamed opportunity"), label: "Opportunity" },
+  };
 }
 
-async function board(db: Db, actor: UserActor, id: string) {
+async function board(db: Db, actor: UserActor, id: string): Promise<Found | null> {
   const result = await db.query<{ name: string }>(
     "select name from crm.pipelines where id = $1 and workspace_id = $2 and kind = 'board' and archived_at is null",
     [id, actor.workspaceId],
   );
-  return result.rows[0] ? `board ${quoted(result.rows[0].name, "Unnamed board")} [board id ${id}]` : null;
+  const row = result.rows[0];
+  if (!row) return null;
+  return { line: `board ${quoted(row.name, "Unnamed board")} [board id ${id}]`, item: { kind: "board", id, name: named(row.name, "Unnamed board"), label: "Board" } };
 }
 
 function threadLine(thread: TaskThread) {
@@ -197,33 +227,45 @@ function threadLine(thread: TaskThread) {
   return `email thread with subject ${quoted(thread.subject, "(no subject)")} [email id ${thread.emailId}], ${thread.messages === 1 ? "1 email" : `${thread.messages} emails`}${when ? `, latest ${when}` : ""}${people.length ? `, from ${people.join(", ")}` : ""}. Read it with get_email_thread and that email id.`;
 }
 
-async function mailThread(db: Db, actor: UserActor, key: string) {
+async function mailThread(db: Db, actor: UserActor, key: string): Promise<Found | null> {
   const thread = await threadSummaryInDb(db, actor.userId, key);
-  return thread ? threadLine(thread) : null;
+  return thread ? { line: threadLine(thread), item: { kind: "email", id: key, name: named(thread.subject, "(no subject)"), label: "Email" } } : null;
 }
 
-async function doc(db: Db, actor: UserActor, id: string) {
-  const result = await db.query<{ title: string | null; kind: string; daily_date: string | null; shared: boolean }>(
-    `select title, kind, daily_date::text, effective_shared as shared from crm.pages
-     where id = $1 and archived_at is null and (workspace_id = $2 or (kind = 'daily' and user_id = $3))`,
-    [id, actor.workspaceId, actor.userId],
-  );
-  const row = result.rows[0];
-  if (!row) return null;
-  const label = row.kind === "daily" && row.daily_date ? `daily note for ${row.daily_date}` : `doc ${quoted(row.title, "Untitled doc")}`;
-  return `${label} [doc id ${id}], ${row.shared ? "shared with the workspace" : "private"}. Read it with read_knowledge and that docId.`;
+const DOC_SEEN = "id = any($1::uuid[]) and archived_at is null and (workspace_id = $2 or (kind = 'daily' and user_id = $3))";
+
+type DocRow = { id: string; title: string | null; kind: string; daily_date: string | null; shared: boolean };
+
+function docFound(row: DocRow): Found {
+  const daily = row.kind === "daily" && row.daily_date ? row.daily_date : null;
+  const label = daily ? `daily note for ${daily}` : `doc ${quoted(row.title, "Untitled doc")}`;
+  return {
+    line: `${label} [doc id ${row.id}], ${row.shared ? "shared with the workspace" : "private"}. Read it with read_knowledge and that docId.`,
+    item: daily
+      ? { kind: "daily_note", id: row.id, name: londonWhen(daily, false) ?? daily, label: "Daily note" }
+      : { kind: "doc", id: row.id, name: named(row.title, "Untitled doc"), label: "Doc" },
+  };
 }
 
-async function dailyNote(db: Db, actor: UserActor, date: string) {
+async function docs(db: Db, actor: UserActor, ids: string[]) {
+  const result = await db.query<DocRow>(`select id, title, kind, daily_date::text, effective_shared as shared from crm.pages where ${DOC_SEEN}`, [ids, actor.workspaceId, actor.userId]);
+  return new Map(result.rows.map((row) => [row.id, docFound(row)]));
+}
+
+async function doc(db: Db, actor: UserActor, id: string): Promise<Found | null> {
+  return (await docs(db, actor, [id])).get(id.toLowerCase()) ?? null;
+}
+
+async function dailyNote(db: Db, actor: UserActor, date: string): Promise<Found | null> {
   const result = await db.query<{ id: string }>(
     `select id from crm.pages where user_id = $1 and kind = 'daily' and daily_date = $2::date and archived_at is null
      order by (workspace_id = $3) desc, updated_at desc, id limit 1`,
     [actor.userId, date, actor.workspaceId],
   );
-  return result.rows[0] ? doc(db, actor, result.rows[0].id) : `daily note for ${date}, not written yet`;
+  return result.rows[0] ? doc(db, actor, result.rows[0].id) : { line: `daily note for ${date}, not written yet`, item: null };
 }
 
-async function calendarEvent(db: Db, actor: UserActor, id: string) {
+async function calendarEvent(db: Db, actor: UserActor, id: string): Promise<Found | null> {
   if (!isUuid(id)) return null;
   const result = await db.query<{ subject: string | null; starts_at: Date; is_all_day: boolean; is_cancelled: boolean }>(
     "select subject, starts_at, is_all_day, is_cancelled from crm.calendar_events where id = $1 and user_id = $2",
@@ -233,7 +275,10 @@ async function calendarEvent(db: Db, actor: UserActor, id: string) {
   if (!row) return null;
   const brief = await readyBriefInDb(db, actor, id);
   const when = row.is_all_day ? londonWhen(row.starts_at)?.replace(/ \d\d:\d\d$/, "") : londonWhen(row.starts_at);
-  return `event ${quoted(row.subject, "Untitled event")} [calendar event id ${id}]${when ? `, ${when}${row.is_all_day ? ", all day" : ""}` : ""}${row.is_cancelled ? ", cancelled" : ""}${brief ? `. ${briefLine(brief.content, brief.prepared_at)}` : ""}`;
+  return {
+    line: `event ${quoted(row.subject, "Untitled event")} [calendar event id ${id}]${when ? `, ${when}${row.is_all_day ? ", all day" : ""}` : ""}${row.is_cancelled ? ", cancelled" : ""}${brief ? `. ${briefLine(brief.content, brief.prepared_at)}` : ""}`,
+    item: { kind: "event", id, name: named(row.subject, "Untitled event"), label: "Meeting" },
+  };
 }
 
 function briefLine(brief: BriefContent, preparedAt: Date) {
@@ -255,7 +300,7 @@ function briefLine(brief: BriefContent, preparedAt: Date) {
   return `The user's own meeting brief for it (prepared ${londonWhen(preparedAt)}, only the user sees it; "you" in it is the user): ${parts.join(", ")}`;
 }
 
-async function proposal(db: Db, actor: UserActor, id: string) {
+async function proposal(db: Db, actor: UserActor, id: string): Promise<Found | null> {
   const result = await db.query<{ title: string; kind: DocumentKind; status: string; company_id: string | null; company_name: string | null }>(
     `select d.title, d.kind, d.status, d.company_id, co.name as company_name from crm.documents d
      left join crm.companies co on co.id = d.company_id and co.archived_at is null
@@ -264,23 +309,34 @@ async function proposal(db: Db, actor: UserActor, id: string) {
   );
   const row = result.rows[0];
   if (!row) return null;
-  return `${KIND_NOUNS[row.kind]} ${quoted(row.title, "Untitled")} [proposal id ${id}], ${word(row.status) ?? "draft"}${row.company_id && row.company_name ? `, for company ${quoted(row.company_name, "Unnamed company")} [company id ${row.company_id}]` : ""}`;
+  return {
+    line: `${KIND_NOUNS[row.kind]} ${quoted(row.title, "Untitled")} [proposal id ${id}], ${word(row.status) ?? "draft"}${row.company_id && row.company_name ? `, for company ${quoted(row.company_name, "Unnamed company")} [company id ${row.company_id}]` : ""}`,
+    item: { kind: "proposal", id, name: named(row.title, "Untitled"), label: KIND_LABELS[row.kind] },
+  };
 }
 
-async function workflow(db: Db, actor: UserActor, id: string) {
+async function workflow(db: Db, actor: UserActor, id: string): Promise<Found | null> {
   const result = await db.query<{ name: string; status: string }>(
     "select name, status from crm.workflows where id = $1 and workspace_id = $2 and archived_at is null",
     [id, actor.workspaceId],
   );
   const row = result.rows[0];
-  return row ? `workflow ${quoted(row.name, "Untitled workflow")} [workflow id ${id}], ${word(row.status) ?? "off"}` : null;
+  if (!row) return null;
+  return {
+    line: `workflow ${quoted(row.name, "Untitled workflow")} [workflow id ${id}], ${word(row.status) ?? "off"}`,
+    item: { kind: "workflow", id, name: named(row.name, "Untitled workflow"), label: "Workflow" },
+  };
 }
 
 function deadlineNote(deadline: string | null) {
   return deadline ? `, deadline ${deadline}` : "";
 }
 
-async function task(db: Db, actor: UserActor, id: string) {
+function taskItem(id: string, title: string): Item {
+  return { kind: "task", id, name: named(title, "Untitled task"), label: "Task" };
+}
+
+async function task(db: Db, actor: UserActor, id: string): Promise<Found | null> {
   const result = await db.query<{ title: string; due_at: Date | null; due_has_time: boolean; deadline: string | null; completed_at: Date | null }>(
     "select title, due_at, due_has_time, deadline::text as deadline, completed_at from crm.tasks where id = $1 and workspace_id = $2 and archived_at is null",
     [id, actor.workspaceId],
@@ -290,7 +346,7 @@ async function task(db: Db, actor: UserActor, id: string) {
   const due = londonWhen(row.due_at, row.due_has_time);
   const dueDate = taskDueDay(row.due_at ? new Date(row.due_at).toISOString() : null);
   const timing = due && dueDate ? `, due ${due} (dueDate ${dueDate}, ${row.due_has_time ? "timed" : "date only, due any time that day"})${deadlineNote(row.deadline)}` : "";
-  return `task ${quoted(row.title, "Untitled task")} [task id ${id}]${row.completed_at ? ", done" : timing}`;
+  return { line: `task ${quoted(row.title, "Untitled task")} [task id ${id}]${row.completed_at ? ", done" : timing}`, item: taskItem(id, row.title) };
 }
 
 function text(value: string | null | undefined) {
@@ -417,14 +473,15 @@ function preparationLine(preparation: TaskPreparation | null, meeting: boolean) 
   return "";
 }
 
-async function captureItem(db: Db, actor: UserActor, value: string) {
+async function captureItem(db: Db, actor: UserActor, value: string): Promise<Found | null> {
+  const waiting = (name: string, label: string): Item => ({ kind: "capture", id: value, name, label });
+  const about = (lead: string, found: Found | null) => (found ? { line: `${lead}, ${found.line}`, item: found.item } : null);
   const split = value.indexOf(":");
   const kind = split > 0 ? value.slice(0, split) : "";
   const id = split > 0 ? value.slice(split + 1) : "";
   if (kind === "task" && isUuid(id)) return task(db, actor, id);
   if (kind === "reply" || kind === "email") {
-    const found = await mailThread(db, actor, id);
-    return found ? `${kind === "reply" ? "waiting for a reply" : "email from someone who isn't in Orbit yet"}, ${found}` : null;
+    return about(kind === "reply" ? "waiting for a reply" : "email from someone who isn't in Orbit yet", await mailThread(db, actor, id));
   }
   if (kind === "nudge" && isUuid(id)) {
     const result = await db.query<{ source_id: string; thread_key: string }>(
@@ -432,8 +489,7 @@ async function captureItem(db: Db, actor: UserActor, value: string) {
       [id, actor.userId],
     );
     const row = result.rows[0];
-    const found = row ? await mailThread(db, actor, `${row.source_id}|${row.thread_key}`) : null;
-    return found ? `sent email nobody has replied to, with a follow-up ready, ${found}` : null;
+    return row ? about("sent email nobody has replied to, with a follow-up ready", await mailThread(db, actor, `${row.source_id}|${row.thread_key}`)) : null;
   }
   if (kind === "reminder" && isUuid(id)) {
     const result = await db.query<{ source_id: string; thread_key: string }>(
@@ -441,8 +497,7 @@ async function captureItem(db: Db, actor: UserActor, value: string) {
       [id, actor.userId],
     );
     const row = result.rows[0];
-    const found = row ? await mailThread(db, actor, `${row.source_id}|${row.thread_key}`) : null;
-    return found ? `email reminder, ${found}` : null;
+    return row ? about("email reminder", await mailThread(db, actor, `${row.source_id}|${row.thread_key}`)) : null;
   }
   if (kind === "call" && isUuid(id)) {
     const result = await db.query<{ subject: string | null; to: string | null; call_at: Date | null }>(
@@ -453,13 +508,18 @@ async function captureItem(db: Db, actor: UserActor, value: string) {
     const row = result.rows[0];
     if (!row) return null;
     const when = londonWhen(row.call_at);
-    return `suggested follow-up email after a call${when ? ` on ${when}` : ""} to ${quoted(row.to, "someone")}, subject ${quoted(row.subject, "(no subject)")}`;
+    return {
+      line: `suggested follow-up email after a call${when ? ` on ${when}` : ""} to ${quoted(row.to, "someone")}, subject ${quoted(row.subject, "(no subject)")}`,
+      item: waiting(named(row.subject, "(no subject)"), "Follow-up"),
+    };
   }
   if (kind === "change" && isUuid(id)) {
     const change = (await callChangesInDb(db, actor, { id }))[0];
-    return change
-      ? `suggested change from ${quoted(change.title, "a call")} to the opportunity ${quoted(change.opportunityName, "Untitled")} [opportunity id ${change.opportunityId}], ${change.field.toLowerCase()} from ${quoted(change.from, "Blank")} to ${quoted(change.to, "Blank")}`
-      : null;
+    if (!change) return null;
+    return {
+      line: `suggested change from ${quoted(change.title, "a call")} to the opportunity ${quoted(change.opportunityName, "Untitled")} [opportunity id ${change.opportunityId}], ${change.field.toLowerCase()} from ${quoted(change.from, "Blank")} to ${quoted(change.to, "Blank")}`,
+      item: waiting(named(change.opportunityName, "Untitled"), "Suggested change"),
+    };
   }
   if (kind === "import" && isUuid(id)) {
     const result = await db.query<{ title: string | null; source: string; occurred_at: Date | null }>(
@@ -469,7 +529,10 @@ async function captureItem(db: Db, actor: UserActor, value: string) {
     const row = result.rows[0];
     if (!row) return null;
     const when = londonWhen(row.occurred_at);
-    return `unfiled ${word(row.source) ?? "call"} conversation ${quoted(row.title, "Untitled")} [conversation id ${id}]${when ? `, ${when}` : ""}. File it with file_conversation and that conversationId.`;
+    return {
+      line: `unfiled ${word(row.source) ?? "call"} conversation ${quoted(row.title, "Untitled")} [conversation id ${id}]${when ? `, ${when}` : ""}. File it with file_conversation and that conversationId.`,
+      item: waiting(named(row.title, "Untitled"), "Conversation"),
+    };
   }
   if (kind === "approval" && isUuid(id)) {
     const result = await db.query<{ name: string }>(
@@ -477,10 +540,12 @@ async function captureItem(db: Db, actor: UserActor, value: string) {
        where r.id = $1 and r.owner_id = $2 and r.workspace_id = $3`,
       [id, actor.userId, actor.workspaceId],
     );
-    return result.rows[0] ? `approval for the workflow ${quoted(result.rows[0].name, "Untitled workflow")} [workflow run id ${id}]` : null;
+    const row = result.rows[0];
+    if (!row) return null;
+    return { line: `approval for the workflow ${quoted(row.name, "Untitled workflow")} [workflow run id ${id}]`, item: waiting(named(row.name, "Untitled workflow"), "Approval") };
   }
   if (kind === "person" && /^[^\s@"<>[\]]{1,100}@[^\s@"<>[\]]{1,200}$/.test(id)) {
-    return `someone from a meeting who isn't a contact yet, email ${quoted(id, "")}`;
+    return { line: `someone from a meeting who isn't a contact yet, email ${quoted(id, "")}`, item: waiting(named(id, ""), "Person") };
   }
   return null;
 }
@@ -495,41 +560,55 @@ const SELECTION_SQL: Record<PageSelectionKind, { label: string; one: string; id:
   },
 };
 
-async function selectionLines(db: Db, actor: UserActor, selection: NonNullable<PageInput["selection"]>): Promise<Lines> {
+async function selected(db: Db, actor: UserActor, selection: NonNullable<PageInput["selection"]>, into: Gathered) {
   const shape = SELECTION_SQL[selection.kind];
   const result = await db.query<{ id: string; name: string | null }>(shape.sql, [selection.ids, actor.workspaceId]);
   const names = new Map(result.rows.map((row) => [row.id, row.name]));
   const found = selection.ids.filter((id) => names.has(id));
-  if (found.length === 0) return [];
-  return [
+  if (found.length === 0) return;
+  into.lines.push(
     `Selected ${found.length === 1 ? `1 ${shape.one}` : `${found.length} ${shape.label}`}:`,
     ...found.map((id) => `- ${quoted(names.get(id), `Unnamed ${shape.one}`)} [${shape.id} id ${id}]`),
-  ];
+  );
+  into.items.push({
+    part: "selection",
+    kind: "selection",
+    id: `${selection.kind}:${createHash("sha256").update([...found].sort().join(",")).digest("hex").slice(0, 16)}`,
+    name: found.length === 1 ? named(names.get(found[0]), `Unnamed ${shape.one}`) : `${found.length} ${shape.label}`,
+    label: "Selected",
+  });
 }
 
-function opened(label: string, found: string | null) {
-  return found ? `Open: ${found}` : `The ${label} open on this page ${MISSING}.`;
-}
-
-async function pageLines(db: Db, actor: UserActor, input: PageInput): Promise<Lines> {
+async function gatherPage(db: Db, actor: UserActor, input: PageInput): Promise<Gathered> {
   const params = new URLSearchParams(input.search.startsWith("?") ? input.search.slice(1) : input.search);
   const parts = segments(input.path);
   const [first, second] = parts;
-  const lines: Lines = [];
+  const gathered: Gathered = { lines: [], items: [] };
+  const { lines } = gathered;
+  const open = async (label: string, read: () => Promise<Found | null>) => {
+    if (input.recordLeftOut) return;
+    const found = await read();
+    if (found) attach(gathered, "page", "Open", found);
+    else lines.push(`The ${label} open on this page ${MISSING}.`);
+  };
   if (parts.length === 0) {
     lines.push("Page: Companies list.");
   } else if (first === "companies" && second && isUuid(second)) {
-    lines.push("Page: a company.", opened("company", await company(db, actor, second)));
+    lines.push("Page: a company.");
+    await open("company", () => company(db, actor, second));
   } else if (first === "contacts" && second && isUuid(second)) {
-    lines.push("Page: a person.", opened("person", await contact(db, actor, second)));
+    lines.push("Page: a person.");
+    await open("person", () => contact(db, actor, second));
   } else if (first === "contacts") {
     lines.push("Page: People list.");
   } else if (first === "opportunities" && second && isUuid(second)) {
-    lines.push("Page: an opportunity.", opened("opportunity", await opportunity(db, actor, second)));
+    lines.push("Page: an opportunity.");
+    await open("opportunity", () => opportunity(db, actor, second));
   } else if (first === "opportunities") {
     lines.push("Page: Opportunities pipeline.");
   } else if (first === "boards" && second && isUuid(second)) {
-    lines.push("Page: a board.", opened("board", await board(db, actor, second)));
+    lines.push("Page: a board.");
+    await open("board", () => board(db, actor, second));
   } else if (first === "tasks") {
     const view = word(params.get("view"));
     const who = params.get("who") === "tagged" ? "tasks they're tagged on" : "their own tasks";
@@ -540,12 +619,13 @@ async function pageLines(db: Db, actor: UserActor, input: PageInput): Promise<Li
     lines.push(`Page: Mail, ${view}.`);
     const query = params.get("q")?.trim();
     if (query) lines.push(`Text in the search box: ${quoted(query, "")}`);
-    if (thread) lines.push(opened("email thread", await mailThread(db, actor, thread)));
+    if (thread) await open("email thread", () => mailThread(db, actor, thread));
   } else if (first === "docs") {
     const route = parseDocsRoute(input.path, params);
     lines.push("Page: Docs.");
-    if (route.pageId && isUuid(route.pageId)) lines.push(opened("doc", await doc(db, actor, route.pageId)));
-    else if (route.date) lines.push(`Open: ${await dailyNote(db, actor, route.date)}`);
+    const { pageId, date } = route;
+    if (pageId && isUuid(pageId)) await open("doc", () => doc(db, actor, pageId));
+    else if (date) await open("daily note", () => dailyNote(db, actor, date));
   } else if (first === "calendar") {
     const date = params.get("date");
     const view = word(params.get("view"));
@@ -553,9 +633,11 @@ async function pageLines(db: Db, actor: UserActor, input: PageInput): Promise<Li
   } else if (first === "capture") {
     lines.push("Page: Capture (what's waiting on the user: approvals, follow-ups, replies and things to file).");
   } else if ((first === "proposals" || first === "agreements") && second && isUuid(second)) {
-    lines.push(first === "proposals" ? "Page: a proposal." : "Page: an agreement or NDA.", opened("proposal", await proposal(db, actor, second)));
+    lines.push(first === "proposals" ? "Page: a proposal." : "Page: an agreement or NDA.");
+    await open("proposal", () => proposal(db, actor, second));
   } else if (first === "workflows" && second && isUuid(second)) {
-    lines.push("Page: a workflow.", opened("workflow", await workflow(db, actor, second)));
+    lines.push("Page: a workflow.");
+    await open("workflow", () => workflow(db, actor, second));
   } else if (first === "settings") {
     const section = second ? SETTINGS_PAGES[second] : null;
     lines.push(`Page: Settings${section ? `, ${section}` : ""}.`);
@@ -564,14 +646,14 @@ async function pageLines(db: Db, actor: UserActor, input: PageInput): Promise<Li
   }
   if (input.focus?.kind === "calendar_event" && EVENT_PAGES.has(first)) {
     const found = await calendarEvent(db, actor, input.focus.id);
-    if (found) lines.push(`Event they last opened: ${found}`);
+    if (found) attach(gathered, "focus", "Event they last opened", found);
   }
   if (input.focus?.kind === "capture" && first === "capture") {
     const found = await captureItem(db, actor, input.focus.id);
-    if (found) lines.push(`Capture item they last selected: ${found}`);
+    if (found) attach(gathered, "focus", "Capture item they last selected", found);
   }
-  if (input.selection && (parts.length === 0 || (first === "contacts" && !second))) lines.push(...(await selectionLines(db, actor, input.selection)));
-  return lines;
+  if (input.selection && (parts.length === 0 || (first === "contacts" && !second))) await selected(db, actor, input.selection, gathered);
+  return gathered;
 }
 
 function focusedTaskId(input: PageInput | null) {
@@ -579,10 +661,11 @@ function focusedTaskId(input: PageInput | null) {
   return input.focus.id.toLowerCase();
 }
 
-async function focusedTask(actor: UserActor, id: string | null): Promise<Lines> {
-  if (!id) return [];
+async function focusedTask(actor: UserActor, id: string, into: Gathered) {
   const found = await taskDetailOrNull(actor, id);
-  return found && !found.task.archivedAt ? taskDetailLines(found, "Task they have open") : [];
+  if (!found || found.task.archivedAt) return;
+  into.lines.push(...taskDetailLines(found, "Task they have open"));
+  into.items.push({ part: "focus", ...taskItem(found.task.id, found.task.title) });
 }
 
 const CHAT_MISSING = "isn't in their Chat, or they can't see it";
@@ -592,20 +675,24 @@ function chatThreadId(input: PageInput | null) {
   return input.focus.id.toLowerCase();
 }
 
-async function focusedChatThread(actor: UserActor, id: string | null): Promise<Lines> {
-  if (!id) return [];
+async function focusedChatThread(actor: UserActor, id: string, into: Gathered) {
   const lead = "Chat thread they asked about";
   try {
     const { conversation, root } = await listThread(actor, id, { limit: 1 });
-    if (!isChatKind(conversation.kind)) return [`The ${lead.toLowerCase()} ${CHAT_MISSING}.`];
+    if (!isChatKind(conversation.kind)) {
+      into.lines.push(`The ${lead.toLowerCase()} ${CHAT_MISSING}.`);
+      return;
+    }
     const where = conversation.kind === "dm" ? `their direct messages with ${quoted(conversation.name, "a teammate")}` : conversation.kind === "group_dm" ? `their group message with ${quoted(conversation.name, "teammates")}` : `the room ${quoted(`#${conversation.name}`, "a room")}`;
     const replies = root.replyCount === 0 ? "no replies, so the thread is that one message" : root.replyCount === 1 ? "1 reply" : `${root.replyCount} replies`;
-    return [
-      `${lead}: started by ${quoted(root.author.name, "someone")} in ${where} [conversation id ${conversation.id}], ${replies} [thread id ${root.id}]. Read it with team_chat and that threadId.`,
-    ];
+    const place = conversation.kind === "dm" || conversation.kind === "group_dm" ? `with ${named(conversation.name, "teammates")}` : `in ${named(`#${conversation.name}`, "a room")}`;
+    attach(into, "focus", lead, {
+      line: `started by ${quoted(root.author.name, "someone")} in ${where} [conversation id ${conversation.id}], ${replies} [thread id ${root.id}]. Read it with team_chat and that threadId.`,
+      item: { kind: "chat_thread", id: root.id, name: `${root.replyCount === 0 ? "Message" : "Thread"} ${place}`, label: "Chat" },
+    });
   } catch (error) {
-    if (error instanceof CrmError && error.code === "not_found") return [`The ${lead.toLowerCase()} ${CHAT_MISSING}.`];
-    throw error;
+    if (!(error instanceof CrmError) || error.code !== "not_found") throw error;
+    into.lines.push(`The ${lead.toLowerCase()} ${CHAT_MISSING}.`);
   }
 }
 
@@ -615,30 +702,54 @@ export function taggedTaskIds(message: string) {
   return [...new Set(mentionsIn(message).flatMap((mention) => (mention.kind === "task" && isUuid(mention.id) ? [mention.id.toLowerCase()] : [])))];
 }
 
-async function taggedTasks(actor: UserActor, ids: string[]): Promise<Lines> {
-  if (ids.length === 0) return [];
+async function taggedTasks(actor: UserActor, ids: string[], focus: string | null, into: Gathered) {
+  if (ids.length === 0) return;
   const shown = ids.slice(0, TAGGED_TASKS_SHOWN);
   const found = await Promise.all(shown.map((id) => taskDetailOrNull(actor, id)));
-  const lines: Lines = shown.flatMap((id, index) => {
+  const { lines } = into;
+  shown.forEach((id, index) => {
     const detail = found[index];
-    return detail ? taskDetailLines(detail, "Task they tagged") : [`Task they tagged [task id ${id}] ${MISSING}.`];
+    lines.push(...(detail ? taskDetailLines(detail, "Task they tagged") : [`Task they tagged [task id ${id}] ${MISSING}.`]));
+    if (detail && id === focus && !detail.task.archivedAt) into.items.push({ part: "focus", ...taskItem(detail.task.id, detail.task.title) });
   });
   lines.push("Tagged tasks are described as they were when this message was sent. To act on a tag from an earlier message, read the task again with list_tasks and its taskId.");
   const more = ids.length - TAGGED_TASKS_SHOWN;
   if (more > 0) {
     lines.push(`They tagged ${more === 1 ? "1 more task" : `${more} more tasks`}, not described here. Read each with list_tasks and its taskId when it matters.`);
   }
-  return lines;
 }
 
-export async function pageContext(actor: UserActor, input: PageInput | null, options: { taggedTaskIds?: string[] } = {}): Promise<string> {
+export const TAGGED_DOCS_SHOWN = 50;
+
+async function taggedDocs(actor: UserActor, ids: string[], into: Gathered) {
+  if (ids.length === 0) return;
+  const shown = ids.slice(0, TAGGED_DOCS_SHOWN);
+  const found = await withActor(actor, (db) => docs(db, actor, shown));
+  for (const id of shown) {
+    const tagged = found.get(id);
+    if (!tagged) {
+      into.lines.push(`Doc they tagged [doc id ${id}] ${MISSING}.`);
+      continue;
+    }
+    into.lines.push(`Doc they tagged: ${tagged.line}`);
+    if (tagged.item) into.items.push({ part: "tag", ...tagged.item });
+  }
+  const more = ids.length - TAGGED_DOCS_SHOWN;
+  if (more > 0) into.lines.push(`They tagged ${more === 1 ? "1 more doc" : `${more} more docs`}, not named here. Read each with read_knowledge and its docId when it matters.`);
+}
+
+export type PageContext = { text: string; items: AttachedItem[] };
+
+export async function pageContext(actor: UserActor, input: PageInput | null, options: { taggedTaskIds?: string[]; taggedDocIds?: string[] } = {}): Promise<PageContext> {
   const tagged = options.taggedTaskIds ?? [];
-  if (!input && tagged.length === 0) return "";
-  const lines = input ? await withActor(actor, (db) => pageLines(db, actor, input)) : [];
+  const taggedDocuments = options.taggedDocIds ?? [];
+  const gathered: Gathered = input ? await withActor(actor, (db) => gatherPage(db, actor, input)) : { lines: [], items: [] };
   const focus = focusedTaskId(input);
-  if (focus && !tagged.slice(0, TAGGED_TASKS_SHOWN).includes(focus)) lines.push(...(await focusedTask(actor, focus)));
-  lines.push(...(await focusedChatThread(actor, chatThreadId(input))));
-  lines.push(...(await taggedTasks(actor, tagged)));
-  if (lines.length === 0) return "";
-  return `<${PAGE_CONTEXT_TAG}>\n${lines.join("\n")}\n</${PAGE_CONTEXT_TAG}>`;
+  if (focus && !tagged.slice(0, TAGGED_TASKS_SHOWN).includes(focus)) await focusedTask(actor, focus, gathered);
+  const thread = chatThreadId(input);
+  if (thread) await focusedChatThread(actor, thread, gathered);
+  await taggedTasks(actor, tagged, focus, gathered);
+  await taggedDocs(actor, taggedDocuments, gathered);
+  const { lines, items } = gathered;
+  return { text: lines.length === 0 ? "" : `<${PAGE_CONTEXT_TAG}>\n${lines.join("\n")}\n</${PAGE_CONTEXT_TAG}>`, items };
 }

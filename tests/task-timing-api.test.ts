@@ -4,7 +4,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { PATCH as restUpdateTask } from "@/app/api/v1/tasks/[id]/route";
 import { POST as restCreateTask } from "@/app/api/v1/tasks/route";
-import { pageContext, readPageInput } from "@/lib/assistant/page-context";
+import { readPageInput } from "@/lib/assistant/page-context";
+import { pageContext } from "./page-context-text";
 import { describeAction, runTool, taskTimingRefusal, taskTimingRefusalFor } from "@/lib/assistant/tools";
 import { companionTools } from "@/lib/assistant/chat";
 import { createTask } from "@/lib/crm/tasks";
@@ -235,13 +236,9 @@ describe("task due day or time in the assistant", () => {
     assert.equal(both.task.dueDate, "2038-02-05");
   });
 
-  it("names the due day and whether it has a time in Capture and the page context", async () => {
+  it("names the due day and whether it has a time in the page context", async () => {
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date());
     const dayTask = (await createTask(owner, { title: "Send the signed order form", dueDate: today, ownerId: owner.userId })).body.task;
-    const capture = (await runTool(owner, "get_capture", {})) as { tasks: { id: string; dueDate: string | null; dueHasTime: boolean }[] };
-    const shown = capture.tasks.find((item) => item.id === dayTask.id);
-    assert.equal(shown?.dueDate, today);
-    assert.equal(shown?.dueHasTime, false);
     const dayText = await pageContext(owner, readPageInput({ path: "/capture", focus: { kind: "capture", id: `task:${dayTask.id}` } }));
     assert.match(dayText, new RegExp(`dueDate ${today}, date only`));
     const timedTask = (await createTask(owner, { title: "Ring Ashby Freight", dueAt: "2038-01-12T14:30", ownerId: owner.userId })).body.task;

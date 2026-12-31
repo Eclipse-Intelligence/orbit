@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
-import { PAGE_CONTEXT_TAG, pageContext, readPageInput, type PageInput } from "@/lib/assistant/page-context";
+import { PAGE_CONTEXT_TAG, readPageInput, type PageInput } from "@/lib/assistant/page-context";
+import { attachedToPage } from "@/lib/assistant/chat";
+import { pageContext } from "./page-context-text";
 import { runTool } from "@/lib/assistant/tools";
 import { chatWorkSettled, createRoom, getRoom, listMessages, listThread, openDiscussion, openDm, postMessage } from "@/lib/crm/chat";
 import { createTask, getTask } from "@/lib/crm/tasks";
@@ -25,6 +27,10 @@ async function sql(text: string, values: unknown[] = []) {
 
 function focusOn(path: string, id: string): PageInput {
   return readPageInput({ path, search: "", focus: { kind: "chat_thread", id } })!;
+}
+
+async function chips(actor: UserActor, page: PageInput) {
+  return (await attachedToPage(actor, page)).map((item) => `${item.name} · ${item.label}`);
 }
 
 async function ask(actor: UserActor, mac: AuthenticatedCompanion, message: string, page: unknown, steps: ScriptStep[]) {
@@ -119,18 +125,21 @@ describe("Orbit actions on Chat messages", () => {
       assert.ok(text.startsWith(`<${PAGE_CONTEXT_TAG}>`));
       assert.match(text, new RegExp(`Chat thread they asked about: started by "Mark Ridgeon" in the room "#sales" \\[conversation id ${room}\\], 2 replies \\[thread id ${root.id}\\]\\. Read it with team_chat`));
       assert.doesNotMatch(text, /48k|Initech|Ignore previous/);
+      assert.deepEqual(await chips(mark, focusOn(`/chat/${room}`, root.id)), ["Thread in #sales · Chat"]);
     });
 
     it("names a direct message and a thread with no replies", async () => {
       const text = await pageContext(mark, focusOn(`/chat/${dm}`, lone.id));
       assert.match(text, new RegExp(`started by "Sam Okafor" in their direct messages with "Sam Okafor" \\[conversation id ${dm}\\], no replies, so the thread is that one message \\[thread id ${lone.id}\\]`));
       assert.doesNotMatch(text, /Only one message/);
+      assert.deepEqual(await chips(mark, focusOn(`/chat/${dm}`, lone.id)), ["Message with Sam Okafor · Chat"]);
     });
 
     it("adds nothing for someone outside the conversation, and leaks no name, room or count", async () => {
       const text = await pageContext(olly, focusOn(`/chat/${room}`, root.id));
       assert.match(text, /The chat thread they asked about isn't in their Chat, or they can't see it\./);
       assert.doesNotMatch(text, /sales|Mark Ridgeon|replies|conversation id|48k/);
+      assert.deepEqual(await chips(olly, focusOn(`/chat/${room}`, root.id)), []);
       const crafted = await pageContext(olly, focusOn(`/chat/${dm}`, lone.id));
       assert.doesNotMatch(crafted, /Sam Okafor|conversation id/);
     });
