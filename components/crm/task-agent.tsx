@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useTransition, type Ref } from "react";
 import CopyIconButton from "@/components/_ui/copy-icon-button";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
@@ -8,6 +8,7 @@ import { Textarea } from "@/components/_ui/textarea";
 import { AgentCard } from "@/components/assistant/assistant-dock";
 import Markdown from "@/components/assistant/markdown";
 import { AgentMark } from "@/components/assistant/agent-mark";
+import TypingDots from "@/components/chat/typing-dots";
 import { useComposer } from "@/components/mail/compose-dock";
 import {
   answerTaskRunCardAction,
@@ -25,7 +26,7 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunRecord, TaskRunView } from "@/lib/assistant/task-run";
-import { RUN_OUTCOME_LABELS, RUN_VIA_LABELS, MAC_NOT_RUNNING, MAC_NOT_RUNNING_RESUMES, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, rowHandable, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
+import { RUN_OUTCOME_LABELS, RUN_VIA_LABELS, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, TASK_RUN_LABELS, agentLine, agentStateLabel, publicRunState, queuedNote, rowHandable, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunText } from "@/components/crm/task-run-chip";
 import { formatTaskWhen } from "@/components/crm/task-fields";
 import type { Task, TaskWithAgent } from "@/lib/crm/types";
@@ -175,9 +176,36 @@ export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAge
   );
 }
 
+export function AgentNow({ agent, control, viewerId, announce, onShow }: { agent: TaskWithAgent | null; control: TaskRunControl; viewerId: string; announce: boolean; onShow: () => void }) {
+  const run = control.enabled ? control.run : null;
+  const line = agentLine(agent?.state ?? null, run);
+  const working = line?.state === "working";
+  const now = useNow(working);
+  if (!line) return null;
+  return (
+    <div role="group" aria-label="Orbit Agent now" className="flex min-w-0 flex-col gap-1 px-1 pb-0.5">
+      <div className="flex min-h-7 min-w-0 items-center gap-2 [@media(pointer:coarse)]:gap-3">
+        <AgentMark size="xs" decorative />
+        <span role={announce ? "status" : undefined} className="flex min-w-0 items-baseline gap-1.5">
+          <span className="text-soft shrink-0 text-[12.5px] leading-none">{ORBIT_AGENT_FOR}</span>
+          <TaskRunText state={line.state} label={agent ? stateLabel(agent, control, viewerId, now) : TASK_RUN_LABELS[line.state]} className="truncate leading-[1.3]" />
+        </span>
+        {working && <TypingDots />}
+        {line.waits && (
+          <Button variant="secondary" size="sm" onMouseDown={(event) => event.preventDefault()} onClick={onShow} className="hit">
+            Show
+          </Button>
+        )}
+        {run && taskRunActive(run.state) && <StopButton busy={control.busy} onStop={control.stop} />}
+      </div>
+      {line.note && <p className={cn("caption-style line-clamp-2 pl-6 [overflow-wrap:anywhere]", line.state === "failed" ? "text-danger" : "text-subtle")}>{line.note}</p>}
+    </div>
+  );
+}
+
 function StopButton({ busy, onStop }: { busy: boolean; onStop: () => void }) {
   return (
-    <Button variant="ghost" size="none" disabled={busy} onClick={onStop} aria-label="Stop Orbit Agent" title="Stop Orbit Agent" className="hit size-7 shrink-0">
+    <Button variant="ghost" size="none" disabled={busy} onMouseDown={(event) => event.preventDefault()} onClick={onStop} aria-label="Stop Orbit Agent" title="Stop Orbit Agent" className="hit size-7 shrink-0">
       <StopIcon aria-hidden className="size-3.5" />
     </Button>
   );
@@ -312,7 +340,7 @@ function RunSummary({ taskId, output, busy, perform }: { taskId: string; output:
   );
 }
 
-export default function TaskAgent({ task, done, control }: { task: Task; done: boolean; control: TaskRunControl }) {
+export default function TaskAgent({ task, done, control, sectionRef }: { task: Task; done: boolean; control: TaskRunControl; sectionRef?: Ref<HTMLElement> }) {
   const router = useRouter();
   const { run, loaded, error, setError, act, enabled: owner, busy, perform } = control;
   if (!owner || (!loaded && !error)) return null;
@@ -323,15 +351,13 @@ export default function TaskAgent({ task, done, control }: { task: Task; done: b
     router.refresh();
   };
 
-  const outdated = run?.state === "queued" && run.agentOutdated;
-  const asleep = run?.state === "queued" && !run.agentOutdated && !run.macRunning;
+  const queued = run ? queuedNote(run) : null;
   const offer = run?.state === "looks_done" && run.offerId && !done;
-  if (!outdated && !asleep && !run?.cards.length && !offer && !run?.output && !error) return null;
+  if (!queued && !run?.cards.length && !offer && !run?.output && !error) return null;
 
   return (
-    <section aria-label="Orbit Agent" className="flex flex-col gap-3">
-      {outdated && <p className="caption-style text-subtle">{UPDATE_FOR_TASKS}</p>}
-      {asleep && <p className="caption-style text-subtle">{run.resumes ? MAC_NOT_RUNNING_RESUMES : MAC_NOT_RUNNING}</p>}
+    <section ref={sectionRef} tabIndex={sectionRef ? -1 : undefined} aria-label="Orbit Agent" className="flex scroll-mt-5 flex-col gap-3 outline-none">
+      {queued && <p className="caption-style text-subtle">{queued}</p>}
       {run?.cards.map((card) => (
         <AgentCard key={card.id} action={card} onAnswer={answer} reasons />
       ))}
