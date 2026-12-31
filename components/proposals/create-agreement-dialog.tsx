@@ -91,7 +91,7 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const found = useDocPicks(docQuery, null);
-  const foundPdfs = usePdfPicks(docQuery, contact?.company?.id ?? null);
+  const foundPdfs = usePdfPicks(docQuery, contact?.company?.id ?? companyId ?? null);
   const picked = source?.kind === "doc" ? source.doc : null;
   const pickedPdf = source?.kind === "pdf" ? source.pdf : null;
   const listed = (found.docs ?? []).slice(0, DOCS_SHOWN);
@@ -122,7 +122,7 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
 
   function changeContact(next: PickedRecord | null) {
     setContact(next);
-    if (source?.kind === "pdf") setSource(null);
+    if (source?.kind === "pdf" && source.pdf.companyId && source.pdf.companyId !== (next?.company?.id ?? companyId)) setSource(null);
   }
 
   async function create() {

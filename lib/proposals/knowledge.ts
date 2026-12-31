@@ -16,7 +16,7 @@ export async function knowledgeOptions(actor: UserActor, companyId: string | nul
   ];
 }
 
-export type PdfPick = { id: string; title: string; place: string };
+export type PdfPick = { id: string; title: string; companyId: string | null; place: string };
 
 const PDFS_SHOWN = 5;
 
@@ -24,8 +24,8 @@ export async function agreementPdfs(actor: UserActor, input: { query: string; co
   const text = input.query.replace(/\s+/g, " ").trim().slice(0, 120);
   const companyId = input.companyId && isUuid(input.companyId) ? input.companyId : null;
   const found = await withActor(actor, (db) =>
-    db.query<{ id: string; title: string; company_name: string | null }>(
-      `select i.id, i.title, co.name as company_name
+    db.query<{ id: string; title: string; company_id: string | null; company_name: string | null }>(
+      `select i.id, i.title, i.company_id, co.name as company_name
        from crm.knowledge_items i left join crm.companies co on co.id = i.company_id
        where i.workspace_id = $1 and i.archived_at is null and i.file_path is not null
          and (i.mime_type = 'application/pdf' or i.file_path ilike '%.pdf')
@@ -37,5 +37,5 @@ export async function agreementPdfs(actor: UserActor, input: { query: string; co
       [actor.workspaceId, companyId, likePattern(text), PDFS_SHOWN],
     ),
   );
-  return found.rows.map((row) => ({ id: row.id, title: row.title, place: row.company_name ?? (actor.workspaceName || "Your business") }));
+  return found.rows.map((row) => ({ id: row.id, title: row.title, companyId: row.company_id, place: row.company_name ?? (actor.workspaceName || "Your business") }));
 }
