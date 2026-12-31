@@ -426,7 +426,7 @@ export default function ContactRecord({
             <ProposalsCard
               documents={proposals}
               company={shown.companyId ? { id: shown.companyId, name: shown.companyName ?? "Company" } : null}
-              contactId={shown.id}
+              contact={{ id: shown.id, name: shown.name }}
             />
             <RecordNotes record={{ kind: "contact", id: shown.id, name: shown.name }} />
           </>

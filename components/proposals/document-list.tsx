@@ -60,7 +60,7 @@ export default function DocumentList({ documents, empty }: { documents: Document
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
                     <span className="truncate text-[14px] leading-5">{item.title}</span>
                     <span className="caption-style text-subtle truncate">
-                      {item.companyName} · {item.contactName} · {activity(item)}
+                      {[item.companyName, item.contactName, activity(item)].filter(Boolean).join(" · ")}
                     </span>
                   </span>
                   {item.totalLabel && <span className="text-soft hidden shrink-0 text-[13px] tabular-nums sm:inline">{item.totalLabel}</span>}

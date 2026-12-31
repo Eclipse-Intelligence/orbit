@@ -61,7 +61,7 @@ export async function saveTemplateAction(id: string, input: { name?: string; sta
 
 export async function createProposalAction(input: {
   templateId: string;
-  companyId: string;
+  companyId?: string;
   contactId: string;
   currency: string;
   items: { productId: string; quantity: number }[];
@@ -70,7 +70,7 @@ export async function createProposalAction(input: {
   return run((user) => createDocument(user, input, { operation: "create_proposal", source: "web" }));
 }
 
-export async function createAgreementAction(input: { docId: string; companyId: string; contactId: string; title?: string }): Promise<Result<string>> {
+export async function createAgreementAction(input: { docId: string; contactId: string; title?: string }): Promise<Result<string>> {
   return run((user) => createAgreement(user, input, { operation: "create_agreement", source: "web" }));
 }
 

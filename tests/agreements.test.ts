@@ -144,10 +144,15 @@ describe("agreements", () => {
   let danaId: string;
   let outsiderId: string;
   let ndaTemplateId: string;
+  let proposalTemplateId: string;
 
-  async function draftFrom(content: string, input: { title?: string; shared?: boolean } = {}) {
+  async function draftFrom(content: string, input: { title?: string; shared?: boolean; contactId?: string } = {}) {
     const doc = await createDoc(owner, { title: input.title ?? "Consultancy agreement", content, shared: input.shared });
-    return { doc, id: await createAgreement(owner, { docId: doc.id, companyId, contactId: danaId }) };
+    return { doc, id: await createAgreement(owner, { docId: doc.id, contactId: input.contactId ?? danaId }) };
+  }
+
+  async function personOnTheirOwn(firstName: string) {
+    return (await createContact(owner, { firstName, lastName: "Solo", email: `${firstName.toLowerCase()}@solo.test` })).body.contact.id;
   }
 
   before(async () => {
@@ -163,6 +168,9 @@ describe("agreements", () => {
     const sam = (await admin.query<{ id: string }>("select private.create_local_user('sam@agree.test', 'password-123', 'Sam Colleague') as id")).rows[0].id;
     await admin.query("insert into crm.workspace_members (workspace_id, user_id, role) values ($1, $2, 'member')", [owner.workspaceId, sam]);
     member = { ...owner, userId: sam, email: "sam@agree.test", fullName: "Sam Colleague", role: "member", scopes: scopesForRole("member") };
+    const proposalTemplate = await createTemplate(owner, { starter: "proposal" });
+    await updateTemplate(owner, proposalTemplate.id, { status: "active" });
+    proposalTemplateId = proposalTemplate.id;
     const template = await createTemplate(owner, { starter: "mutual-nda" });
     await updateTemplate(owner, template.id, { status: "active", settings: { ...template.settings, accent: "#123456", validDays: 14 } });
     ndaTemplateId = template.id;
@@ -174,6 +182,77 @@ describe("agreements", () => {
   });
 
   useServerlessPool();
+
+  it("is signed by someone with no company, in their own name", async () => {
+    const riley = await personOnTheirOwn("Riley");
+    const { id } = await draftFrom("Between {{workspace.name}} and {{contact.name}}.", { contactId: riley });
+    const draft = await getDocument(owner, id);
+    assert.deepEqual([draft.companyId, draft.companyName, draft.contactName, draft.missing], [null, null, "Riley Solo", []]);
+    assert.ok((await listDocuments(owner, { contactId: riley })).some((item) => item.id === id && item.companyName === null));
+    assert.ok((await listDocuments(owner, { kinds: AGREEMENT_KINDS, search: "Riley" })).some((item) => item.id === id));
+
+    const token = tokenOf((await sendDocument(owner, id, { email: false })).url);
+    const view = (await openDocument(token, { track: true, ip: "203.0.113.9", userAgent: "Safari" }))!;
+    assert.deepEqual([view.content.client.name, view.content.client.company], ["Riley Solo", ""]);
+    assert.match((await read((await documentFile(owner, id, "issued")).data)).text.at(-1)!, /For Riley Solo/);
+    await clientSign(token, { name: "Riley Solo", signatureText: "Riley Solo", agree: true, hash: view.hash });
+    await countersignDocument(owner, id, { signatureText: "Mark Ridgeon" });
+    const signed = await getDocument(owner, id);
+    assert.deepEqual([signed.status, signed.companyId, signed.signatures.find((item) => item.role === "client")?.company], ["completed", null, null]);
+    const executed = (await read((await publicFile(token, "executed")).data)).text.join(" ");
+    assert.match(executed, /For Riley Solo/);
+    const alerts = (await listNotifications(owner)).filter((note) => note.href === `/agreements/${id}`);
+    assert.deepEqual(alerts.map((note) => note.body).sort(), ["Agreement, for the first time.", "Agreement. Ready to countersign."]);
+  });
+
+  it("heads the signature with the company they type when Orbit has none", async () => {
+    const { id } = await draftFrom("Plain terms.", { contactId: await personOnTheirOwn("Toni") });
+    const token = tokenOf((await sendDocument(owner, id, { email: false })).url);
+    await clientSign(token, { name: "Toni Solo", company: "Toni Solo Studio", signatureText: "Toni Solo", agree: true, hash: (await openDocument(token, { track: false }))!.hash });
+    await countersignDocument(owner, id, { signatureText: "Mark Ridgeon" });
+    assert.match((await read((await publicFile(token, "executed")).data)).text.join(" "), /For Toni Solo Studio/);
+  });
+
+  it("takes the contact's own company, and a draft picks up one added later", async () => {
+    const { id: withCompany } = await draftFrom("Terms.");
+    assert.equal((await getDocument(owner, withCompany)).companyId, companyId);
+    await updateDocument(owner, withCompany, { contactId: outsiderId });
+    assert.equal((await getDocument(owner, withCompany)).companyName, "Other");
+
+    const casey = await personOnTheirOwn("Casey");
+    const { id } = await draftFrom("Between {{workspace.name}} and {{company.name}}.", { contactId: casey });
+    assert.deepEqual((await getDocument(owner, id)).missing, ["company.name"]);
+    await assert.rejects(() => sendDocument(owner, id, { email: false }), /Fill in \{\{company\.name\}\}/);
+    await updateContact(owner, casey, { companyId });
+    const joined = await getDocument(owner, id);
+    assert.deepEqual([joined.companyId, joined.missing, joined.preview.doc], [companyId, [], "Between Eclipse and Northwind."]);
+    assert.ok((await listDocuments(owner, { companyId })).some((item) => item.id === id));
+    await sendDocument(owner, id, { email: false });
+    await updateContact(owner, casey, { companyId: null });
+    assert.equal((await getDocument(owner, id)).companyId, companyId);
+
+    const jo = await personOnTheirOwn("Jo");
+    const { id: sentAlone } = await draftFrom("Plain terms.", { contactId: jo });
+    await sendDocument(owner, sentAlone, { email: false });
+    await updateContact(owner, jo, { companyId });
+    assert.equal((await getDocument(owner, sentAlone)).companyId, null);
+  });
+
+  it("works the same for an NDA, while a proposal still needs a company", async () => {
+    const lee = await personOnTheirOwn("Lee");
+    const nda = await createDocument(owner, { templateId: ndaTemplateId, contactId: lee });
+    const draft = await getDocument(owner, nda);
+    assert.deepEqual([draft.title, draft.companyId], ["NDA with Lee Solo", null]);
+    assert.ok(draft.missing.includes("company.name"));
+    assert.equal((await getDocument(owner, await createDocument(owner, { templateId: ndaTemplateId, contactId: danaId }))).companyId, companyId);
+    await assert.rejects(() => createDocument(owner, { templateId: ndaTemplateId, companyId, contactId: outsiderId }), /isn't at Northwind/);
+    await assert.rejects(() => createDocument(owner, { templateId: proposalTemplateId, contactId: lee }), /Choose a company/);
+    await assert.rejects(() => createDocument(owner, { templateId: proposalTemplateId, companyId, contactId: lee }), /isn't at Northwind/);
+    await assert.rejects(
+      () => getAdminPool().query("insert into crm.documents (workspace_id, kind, title, contact_id, owner_id) values ($1, 'proposal', 'No company', $2, $3)", [owner.workspaceId, lee, owner.userId]),
+      /documents_company/,
+    );
+  });
 
   it("is made from a doc, with the brand and days valid of the latest template and no products", async () => {
     const { doc, id } = await draftFrom(WORDING);
@@ -197,17 +276,17 @@ describe("agreements", () => {
     await assert.rejects(() => addStep(owner, id, { title: "Kick off" }), /no next steps/);
   });
 
-  it("needs a doc the person can open, and someone at the company", async () => {
+  it("needs a doc the person can open, and a contact", async () => {
     const doc = await createDoc(owner, { title: "Mine", content: "Text" });
-    await assert.rejects(() => createAgreement(owner, { companyId, contactId: danaId }), /Choose a doc/);
-    await assert.rejects(() => createAgreement(owner, { docId: doc.id, companyId, contactId: outsiderId }), /isn't at Northwind/);
-    await assert.rejects(() => createAgreement(member, { docId: doc.id, companyId, contactId: danaId }), /private to someone else/);
+    await assert.rejects(() => createAgreement(owner, { contactId: danaId }), /Choose a doc/);
+    await assert.rejects(() => createAgreement(owner, { docId: doc.id }), /Choose a contact/);
+    await assert.rejects(() => createAgreement(member, { docId: doc.id, contactId: danaId }), /private to someone else/);
     const daily = (await openDailyNote(owner, "2026-12-31")).page;
-    await assert.rejects(() => createAgreement(owner, { docId: daily.id, companyId, contactId: danaId }), /not a daily note/);
+    await assert.rejects(() => createAgreement(owner, { docId: daily.id, contactId: danaId }), /not a daily note/);
     const long = await createDoc(owner, { title: "Long", content: "x".repeat(AGREEMENT_BYTES_MAX + 1) });
-    await assert.rejects(() => createAgreement(owner, { docId: long.id, companyId, contactId: danaId }), /too long/);
+    await assert.rejects(() => createAgreement(owner, { docId: long.id, contactId: danaId }), /too long/);
     await archiveDoc(owner, doc.id);
-    await assert.rejects(() => createAgreement(owner, { docId: doc.id, companyId, contactId: danaId }), /archived/);
+    await assert.rejects(() => createAgreement(owner, { docId: doc.id, contactId: danaId }), /archived/);
   });
 
   it("follows the doc until it's sent, then never changes", async () => {
@@ -255,7 +334,7 @@ describe("agreements", () => {
     assert.equal((await getDocument(member, id)).preview.doc, secret);
     const noDocs = (await createAgent(owner.workspaceId, ["crm:read", "opportunities:write"], "No docs")).actor;
     assert.equal((await getDocument(noDocs, id)).source, null);
-    await assert.rejects(() => createAgreement(noDocs, { docId: doc.id, companyId, contactId: danaId, ownerId: owner.userId }), /docs:read/);
+    await assert.rejects(() => createAgreement(noDocs, { docId: doc.id, contactId: danaId, ownerId: owner.userId }), /docs:read/);
   });
 
   it("won't send with anything left to replace, or nothing to sign", async () => {
@@ -378,12 +457,18 @@ describe("agreements", () => {
 
   it("is made and sent by the assistant, whose card says who will be able to read it", async () => {
     const doc = await createDoc(owner, { title: "Referral agreement", content: "Terms for {{contact.firstName}}, see [our site](https://eclipse.test/terms)." });
-    const args = { docId: doc.id, companyId, contactId: danaId };
+    const args = { docId: doc.id, contactId: danaId };
     assert.equal(needsEmailConfirm("create_agreement", args, { requester: ["mark@agree.test"] }), false);
     assert.deepEqual(describeAction("create_agreement", args, await recordNames(owner, [args], ["create_agreement"])), {
       title: "New agreement: Referral agreement",
       lines: ["For Dana Whitfield at Northwind", "From the doc: Referral agreement"],
     });
+    const alone = { docId: doc.id, contactId: await personOnTheirOwn("Robin") };
+    assert.deepEqual(describeAction("create_agreement", alone, await recordNames(owner, [alone], ["create_agreement"])).lines, ["For Robin Solo", "From the doc: Referral agreement"]);
+    const forRobin = (await runTool(owner, "create_agreement", alone)) as { id: string };
+    await sendDocument(owner, forRobin.id, { email: false });
+    const withdraw = describeAction("withdraw_proposal", { id: forRobin.id }, await recordNames(owner, [{ id: forRobin.id }], ["withdraw_proposal"]));
+    assert.ok(withdraw.lines.includes("Client: Robin Solo"));
     const made = (await runTool(owner, "create_agreement", args)) as { id: string; href: string; missing: string[]; placeholders: string[] };
     const id = made.id;
     assert.deepEqual([made.href, made.missing, made.placeholders], [`/agreements/${id}`, [], []]);
@@ -407,11 +492,13 @@ describe("agreements", () => {
       const names = await mcp.names();
       assert.ok(names.includes("create_agreement"));
       assert.ok(!names.includes("send_proposal"));
-      const args = { company_id: companyId, contact_id: danaId, owner_id: owner.userId };
+      const args = { contact_id: danaId, owner_id: owner.userId };
       assert.match((await mcp.call("create_agreement", { ...args, doc_id: hidden.id })).error ?? "", /not_found/);
       const made = await mcp.call("create_agreement", { ...args, doc_id: shared.id });
       const id = made.value?.id as string;
       assert.equal(made.value?.title, "Shared terms");
+      const alone = await mcp.call("create_agreement", { doc_id: shared.id, contact_id: await personOnTheirOwn("Ash"), owner_id: owner.userId });
+      assert.equal((await mcp.call("get_proposal", { id: alone.value?.id })).value?.companyId, null);
       assert.equal((await mcp.call("get_proposal", { id })).value?.wording, "Shared terms.");
       assert.match((await mcp.call("update_proposal", { id, blocks: [] })).error ?? "", /The wording comes from the doc/);
       const listed = (await mcp.call("list_proposals", { kind: "agreement" })).value?.proposals as { id: string; kind: string }[];
@@ -424,6 +511,6 @@ describe("agreements", () => {
   it("can't take a doc from the person's other workspace", async () => {
     const elsewhere = { ...owner, workspaceId: (await createWorkspace(owner, { name: "Mark Ridgeon" })).id };
     const other = await createDoc(elsewhere, { title: "Other workspace", content: "Other terms.", shared: true });
-    await assert.rejects(() => createAgreement(owner, { docId: other.id, companyId, contactId: danaId }), { status: 404 });
+    await assert.rejects(() => createAgreement(owner, { docId: other.id, contactId: danaId }), { status: 404 });
   });
 });

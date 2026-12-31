@@ -1134,6 +1134,18 @@ function detail(name: Names, key: string) {
   return value === key ? "" : value;
 }
 
+async function signerDetails(actor: UserActor, args: Args): Promise<Record<string, string>> {
+  const id = str(args.contactId);
+  const contact = isUuid(id) ? await getContact(actor, id).catch(() => null) : null;
+  return contact ? { [`${id}:company`]: contact.companyName ?? "" } : {};
+}
+
+function signerLine(args: Args, name: Names) {
+  const id = str(args.contactId);
+  const company = detail(name, `${id}:company`);
+  return `For ${name(id)}${company ? ` at ${company}` : ""}`;
+}
+
 const REMEMBER_HERE_KEY = "remember:this_workspace";
 const REMEMBER_BASIS_KEY = "remember:basis";
 
@@ -5629,13 +5641,13 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Creating a proposal",
     write: true,
     description:
-      "Create a draft proposal or NDA from an active template for a person at a company (the contact must work there). For proposals, add products by id with a quantity (and optionally a unitPrice to override the list price) in GBP or USD. It stays a draft until sent.",
+      "Create a draft proposal or NDA from an active template for a contact. A proposal needs their company (the contact must work there); an NDA takes the contact's own company, if they have one. For proposals, add products by id with a quantity (and optionally a unitPrice to override the list price) in GBP or USD. It stays a draft until sent.",
     parameters: {
       type: "object",
       properties: {
         templateId: idParam("Active template id from list_proposal_templates."),
-        companyId: idParam("Company id."),
-        contactId: idParam("Contact id, a person at that company."),
+        companyId: idParam("Company id. Required for a proposal; leave it out for an NDA."),
+        contactId: idParam("Contact id, the person who signs."),
         currency: { type: "string", enum: ["GBP", "USD"], description: "The proposal's currency, GBP or USD. Prices come from each product's price in it." },
         items: {
           type: "array",
@@ -5652,12 +5664,13 @@ const TOOL_LIST: AssistantTool[] = [
         },
         title: { type: "string", description: "The proposal's title, for example \"Content programme for Acme\". Defaults to the template's." },
       },
-      required: ["templateId", "companyId", "contactId"],
+      required: ["templateId", "contactId"],
     },
+    details: signerDetails,
     describe: (args, name) => ({
       title: `New proposal${str(args.title) ? `: ${str(args.title)}` : ""}`,
       lines: [
-        `For ${name(args.contactId)} at ${name(args.companyId)}`,
+        signerLine(args, name),
         `Template: ${name(args.templateId)}`,
         ...(Array.isArray(args.items) ? (args.items as Args[]).map((item) => `${name(item.productId)}${Number(item.quantity) > 1 ? ` × ${item.quantity}` : ""}`) : []),
         str(args.currency) ? `Currency: ${str(args.currency)}` : "",
@@ -5674,23 +5687,23 @@ const TOOL_LIST: AssistantTool[] = [
     label: "Creating an agreement",
     write: true,
     description:
-      "Create a draft agreement from a doc, ready for a person at a company to sign (the contact must work there). The wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} and {{today}} filled in. The draft follows the doc until send_proposal sends it, so change the wording with save_doc. missing and placeholders in the result must be sorted in the doc before it can be sent.",
+      "Create a draft agreement from a doc, ready for a contact to sign, for their company if they have one. The wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} and {{today}} filled in. The draft follows the doc until send_proposal sends it, so change the wording with save_doc. missing and placeholders in the result must be sorted in the doc before it can be sent.",
     parameters: {
       type: "object",
       properties: {
         docId: idParam("Doc id. The doc holds the agreement's full wording."),
-        companyId: idParam("Company id."),
-        contactId: idParam("Contact id, the person at that company who signs."),
+        contactId: idParam("Contact id, the person who signs."),
         title: { type: "string", description: "The agreement's title. Defaults to the doc's." },
       },
-      required: ["docId", "companyId", "contactId"],
+      required: ["docId", "contactId"],
     },
+    details: signerDetails,
     describe: (args, name) => ({
       title: `New agreement: ${str(args.title) || name(args.docId)}`,
-      lines: [`For ${name(args.contactId)} at ${name(args.companyId)}`, `From the doc: ${name(args.docId)}`],
+      lines: [signerLine(args, name), `From the doc: ${name(args.docId)}`],
     }),
     run: async (actor, args) => {
-      const id = await createAgreement(actor, onlyFields(args, ["docId", "companyId", "contactId", "title"]), { operation: "create_agreement", ...provenanceSource() });
+      const id = await createAgreement(actor, onlyFields(args, ["docId", "contactId", "title"]), { operation: "create_agreement", ...provenanceSource() });
       const detail = await getDocument(actor, id);
       return { id, href: detail.href, title: detail.title, missing: detail.missing, placeholders: detail.placeholders };
     },
@@ -5861,7 +5874,7 @@ const TOOL_LIST: AssistantTool[] = [
       return {
         [`${id}:kind`]: KIND_NOUNS[proposal.kind],
         [`${id}:title`]: proposal.title,
-        [`${id}:client`]: `${proposal.contactName} at ${proposal.companyName}`,
+        [`${id}:client`]: `${proposal.contactName}${proposal.companyName ? ` at ${proposal.companyName}` : ""}`,
         [`${id}:status`]: `${STATUS_LABELS[proposal.status]}${proposal.sentAt ? `, sent ${formatDateLabel(londonTime(proposal.sentAt).slice(0, 10))}` : ""}${proposal.viewCount ? `, opened ${counted(proposal.viewCount, "time", "times")}` : ""}`,
         [`${id}:value`]: proposal.kind === "proposal" && proposal.totalLabel ? proposal.totalLabel : "",
         [`${id}:effect`]: refusal

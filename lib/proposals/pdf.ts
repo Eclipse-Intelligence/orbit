@@ -10,6 +10,7 @@ import {
   longDate,
   businessLines,
   parseBody,
+  clientParty,
   senderCompany,
   type Block,
   type Content,
@@ -246,7 +247,7 @@ async function signatures(pdf: PDFDocument, writer: Writer, fonts: Fonts, conten
     const party = role === "client" ? content.client : content.sender;
     const signature = signed.find((item) => item.role === role);
     writer.space(110);
-    writer.lines([{ text: `For ${role === "client" ? party.company : senderCompany(content)}`, bold: true }], { size: 10 });
+    writer.lines([{ text: `For ${role === "client" ? clientParty(content, signature) : senderCompany(content)}`, bold: true }], { size: 10 });
     let drawn = false;
     if (signature?.signatureImage?.startsWith("data:image/png;base64,")) {
       try {

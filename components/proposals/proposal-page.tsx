@@ -234,7 +234,7 @@ export default function ProposalPage({
                 <input className={field} value={title} onChange={(event) => setTitle(event.target.value)} autoComplete="organization-title" maxLength={200} />
               </label>
               <label className="flex flex-col gap-1.5 sm:col-span-2">
-                <span className="text-[14px] font-medium">Signing for</span>
+                <span className="text-[14px] font-medium">{content.client.company ? "Signing for" : "Signing for (optional)"}</span>
                 <input className={field} value={company} onChange={(event) => setCompany(event.target.value)} autoComplete="organization" maxLength={200} />
               </label>
             </div>

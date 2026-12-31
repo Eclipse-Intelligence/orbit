@@ -262,7 +262,7 @@ export type Content = {
 };
 
 type FieldContext = {
-  company: { name: string; domain: string | null; website: string | null };
+  company: { name: string; domain: string | null; website: string | null } | null;
   contact: { name: string; firstName: string | null; lastName: string | null; jobTitle: string | null; email: string | null };
   sender: { name: string; email: string };
   workspace: { name: string };
@@ -321,9 +321,9 @@ export function totalLabel(totals: Totals, currency: Currency) {
 export function fieldValues(context: FieldContext): Record<string, string> {
   const totals = totalsOf(context.proposal.items);
   return {
-    "company.name": context.company.name,
-    "company.domain": context.company.domain ?? "",
-    "company.website": context.company.website ?? "",
+    "company.name": context.company?.name ?? "",
+    "company.domain": context.company?.domain ?? "",
+    "company.website": context.company?.website ?? "",
     "contact.name": context.contact.name,
     "contact.firstName": context.contact.firstName ?? context.contact.name.split(/\s+/)[0] ?? "",
     "contact.lastName": context.contact.lastName ?? "",
@@ -524,6 +524,14 @@ export function readingLabel(seconds: number) {
 
 export function senderCompany(content: Pick<Content, "sender" | "business">) {
   return content.business ? content.business.name.trim() || content.sender.name : content.sender.company;
+}
+
+export function clientParty(content: Pick<Content, "client">, signature?: { company?: string | null }) {
+  return content.client.company || signature?.company || content.client.name;
+}
+
+export function sendMessage(contactName: string | null, kind: DocumentKind, companyName: string | null) {
+  return `Hi ${contactName?.trim().split(/\s+/)[0] || "there"},\n\nHere is ${EMAIL_NOUNS[kind]}${companyName ? ` for ${companyName}` : ""}. You can read it, download a PDF and sign it online.`;
 }
 
 export const BUSINESS_NAME_FIELD = "workspace.name";

@@ -1005,6 +1005,18 @@ describe("moving records to another workspace", () => {
     assert.deepEqual(await crossWorkspaceLinks(), []);
   });
 
+  it("takes an agreement along with a contact who has no company", async () => {
+    const uma = await contact(eclipse, { firstName: "Uma", lastName: "Solo", email: "uma@solo-move.test" });
+    const [agreement] = await admin<{ id: string }>(
+      "insert into crm.documents (workspace_id, kind, title, contact_id, owner_id) values ($1, 'agreement', 'Uma agreement', $2, $3) returning id",
+      [eclipse.workspaceId, uma.id, eclipse.userId],
+    );
+    await moveRecordsToWorkspace(eclipse, { contactIds: [uma.id], workspaceId: ridgeon.workspaceId, includeCompany: false }, PROVENANCE);
+    const row = await admin<{ workspace_id: string; company_id: string | null; contact_id: string }>("select workspace_id, company_id, contact_id from crm.documents where id = $1", [agreement.id]);
+    assert.deepEqual(row[0], { workspace_id: ridgeon.workspaceId, company_id: null, contact_id: uma.id });
+    assert.deepEqual(await crossWorkspaceLinks(), []);
+  });
+
   it("takes a contact from another company who is named on a moving company's proposal", async () => {
     const lead = await company(eclipse, "Proposal Lead", { domain: "proposal-lead-move.test" });
     await contact(eclipse, { firstName: "Lia", lastName: "Lead", companyId: lead.id });

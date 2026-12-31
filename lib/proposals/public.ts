@@ -8,7 +8,7 @@ import type { UserActor, WorkspaceRole } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { query } from "@/lib/db/pool";
 import { hashToken, isExpired, logEvent, readRow, SIGNATURE_COLUMNS, toSignature, type SignatureRow } from "@/lib/proposals/documents";
-import { documentHref, READING_LABELS, READING_SECONDS_MAX, READING_TABS_MAX, senderCompany, tabsOf, totalsOf, type Content, type DocumentStatus, type Step } from "@/lib/proposals/model";
+import { documentHref, KIND_LABELS, READING_LABELS, READING_SECONDS_MAX, READING_TABS_MAX, senderCompany, tabsOf, totalsOf, type Content, type DocumentStatus, type Step } from "@/lib/proposals/model";
 import { cleanSignerText, signatureImage } from "@/lib/proposals/signature";
 import { readSteps } from "@/lib/proposals/steps";
 import { pushToUser, type PushSender } from "@/lib/push";
@@ -211,7 +211,7 @@ export async function openDocument(token: string, meta: Meta & { track: boolean 
       {
         key: `doc-view:${row.id}:${Math.floor(Date.now() / VIEW_ALERT_GAP_MS)}`,
         title: `${who} ${outcome.first ? "opened" : "is looking at"} ${row.title}`,
-        body: `${row.company_name}${outcome.first ? ", for the first time" : ""}.`,
+        body: `${row.company_name ?? KIND_LABELS[row.kind]}${outcome.first ? ", for the first time" : ""}.`,
         href: documentHref(row.id, row.kind),
       },
       meta.push,
@@ -243,7 +243,7 @@ export async function clientSign(
     const { row, view, versionId } = await loadIn(db, found.owner, found.row, true);
     if (view.state !== "open") throw new CrmError("conflict", stateMessage(view.state), 409);
     checkVersion(input.hash, view.hash);
-    const company = cleanSignerText(input.company, 200) || view.content.client.company;
+    const company = cleanSignerText(input.company, 200) || view.content.client.company || null;
     try {
       await db.query(
         `insert into crm.document_signatures (workspace_id, document_id, version_id, role, name, email, title, company, signature_text, signature_image, consent, method, ip, user_agent)
@@ -276,7 +276,7 @@ export async function clientSign(
     {
       key: `doc-signed:${signed.row.id}:${signed.versionId}`,
       title: `${name} signed ${signed.row.title}`,
-      body: `${signed.row.company_name}. Ready to countersign.`,
+      body: `${signed.row.company_name ?? KIND_LABELS[signed.row.kind]}. Ready to countersign.`,
       href: documentHref(signed.row.id, signed.row.kind),
     },
     meta.push,
@@ -316,7 +316,7 @@ export async function clientDecline(token: string, input: { reason?: unknown; ha
     {
       key: `doc-declined:${declined.row.id}:${declined.versionId}`,
       title: `${declined.row.contact_name ?? "Your contact"} declined ${declined.row.title}`,
-      body: reason ?? declined.row.company_name,
+      body: reason ?? declined.row.company_name ?? KIND_LABELS[declined.row.kind],
       href: documentHref(declined.row.id, declined.row.kind),
     },
     meta.push,
@@ -401,7 +401,7 @@ export async function publicKnowledgeFile(token: string, itemId: string, meta: M
       {
         key: `doc-file:${row.id}:${itemId}:${Math.floor(Date.now() / VIEW_ALERT_GAP_MS)}`,
         title: `${row.contact_name ?? "Your contact"} opened ${item.title}`,
-        body: `In ${row.title}, ${row.company_name}.`,
+        body: `In ${[row.title, row.company_name].filter(Boolean).join(", ")}.`,
         href: documentHref(row.id, row.kind),
       },
       meta.push,
@@ -450,7 +450,7 @@ export async function clientStep(token: string, stepId: string, input: { done?: 
       {
         key: `doc-step:${changed.row.id}:${stepId}:${Math.floor(Date.now() / VIEW_ALERT_GAP_MS)}`,
         title: `${changed.row.contact_name ?? "Your contact"} completed ${changed.step.title}`,
-        body: `${changed.row.title}, ${changed.row.company_name}.`,
+        body: `${[changed.row.title, changed.row.company_name].filter(Boolean).join(", ")}.`,
         href: documentHref(changed.row.id, changed.row.kind),
       },
       meta.push,

@@ -31,7 +31,6 @@ import type { DocumentDetail, SourceDoc } from "@/lib/proposals/documents";
 import {
   BILLING_LABELS,
   BUSINESS_NAME_FIELD,
-  EMAIL_NOUNS,
   formatMoney,
   KIND_LABELS,
   KIND_NOUNS,
@@ -39,6 +38,7 @@ import {
   readingLabel,
   readingTotals,
   senderCompany,
+  sendMessage,
   totalsOf,
   WORKSPACE_READS,
   type Block,
@@ -272,10 +272,14 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
                 <Link href={contactHref(doc.contactId)} className="hover:underline">
                   {doc.contactName}
                 </Link>
-                <span className="text-subtle"> at </span>
-                <Link href={companyHref(doc.companyId)} className="hover:underline">
-                  {doc.companyName}
-                </Link>
+                {doc.companyId && (
+                  <>
+                    <span className="text-subtle"> at </span>
+                    <Link href={companyHref(doc.companyId)} className="hover:underline">
+                      {doc.companyName}
+                    </Link>
+                  </>
+                )}
               </dd>
               <dt className="text-subtle">Type</dt>
               <dd>
@@ -456,7 +460,7 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
               <StepsPanel
                 documentId={doc.id}
                 initial={doc.steps}
-                clientCompany={doc.companyName}
+                clientCompany={doc.companyName ?? doc.contactName}
                 ourCompany={senderCompany(doc.version?.content ?? doc.preview)}
                 contactFirstName={doc.contactName.split(/\s+/)[0] || "them"}
                 canEmail={Boolean(doc.link)}
@@ -641,11 +645,6 @@ function Items({ items, currency, products, onChange }: { items: Item[]; currenc
   );
 }
 
-function sendMessage(doc: DocumentDetail) {
-  const first = doc.contactName.split(/\s+/)[0] || "there";
-  return `Hi ${first},\n\nHere is ${EMAIL_NOUNS[doc.kind]} for ${doc.companyName}. You can read it, download a PDF and sign it online.`;
-}
-
 function SendDialog({
   open,
   onOpenChange,
@@ -658,7 +657,7 @@ function SendDialog({
   onSent: (next: DocumentDetail, message: string) => void;
 }) {
   const [subject, setSubject] = useState(doc.title);
-  const [message, setMessage] = useState(() => sendMessage(doc));
+  const [message, setMessage] = useState(() => sendMessage(doc.contactName, doc.kind, doc.companyName));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shown, setShown] = useState(open);
@@ -667,7 +666,7 @@ function SendDialog({
     setShown(open);
     if (open) {
       setSubject(doc.title);
-      setMessage(sendMessage(doc));
+      setMessage(sendMessage(doc.contactName, doc.kind, doc.companyName));
       setError(null);
     }
   }
