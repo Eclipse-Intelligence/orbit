@@ -227,9 +227,13 @@ export default function ProposalsTab({ data }: { data: ProposalAnalytics }) {
                         </div>
                       </td>
                       <td className="px-3.5 py-2.5">
-                        <Link href={doc.companyHref} className="ui-style text-subtle hover:text-foreground">
-                          {doc.companyName}
-                        </Link>
+                        {doc.companyHref ? (
+                          <Link href={doc.companyHref} className="ui-style text-subtle hover:text-foreground">
+                            {doc.companyName}
+                          </Link>
+                        ) : (
+                          <span className="ui-style text-subtle">{doc.companyName}</span>
+                        )}
                       </td>
                       <td className="px-3.5 py-2.5">
                         <Tag tone={tag.tone} size="sm">

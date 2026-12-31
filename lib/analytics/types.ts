@@ -122,9 +122,9 @@ export type ProposalEngagementRow = {
   kind: DocumentKind;
   title: string;
   href: string;
-  companyId: string;
+  companyId: string | null;
   companyName: string;
-  companyHref: string;
+  companyHref: string | null;
   status: DocumentStatus | "expired";
   ownerId: string;
   ownerName: string | null;

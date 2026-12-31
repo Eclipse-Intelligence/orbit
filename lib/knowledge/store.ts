@@ -249,7 +249,7 @@ export async function prepareKnowledgeUpload(
 export async function addKnowledgeFile(
   actor: UserActor,
   target: KnowledgeTarget,
-  input: { name: string; contentType: string | null; bytes: Uint8Array; sourceRef: string },
+  input: { name: string; contentType: string | null; bytes: Uint8Array; sourceRef: string; kind?: "file" | "attachment"; content?: string | null },
   provenance: Provenance,
   fetchImpl: typeof fetch = fetch,
 ) {
@@ -264,30 +264,32 @@ export async function addKnowledgeFile(
       actor,
       {
         target,
-        kind: "file",
+        kind: input.kind ?? "file",
         title: cleanTitle(name.replace(/\.[a-z0-9]{1,5}$/i, ""), name),
         status: "pending",
+        content: input.content?.trim() || null,
         mimeType: contentType,
         sizeBytes: input.bytes.byteLength,
         sourceRef: input.sourceRef,
       },
       provenance,
     );
-    if (!outcome.created) return { id: outcome.id, path: null };
     const path = `${actor.workspaceId}/${outcome.id}/${storageKey(name)}`;
-    await db.query("update crm.knowledge_items set file_path = $2 where id = $1", [outcome.id, path]);
-    return { id: outcome.id, path };
+    const stored = await db.query("update crm.knowledge_items set file_path = $2 where id = $1 and file_path is null", [outcome.id, path]);
+    return { ...outcome, path: stored.rowCount ? path : null };
   });
   if (placed.path) {
     try {
       await putObject(placed.path, input.bytes, contentType ?? "application/octet-stream", fetchImpl, "knowledge");
     } catch (error) {
-      await withActor(actor, (db) => db.query("update crm.knowledge_items set archived_at = now() where id = $1", [placed.id])).catch(() => undefined);
+      await withActor(actor, (db) =>
+        db.query("update crm.knowledge_items set file_path = null, archived_at = case when $2 then now() else archived_at end where id = $1", [placed.id, placed.created]),
+      ).catch(() => undefined);
       throw new CrmError("upstream_error", error instanceof StorageError ? error.message : "Couldn't store the file.", 502);
     }
   }
   const row = await getKnowledgeItem(actor, placed.id);
-  return { item: mapItem(row), created: placed.path !== null };
+  return { item: mapItem(row), created: placed.created };
 }
 
 export const PAGES_ADD_MAX = 5_000;

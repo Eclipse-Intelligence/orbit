@@ -1,5 +1,5 @@
 import fontkit from "@pdf-lib/fontkit";
-import { PDFDocument, rgb, type PDFFont, type PDFPage, type RGB } from "pdf-lib";
+import { degrees, PDFDocument, rgb, type PDFFont, type PDFPage, type RGB } from "pdf-lib";
 import { numberPages, renderDocPdf } from "@/lib/docs/pdf";
 import { loadFonts } from "@/lib/pdf-fonts";
 import {
@@ -10,6 +10,7 @@ import {
   longDate,
   businessLines,
   parseBody,
+  clientParty,
   senderCompany,
   type Block,
   type Content,
@@ -246,7 +247,7 @@ async function signatures(pdf: PDFDocument, writer: Writer, fonts: Fonts, conten
     const party = role === "client" ? content.client : content.sender;
     const signature = signed.find((item) => item.role === role);
     writer.space(110);
-    writer.lines([{ text: `For ${role === "client" ? party.company : senderCompany(content)}`, bold: true }], { size: 10 });
+    writer.lines([{ text: `For ${role === "client" ? clientParty(content, signature) : senderCompany(content)}`, bold: true }], { size: 10 });
     let drawn = false;
     if (signature?.signatureImage?.startsWith("data:image/png;base64,")) {
       try {
@@ -360,6 +361,7 @@ type PdfInput = {
   versionNumber: number;
   signatures?: PdfSignature[];
   events?: PdfEvent[];
+  original?: Uint8Array;
 };
 
 async function prepare(pdf: PDFDocument, content: Content): Promise<Fonts> {
@@ -411,8 +413,8 @@ async function signingPages(pdf: PDFDocument, writer: Writer, fonts: Fonts, inpu
   }
 }
 
-async function save(pdf: PDFDocument) {
-  return Buffer.from(await pdf.save({ useObjectStreams: false }));
+async function save(pdf: PDFDocument, options = { useObjectStreams: false }) {
+  return Buffer.from(await pdf.save(options));
 }
 
 async function renderAgreement(input: PdfInput, doc: string) {
@@ -424,8 +426,24 @@ async function renderAgreement(input: PdfInput, doc: string) {
   return save(pdf);
 }
 
+async function renderOriginal(input: PdfInput, pages: number | undefined) {
+  if (!input.original || !pages) throw new Error("An agreement from a PDF needs that PDF and its page count");
+  const { content } = input;
+  const pdf = await PDFDocument.load(input.original, { updateMetadata: false });
+  for (let index = pdf.getPageCount() - 1; index >= pages; index -= 1) pdf.removePage(index);
+  const fonts = await prepare(pdf, content);
+  await signingPages(pdf, new Writer(pdf, fonts, null), fonts, input);
+  for (const page of pdf.getPages().slice(pages)) {
+    page.setRotation(degrees(0));
+    page.setCropBox(0, 0, WIDTH, HEIGHT);
+  }
+  numberPages(pdf, fonts.regular, clean(content.title), pages);
+  return save(pdf, { useObjectStreams: true });
+}
+
 export async function renderPdf(input: PdfInput) {
   const { content } = input;
+  if (content.pdf) return renderOriginal(input, content.pdf.pages);
   if (content.doc !== undefined) return renderAgreement(input, content.doc);
   const pdf = await PDFDocument.create();
   const fonts = await prepare(pdf, content);

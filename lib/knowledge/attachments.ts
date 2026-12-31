@@ -3,10 +3,10 @@ import { CrmError } from "@/lib/crm/errors";
 import type { Provenance, UserActor } from "@/lib/crm/types";
 import { CONTENT_MAX } from "@/lib/knowledge/indexing";
 import { transcriptText } from "@/lib/knowledge/media";
-import { addKnowledgeText, type KnowledgeTarget } from "@/lib/knowledge/store";
+import { addKnowledgeFile, addKnowledgeText, type KnowledgeTarget } from "@/lib/knowledge/store";
 import { openMailAttachment } from "@/lib/mail/attachments";
-import { readAttachmentText } from "@/lib/mail/attachment-text";
-import { KNOWLEDGE_MAX_BYTES } from "@/lib/storage";
+import { attachmentKind, readAttachmentText } from "@/lib/mail/attachment-text";
+import { KNOWLEDGE_MAX_BYTES, storageConfigured } from "@/lib/storage";
 
 async function readAll(body: ReadableStream<Uint8Array>, limit: number) {
   const reader = body.getReader();
@@ -39,9 +39,12 @@ export async function addMailAttachmentToKnowledge(
   const text = /\.(vtt|srt)$/i.test(item.name)
     ? transcriptText(new TextDecoder("utf-8", { fatal: false }).decode(bytes), item.name.toLowerCase().endsWith(".vtt") ? "text/vtt" : "application/srt")
     : await readAttachmentText(bytes, item.name, item.contentType, CONTENT_MAX).catch(() => null);
-  if (!text?.trim()) throw new CrmError("invalid_input", `Can't read text from ${item.name}.`, 400);
   const place = "companyId" in target ? target.companyId : "eclipse";
   const sourceRef = `attachment:${createHash("sha256").update(`${messageId}\n${attachmentId}`).digest("hex").slice(0, 40)}:${place}`;
+  if (attachmentKind(item.name, item.contentType) === "pdf" && storageConfigured()) {
+    return addKnowledgeFile(actor, target, { kind: "attachment", name: item.name, contentType: "application/pdf", bytes, content: text, sourceRef }, provenance, fetchImpl);
+  }
+  if (!text?.trim()) throw new CrmError("invalid_input", `Can't read text from ${item.name}.`, 400);
   return addKnowledgeText(
     actor,
     target,

@@ -45,7 +45,7 @@ export function registerProposalTools(server: McpServer, actor: Actor) {
 
   server.registerTool(
     "get_proposal",
-    { description: "One proposal, agreement or NDA with its products, wording, status, the client's link once sent, signatures and events. An agreement has wording instead of blocks, and a draft's source is the doc it comes from (null when you can't open that doc).", inputSchema: { id: z.uuid() } },
+    { description: "One proposal, agreement or NDA with its products, wording, status, the client's link once sent, signatures and events. An agreement has wording instead of blocks, and a draft's source is the doc it comes from (null when you can't open that doc). One made from a PDF in Orbit has pdf instead of wording.", inputSchema: { id: z.uuid() } },
     async (args) =>
       run(async () => {
         return proposalForAgent(await getDocument(actor, args.id));
@@ -72,10 +72,10 @@ export function registerProposalTools(server: McpServer, actor: Actor) {
     "create_proposal",
     {
       description:
-        "Create a draft proposal or NDA from an active template for a contact at a company (they must work there), with products in GBP or USD. Workspace agent tokens pass owner_id (the member who sends and countersigns); personal tokens own it themselves.",
+        "Create a draft proposal or NDA from an active template for a contact, with products in GBP or USD. A proposal needs company_id, where the contact works; an NDA takes the contact's own company, if they have one. Workspace agent tokens pass owner_id (the member who sends and countersigns); personal tokens own it themselves.",
       inputSchema: {
         template_id: z.uuid(),
-        company_id: z.uuid(),
+        company_id: z.uuid().optional(),
         contact_id: z.uuid(),
         currency: z.enum(["GBP", "USD"]).optional(),
         items: z.array(item).max(50).optional(),
@@ -99,14 +99,14 @@ export function registerProposalTools(server: McpServer, actor: Actor) {
     "create_agreement",
     {
       description:
-        "Create a draft agreement from a doc, for a contact at a company to sign (they must work there). The wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} and {{today}} filled in. The draft follows the doc until a person sends it, so change the wording with update_doc. missing and placeholders must be sorted in the doc before it can be sent. Needs docs:read. Workspace agent tokens pass owner_id (the member who sends and countersigns); personal tokens own it themselves.",
-      inputSchema: { doc_id: z.uuid(), company_id: z.uuid(), contact_id: z.uuid(), title: z.string().max(200).optional(), owner_id: z.uuid().optional() },
+        "Create a draft agreement from a doc, for a contact to sign, for their company if they have one. The wording is the doc's own, word for word, with fields such as {{contact.name}}, {{company.name}} (their own name when they have no company) and {{today}} filled in. The draft follows the doc until a person sends it, so change the wording with update_doc. missing and placeholders must be sorted in the doc before it can be sent. Needs docs:read. Workspace agent tokens pass owner_id (the member who sends and countersigns); personal tokens own it themselves.",
+      inputSchema: { doc_id: z.uuid(), contact_id: z.uuid(), title: z.string().max(200).optional(), owner_id: z.uuid().optional() },
     },
     async (args) =>
       run(async () => {
         const id = await createAgreement(
           actor,
-          { docId: args.doc_id, companyId: args.company_id, contactId: args.contact_id, title: args.title, ownerId: args.owner_id },
+          { docId: args.doc_id, contactId: args.contact_id, title: args.title, ownerId: args.owner_id },
           { operation: "create_agreement", source: "mcp" },
         );
         const detail = await getDocument(actor, id);

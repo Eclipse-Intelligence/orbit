@@ -61,8 +61,9 @@ type DocRow = {
   template_name: string | null;
   title: string;
   status: DocumentStatus;
-  company_id: string;
-  company_name: string;
+  company_id: string | null;
+  company_name: string | null;
+  contact_name: string | null;
   owner_id: string;
   owner_name: string | null;
   currency: Currency;
@@ -143,14 +144,15 @@ export async function getProposalAnalyticsInDb(
   const docs = (
     await db.query<DocRow>(
       `select d.id, d.kind, d.template_id, t.name as template_name, d.title, d.status,
-         d.company_id, co.name as company_name, d.owner_id,
+         d.company_id, co.name as company_name, coalesce(nullif(trim(concat_ws(' ', ct.first_name, ct.last_name)), ''), ct.email) as contact_name, d.owner_id,
          coalesce(nullif(btrim(p.full_name), ''), p.email) as owner_name,
          coalesce(v.content->>'currency', d.currency) as currency, coalesce(v.content->'items', d.items) as items,
          to_char(d.valid_until, 'YYYY-MM-DD') as valid_until,
          d.sent_at, d.first_viewed_at, d.last_viewed_at, d.view_count,
          d.client_signed_at, d.completed_at, d.declined_at, d.decline_reason, d.withdrawn_at, d.updated_at
        from crm.documents d
-       join crm.companies co on co.id = d.company_id
+       left join crm.companies co on co.id = d.company_id
+       left join crm.contacts ct on ct.id = d.contact_id
        left join crm.profiles p on p.id = d.owner_id
        left join crm.document_templates t on t.id = d.template_id
        left join crm.document_versions v on v.id = d.current_version_id
@@ -374,8 +376,8 @@ export async function getProposalAnalyticsInDb(
         title: doc.title,
         href: documentHref(doc.id, doc.kind),
         companyId: doc.company_id,
-        companyName: doc.company_name,
-        companyHref: companyHref(doc.company_id),
+        companyName: doc.company_name ?? doc.contact_name ?? "",
+        companyHref: doc.company_id ? companyHref(doc.company_id) : null,
         status,
         ownerId: doc.owner_id,
         ownerName: doc.owner_name,

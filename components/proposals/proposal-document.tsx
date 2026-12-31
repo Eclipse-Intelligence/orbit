@@ -9,6 +9,7 @@ import {
   parseBody,
   httpsImage,
   safeHref,
+  clientParty,
   senderCompany,
   shows,
   videoSource,
@@ -29,7 +30,7 @@ import { cn } from "@/lib/utils";
 import { signatureFont } from "@/components/proposals/signature-font";
 import Image from "next/image";
 
-type SignatureView = { role: "client" | "sender"; name: string; title: string | null; signatureText: string; signatureImage?: string | null; signedAt: string };
+type SignatureView = { role: "client" | "sender"; name: string; title: string | null; company?: string | null; signatureText: string; signatureImage?: string | null; signedAt: string };
 
 function Parts({ parts }: { parts: Inline[] }) {
   return (
@@ -125,7 +126,7 @@ export function Signatures({ content, signatures, children }: { content: Content
           const signed = signatures.find((item) => item.role === role);
           return (
             <div key={role} className="bg-card flex flex-col gap-2 rounded-2xl p-5 shadow-[0_0_0_1px_rgba(0,0,0,0.05)]">
-              <span className="text-subtle text-[12.5px] font-medium tracking-[0.04em] uppercase">For {role === "client" ? party.company : senderCompany(content)}</span>
+              <span className="text-subtle text-[12.5px] font-medium tracking-[0.04em] uppercase">For {role === "client" ? clientParty(content, signed) : senderCompany(content)}</span>
               {signed ? (
                 signed.signatureImage ? (
                   <Image src={signed.signatureImage} alt={`Signature of ${signed.name}`} width={240} height={54} unoptimized className="h-[54px] w-auto self-start object-contain" />
@@ -196,7 +197,7 @@ function Steps({ block, content, extras }: { block: Extract<Block, { type: "step
       </div>
       <ol className="bg-card divide-border flex flex-col divide-y overflow-hidden rounded-2xl shadow-[0_0_0_1px_rgba(0,0,0,0.06)]">
         {steps.map((step) => {
-          const owner = step.side === "client" ? content.client.company : senderCompany(content);
+          const owner = step.side === "client" ? clientParty(content) : senderCompany(content);
           const tickable = step.side === "client" && Boolean(extras.onToggleStep);
           const meta = [
             owner,

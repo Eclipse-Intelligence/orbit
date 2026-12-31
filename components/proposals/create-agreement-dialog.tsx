@@ -1,41 +1,71 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/_ui/dialog";
 import { Input } from "@/components/_ui/input";
-import { recordSelectClass } from "@/components/crm/record-form";
+import RecordPicker, { type PickedRecord } from "@/components/crm/record-picker";
 import { useDocPicks } from "@/components/crm/task-doc-picker";
-import { createAgreementAction, createProposalAction } from "@/app/(crm)/proposals/actions";
-import { useRecipient, type CompanyOption } from "@/components/proposals/use-recipient";
+import { createAgreementAction, createProposalAction, proposalOptionsAction, searchAgreementPdfsAction } from "@/app/(crm)/proposals/actions";
 import type { DocPick } from "@/lib/docs/client-types";
 import type { Template } from "@/lib/proposals/catalogue";
+import type { PdfPick } from "@/lib/proposals/knowledge";
 import { documentHref } from "@/lib/proposals/model";
 import { reloadIfStaleDeploy } from "@/lib/stale-deploy";
 import { docPickNotice } from "@/lib/task-doc-picks";
 import FileSignatureIcon from "@/public/assets/images/companies/sidebar/file-signature.svg";
 import DocIcon from "@/public/assets/images/docs/doc.svg";
 import LockIcon from "@/public/assets/images/docs/lock.svg";
+import FileIcon from "@/public/assets/images/settings/file-text.svg";
 
 const DOCS_SHOWN = 5;
 
-type Source = { kind: "doc"; doc: DocPick } | { kind: "template"; template: Template };
+type Source = { kind: "doc"; doc: DocPick } | { kind: "pdf"; pdf: PdfPick } | { kind: "template"; template: Template };
+
+function usePdfPicks(query: string, companyId: string | null) {
+  const [results, setResults] = useState<{ pdfs: PdfPick[]; query: string; failed: boolean } | null>(null);
+  const text = query.trim();
+  useEffect(() => {
+    let live = true;
+    const timer = window.setTimeout(
+      () => {
+        searchAgreementPdfsAction(text, companyId).then(
+          (found) => live && setResults({ pdfs: found.data ?? [], query: text, failed: !found.data }),
+          () => live && setResults({ pdfs: [], query: text, failed: true }),
+        );
+      },
+      text ? 150 : 0,
+    );
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [text, companyId]);
+  return results;
+}
+
+function pdfNotice(found: ReturnType<typeof usePdfPicks>) {
+  if (!found) return "Loading…";
+  if (found.failed) return "Couldn't search. Try again.";
+  if (found.pdfs.length > 0) return null;
+  return found.query ? "No PDFs match" : "No PDFs. Add one in Settings › Knowledge.";
+}
 
 export default function CreateAgreementDialog({
   open,
   onOpenChange,
-  company,
-  contactId,
+  companyId,
+  contact,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  company?: CompanyOption | null;
-  contactId?: string | null;
+  companyId?: string;
+  contact?: PickedRecord | null;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[600px]" aria-describedby={undefined}>{open && <CreateForm company={company ?? null} contactId={contactId ?? null} onClose={() => onOpenChange(false)} />}</DialogContent>
+      <DialogContent className="max-w-[600px]" aria-describedby={undefined}>{open && <CreateForm companyId={companyId} contact={contact ?? null} onClose={() => onOpenChange(false)} />}</DialogContent>
     </Dialog>
   );
 }
@@ -51,32 +81,60 @@ function SourceOption({ checked, onChoose, icon, name, children }: { checked: bo
   );
 }
 
-function CreateForm({ company: preset, contactId, onClose }: { company: CompanyOption | null; contactId: string | null; onClose: () => void }) {
+function CreateForm({ companyId, contact: preset, onClose }: { companyId?: string; contact: PickedRecord | null; onClose: () => void }) {
   const router = useRouter();
-  const { company, query, setQuery, results, chooseCompany, pickFromSearch, contacts, loading, contact, setContact, person, templates, blocker, error, setError } = useRecipient(preset, contactId);
+  const [contact, setContact] = useState(preset);
+  const [ndas, setNdas] = useState<Template[]>([]);
+  const [error, setError] = useState<string | null>(null);
   const [docQuery, setDocQuery] = useState("");
   const [source, setSource] = useState<Source | null>(null);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const found = useDocPicks(docQuery, null);
+  const foundPdfs = usePdfPicks(docQuery, contact?.company?.id ?? companyId ?? null);
   const picked = source?.kind === "doc" ? source.doc : null;
+  const pickedPdf = source?.kind === "pdf" ? source.pdf : null;
   const listed = (found.docs ?? []).slice(0, DOCS_SHOWN);
   const docs = picked && !listed.some((doc) => doc.id === picked.id) ? [picked, ...listed] : listed;
-  const ndas = (templates ?? []).filter((item) => item.kind === "nda");
+  const listedPdfs = foundPdfs?.pdfs ?? [];
+  const pdfs = pickedPdf && !listedPdfs.some((pdf) => pdf.id === pickedPdf.id) ? [pickedPdf, ...listedPdfs] : listedPdfs;
+  const pdfsNotice = pdfNotice(foundPdfs);
   const notice = found.docs || found.failed ? (docPickNotice(docQuery, found.docs, found.failed) ?? (docs.length === 0 ? "No docs" : null)) : "Loading…";
-  const suggested = `${source?.kind === "template" ? "NDA" : "Agreement"} with ${company?.name ?? "the company"}`;
-  const reason = blocker ?? (source ? null : "Choose a doc or an NDA template.");
+  const suggested = [source?.kind === "template" ? "NDA" : "Agreement", contact?.company?.name ?? contact?.name].filter(Boolean).join(" with ");
+  const reason = !contact ? "Choose a contact." : !source ? "Choose a doc, a PDF or an NDA template." : null;
+
+  useEffect(() => {
+    let live = true;
+    void proposalOptionsAction(null).then(
+      (result) => {
+        if (!live) return;
+        if (result.data) setNdas(result.data.templates.filter((item) => item.kind === "nda"));
+        else setError(result.error ?? "Couldn't load templates. Try again.");
+      },
+      (problem: unknown) => {
+        if (live && !reloadIfStaleDeploy(problem)) setError("Couldn't load templates. Try again.");
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  function changeContact(next: PickedRecord | null) {
+    setContact(next);
+    if (source?.kind === "pdf" && source.pdf.companyId && source.pdf.companyId !== (next?.company?.id ?? companyId)) setSource(null);
+  }
 
   async function create() {
-    if (!company || !person || !source) return;
+    if (!contact || !source) return;
     setBusy(true);
     setError(null);
-    const who = { companyId: company.id, contactId: person, title: title.trim() || undefined };
+    const who = { contactId: contact.id, title: title.trim() || undefined };
     let result: Awaited<ReturnType<typeof createAgreementAction>>;
     try {
-      result = await (source.kind === "doc"
-        ? createAgreementAction({ ...who, docId: source.doc.id })
-        : createProposalAction({ ...who, templateId: source.template.id, currency: "GBP", items: [] }));
+      result = await (source.kind === "template"
+        ? createProposalAction({ ...who, templateId: source.template.id, currency: "GBP", items: [] })
+        : createAgreementAction({ ...who, ...(source.kind === "doc" ? { docId: source.doc.id } : { itemId: source.pdf.id }) }));
     } catch (problem) {
       setBusy(false);
       if (!reloadIfStaleDeploy(problem)) setError("Couldn't create it. Try again.");
@@ -88,7 +146,7 @@ function CreateForm({ company: preset, contactId, onClose }: { company: CompanyO
       return;
     }
     onClose();
-    router.push(documentHref(result.data, source.kind === "doc" ? "agreement" : "nda"));
+    router.push(documentHref(result.data, source.kind === "template" ? "nda" : "agreement"));
   }
 
   return (
@@ -97,60 +155,17 @@ function CreateForm({ company: preset, contactId, onClose }: { company: CompanyO
         <DialogTitle>New agreement</DialogTitle>
       </DialogHeader>
       <div className="flex max-h-[65dvh] flex-col gap-5 overflow-y-auto px-6 py-5">
-        <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <label htmlFor="agreement-company" className="caption-style text-subtle">
-              Company
-            </label>
-            <Input
-              id="agreement-company"
-              value={company?.name ?? query}
-              placeholder="Search companies"
-              autoComplete="off"
-              readOnly={Boolean(preset)}
-              autoFocus={!preset}
-              onChange={(event) => {
-                if (company) chooseCompany(null);
-                setQuery(event.target.value);
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" || company) return;
-                event.preventDefault();
-                pickFromSearch();
-              }}
-            />
-            {!company && results.length > 0 && (
-              <ul className="border-border flex flex-col rounded-lg border">
-                {results.slice(0, 6).map((row) => (
-                  <li key={row.id}>
-                    <button type="button" onClick={() => chooseCompany(row)} className="w-full cursor-pointer px-3 py-2 text-left text-[14px] hover:bg-white/5">
-                      {row.name}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <label htmlFor="agreement-contact" className="caption-style text-subtle">
-              Contact
-            </label>
-            <select id="agreement-contact" value={contact} disabled={contacts.length === 0} onChange={(event) => setContact(event.target.value)} className={recordSelectClass}>
-              {contacts.length === 0 && <option value="">{!company ? "" : loading ? "Loading…" : "No contacts"}</option>}
-              {contacts.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                  {item.jobTitle ? `, ${item.jobTitle}` : ""}
-                  {item.email ? "" : " (no email)"}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <label htmlFor="agreement-contact" className="caption-style text-subtle">
+            Contact
+          </label>
+          <RecordPicker id="agreement-contact" kind="contact" value={contact} onChange={changeContact} placeholder="Choose a contact" companyId={companyId} />
+          {contact?.company && <p className="caption-style text-subtle">At {contact.company.name}</p>}
         </div>
 
         <fieldset className="flex min-w-0 flex-col gap-1.5">
           <legend className="caption-style text-subtle pb-1.5">Doc</legend>
-          <Input type="search" aria-label="Search docs" placeholder="Search docs" autoComplete="off" value={docQuery} onChange={(event) => setDocQuery(event.target.value)} />
+          <Input type="search" aria-label="Search docs and PDFs" placeholder="Search docs and PDFs" autoComplete="off" value={docQuery} onChange={(event) => setDocQuery(event.target.value)} />
           {notice && (
             <p role={found.failed ? "alert" : "status"} className={found.failed ? "caption-style text-danger py-1" : "caption-style text-subtle py-1"}>
               {notice}
@@ -170,6 +185,30 @@ function CreateForm({ company: preset, contactId, onClose }: { company: CompanyO
                     {!doc.shared && <LockIcon aria-hidden className="size-3" />}
                     {doc.shared ? "Shared" : "Private"}
                   </span>
+                </SourceOption>
+              ))}
+            </div>
+          )}
+        </fieldset>
+
+        <fieldset className="flex min-w-0 flex-col">
+          <legend className="caption-style text-subtle pb-1.5">Or a PDF in Knowledge</legend>
+          {pdfsNotice && (
+            <p role={foundPdfs?.failed ? "alert" : "status"} className={foundPdfs?.failed ? "caption-style text-danger py-1" : "caption-style text-subtle py-1"}>
+              {pdfsNotice}
+            </p>
+          )}
+          {pdfs.length > 0 && (
+            <div className="border-line-strong overflow-hidden rounded-xl border">
+              {pdfs.map((pdf) => (
+                <SourceOption
+                  key={pdf.id}
+                  name={pdf.title}
+                  icon={<FileIcon aria-hidden className="text-subtle size-3.5 shrink-0" />}
+                  checked={pickedPdf?.id === pdf.id}
+                  onChoose={() => setSource({ kind: "pdf", pdf })}
+                >
+                  <span className="caption-style text-subtle max-w-[40%] shrink-0 truncate">{pdf.place}</span>
                 </SourceOption>
               ))}
             </div>
@@ -197,7 +236,7 @@ function CreateForm({ company: preset, contactId, onClose }: { company: CompanyO
           <label htmlFor="agreement-title" className="caption-style text-subtle">
             Title (optional)
           </label>
-          <Input id="agreement-title" value={title} maxLength={200} placeholder={picked?.title || suggested} onChange={(event) => setTitle(event.target.value)} />
+          <Input id="agreement-title" value={title} maxLength={200} placeholder={picked?.title || pickedPdf?.title || suggested} onChange={(event) => setTitle(event.target.value)} />
         </div>
       </div>
       <DialogFooter>
@@ -211,7 +250,7 @@ function CreateForm({ company: preset, contactId, onClose }: { company: CompanyO
         <Button variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button variant="primary" disabled={busy || !company || !person || !source} onClick={() => void create()}>
+        <Button variant="primary" disabled={busy || !contact || !source} onClick={() => void create()}>
           {busy ? "Creating…" : "Create"}
         </Button>
       </DialogFooter>

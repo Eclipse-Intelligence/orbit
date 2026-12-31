@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { PDFDocument } from "pdf-lib";
 import { createActivity } from "@/lib/crm/activities";
 import { summariseCall } from "@/lib/crm/call-insights";
 import { createCompany } from "@/lib/crm/companies";
@@ -15,9 +16,27 @@ import { listThreads } from "@/lib/mail/threads";
 import { createUser, resetDatabase } from "./helpers";
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
+const SUPABASE = "https://files.supabase.test";
+const stored = new Map<string, Uint8Array>();
+let storageDown = false;
 
-const mail: typeof fetch = async (input) => {
+async function pdfWith(text: string) {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage();
+  if (text) page.drawText(text);
+  return pdf.save();
+}
+
+const mail: typeof fetch = async (input, init) => {
   const url = String(input);
+  if (url === `${SUPABASE}/storage/v1/bucket`) return Response.json({});
+  if (url.startsWith(`${SUPABASE}/storage/v1/object/knowledge/`)) {
+    if (storageDown) return new Response("down", { status: 503 });
+    stored.set(url.split("/object/knowledge/")[1], new Uint8Array(await (init?.body as Blob).arrayBuffer()));
+    return Response.json({});
+  }
+  if (url.includes("/attachments/att-3/$value")) return new Response(new Blob([(await pdfWith("Payment is due in 30 days.")) as BlobPart]), { headers: { "content-type": "application/pdf" } });
+  if (url.includes("/attachments/att-4/$value")) return new Response(new Blob([(await pdfWith("")) as BlobPart]), { headers: { "content-type": "application/pdf" } });
   if (url.includes("/me/messages/m-1/attachments/att-1/$value")) return new Response("Acme wants 40 seats from March.\n\nBudget is 120,000 pounds.", { headers: { "content-type": "text/plain" } });
   if (url.includes("/me/messages/m-1/attachments/att-2/$value")) return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } });
   if (url.includes("/me/messages/m-1/attachments")) {
@@ -25,6 +44,8 @@ const mail: typeof fetch = async (input) => {
       value: [
         { id: "att-1", name: "Requirements.txt", contentType: "text/plain", size: 60, isInline: false },
         { id: "att-2", name: "photo.png", contentType: "image/png", size: 3, isInline: false },
+        { id: "att-3", name: "Supplier terms.pdf", contentType: "application/octet-stream", size: 900, isInline: false },
+        { id: "att-4", name: "Scan.pdf", contentType: "application/pdf", size: 700, isInline: false },
       ],
     });
   }
@@ -129,5 +150,38 @@ describe("knowledge sources", () => {
 
     await assert.rejects(addMailAttachmentToKnowledge(owner, messageId, "att-2", { companyId: acme }, mail), /Can't read text from photo\.png/);
     await assert.rejects(addMailAttachmentToKnowledge(owner, messageId, "att-9", { companyId: acme }, mail), /Attachment not found/);
+  });
+
+  it("keeps an emailed PDF itself, a scan included, and fills in the file of one added before", async () => {
+    const messageId = (await listThreads(owner, { view: { role: "inbox" } })).threads[0].latestId;
+    const add = (attachment: string) => addMailAttachmentToKnowledge(owner, messageId, attachment, { companyId: acme }, mail);
+    const row = async (id: string) =>
+      (await getAdminPool().query<{ file_path: string | null; mime_type: string; status: string }>("select file_path, mime_type, status from crm.knowledge_items where id = $1", [id])).rows[0];
+    const before = await add("att-3");
+    assert.deepEqual([before.created, before.item.kind, (await row(before.item.id)).file_path], [true, "attachment", null]);
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = SUPABASE;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test";
+    try {
+      storageDown = true;
+      await assert.rejects(add("att-3"), /Couldn't store the file/);
+      assert.equal((await row(before.item.id)).file_path, null);
+      assert.match((await readKnowledge(owner, before.item.id)).text, /Payment is due/);
+      storageDown = false;
+      const again = await add("att-3");
+      assert.deepEqual([again.created, again.item.id], [false, before.item.id]);
+      const { file_path } = await row(before.item.id);
+      assert.match(file_path!, /Supplier-terms\.pdf$/);
+      assert.equal(new TextDecoder().decode(stored.get(file_path!)!.slice(0, 5)), "%PDF-");
+      assert.match((await readKnowledge(owner, before.item.id)).text, /Payment is due/);
+
+      const scan = await add("att-4");
+      assert.deepEqual([scan.created, scan.item.title, (await row(scan.item.id)).mime_type], [true, "Scan", "application/pdf"]);
+      assert.ok(stored.has((await row(scan.item.id)).file_path!));
+    } finally {
+      storageDown = false;
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    }
   });
 });

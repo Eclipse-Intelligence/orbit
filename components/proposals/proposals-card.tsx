@@ -15,12 +15,12 @@ import { KIND_LABELS } from "@/lib/proposals/model";
 export default function ProposalsCard({
   documents,
   company,
-  contactId,
+  contact,
   className,
 }: {
   documents: DocumentSummary[];
   company: { id: string; name: string } | null;
-  contactId?: string | null;
+  contact?: { id: string; name: string } | null;
   className?: string;
 }) {
   const [creating, setCreating] = useState<"proposal" | "agreement" | null>(null);
@@ -29,23 +29,21 @@ export default function ProposalsCard({
       title="Proposals and agreements"
       className={className}
       action={
-        company ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="secondary" size="sm">
-                New
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem onSelect={() => setCreating("proposal")}>Proposal</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setCreating("agreement")}>Agreement</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="secondary" size="sm">
+              New
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-44">
+            {company && <DropdownMenuItem onSelect={() => setCreating("proposal")}>Proposal</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => setCreating("agreement")}>Agreement</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       }
     >
       {documents.length === 0 ? (
-        <p className="caption-style text-subtle">{company ? "No proposals or agreements" : "Link this contact to a company first."}</p>
+        <p className="caption-style text-subtle">No proposals or agreements</p>
       ) : (
         <ul className="flex flex-col gap-3">
           {documents.slice(0, 6).map((item) => {
@@ -64,11 +62,14 @@ export default function ProposalsCard({
         </ul>
       )}
       {company && (
-        <>
-          <CreateProposalDialog open={creating === "proposal"} onOpenChange={(open) => setCreating(open ? "proposal" : null)} company={company} contactId={contactId ?? null} />
-          <CreateAgreementDialog open={creating === "agreement"} onOpenChange={(open) => setCreating(open ? "agreement" : null)} company={company} contactId={contactId ?? null} />
-        </>
+        <CreateProposalDialog open={creating === "proposal"} onOpenChange={(open) => setCreating(open ? "proposal" : null)} company={company} contactId={contact?.id ?? null} />
       )}
+      <CreateAgreementDialog
+        open={creating === "agreement"}
+        onOpenChange={(open) => setCreating(open ? "agreement" : null)}
+        companyId={contact ? undefined : company?.id}
+        contact={contact ? { ...contact, company } : null}
+      />
     </DetailSection>
   );
 }
