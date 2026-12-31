@@ -792,7 +792,6 @@ export default function ActionsScreen({
                 closedAfter={allClosedAfter[entry.task.id] ?? null}
                 looksDoneHandlers={looksDoneHandlers}
                 agentInline={view === "agent"}
-                handOver
               />
             ),
           )}

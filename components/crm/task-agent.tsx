@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useTransition } from "react";
 import CopyIconButton from "@/components/_ui/copy-icon-button";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
@@ -8,6 +8,7 @@ import { Textarea } from "@/components/_ui/textarea";
 import { AgentCard } from "@/components/assistant/assistant-dock";
 import Markdown from "@/components/assistant/markdown";
 import { AgentMark } from "@/components/assistant/agent-mark";
+import { useComposer } from "@/components/mail/compose-dock";
 import {
   answerTaskRunCardAction,
   closeFromAgentOfferAction,
@@ -24,7 +25,7 @@ import {
 import type { AgentAnswer } from "@/lib/assistant/agent";
 import type { AssistantAction } from "@/lib/assistant/chat";
 import type { TaskRunRecord, TaskRunView } from "@/lib/assistant/task-run";
-import { RUN_OUTCOME_LABELS, RUN_VIA_LABELS, MAC_NOT_RUNNING, MAC_NOT_RUNNING_RESUMES, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
+import { RUN_OUTCOME_LABELS, RUN_VIA_LABELS, MAC_NOT_RUNNING, MAC_NOT_RUNNING_RESUMES, ORBIT_AGENT_FOR, SUMMARY_PART_MAX, SUMMARY_TEXT_MAX, SUMMARY_TOO_LONG, UPDATE_FOR_TASKS, agentStateLabel, publicRunState, rowHandable, seesTaskRun, summaryParts, taskRunActive, taskRunLabel, workingFor } from "@/lib/assistant/task-run-labels";
 import { TaskRunText } from "@/components/crm/task-run-chip";
 import { formatTaskWhen } from "@/components/crm/task-fields";
 import type { Task, TaskWithAgent } from "@/lib/crm/types";
@@ -34,6 +35,8 @@ import StopIcon from "@/public/assets/images/assistant/stop.svg";
 import ChevronDownIcon from "@/public/assets/images/_common/chevron-down.svg";
 
 const POLL_MS = 4_000;
+const HAND_FAILED = "Couldn't hand it to Orbit Agent. Try again.";
+const STOP_FAILED = "Couldn't stop Orbit Agent. Try again.";
 
 type Result = { run?: TaskRunView | null; error?: string };
 
@@ -100,8 +103,8 @@ export function useTaskRun(task: Task, viewerId: string) {
     },
     [act, router],
   );
-  const hand = useCallback(() => void perform(() => handTaskToAgentAction(taskId), "Couldn't hand it to Orbit Agent. Try again.", true), [perform, taskId]);
-  const stop = useCallback(() => void perform(() => stopTaskRunAction(taskId), "Couldn't stop Orbit Agent. Try again.", true), [perform, taskId]);
+  const hand = useCallback(() => void perform(() => handTaskToAgentAction(taskId), HAND_FAILED, true), [perform, taskId]);
+  const stop = useCallback(() => void perform(() => stopTaskRunAction(taskId), STOP_FAILED, true), [perform, taskId]);
   const dismiss = useCallback(() => void perform(() => dismissTaskRunAction(taskId), "Couldn't dismiss it. Try again.", true), [perform, taskId]);
   return { run, loaded, error: actionError ?? loadError, setError, act, enabled, busy, perform, hand, stop, dismiss, reload: load };
 }
@@ -139,63 +142,97 @@ function stateLabel(agent: TaskWithAgent, control: TaskRunControl, viewerId: str
   return [base, model, time].filter(Boolean).join(" · ");
 }
 
-function HandButton({ control }: { control: TaskRunControl }) {
-  return (
-    <Button
-      variant="ghost"
-      size="none"
-      disabled={control.busy}
-      onClick={control.hand}
-      aria-label="Hand to Orbit Agent"
-      aria-keyshortcuts="a"
-      title="Hand to Orbit Agent (A)"
-      className="hit size-7"
-    >
-      <OrbitAgentIcon aria-hidden className="size-[15px]" />
-    </Button>
-  );
-}
-
 const TRAIL = "inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4 [@media(pointer:coarse)]:gap-y-4 [@media(pointer:coarse)]:pl-2.5";
 
 function RunLine({ text, tone = "subtle" }: { text: string; tone?: "subtle" | "danger" }) {
   return <span className={cn("caption-style basis-full [overflow-wrap:anywhere]", tone === "danger" ? "text-danger" : "text-subtle")}>{text}</span>;
 }
 
-export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAgent; control: TaskRunControl; viewerId: string }) {
+export function AgentRunState({ agent, control, viewerId, className }: { agent: TaskWithAgent; control: TaskRunControl; viewerId: string; className?: string }) {
   const working = agent.state === "working";
   const now = useNow(working);
   const step = working && control.enabled ? control.run?.step : null;
+  return (
+    <span className={cn("inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-3 [@media(pointer:coarse)]:gap-y-4", className)}>
+      <span role="status" className="min-w-0">
+        <TaskRunText state={agent.state} label={stateLabel(agent, control, viewerId, now)} />
+      </span>
+      {control.enabled && control.run && taskRunActive(control.run.state) && <StopButton busy={control.busy} onStop={control.stop} />}
+      {step && <RunLine text={`${step}…`} />}
+    </span>
+  );
+}
+
+export function AgentAssignee({ agent, control, viewerId }: { agent: TaskWithAgent; control: TaskRunControl; viewerId: string }) {
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 [@media(pointer:coarse)]:gap-x-4 [@media(pointer:coarse)]:gap-y-4">
       <span className="text-soft inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-white/[0.06] pr-2.5 pl-1.5 text-[12.5px] leading-none">
         <AgentMark size="xs" decorative />
         <span className="truncate">{ORBIT_AGENT_FOR}</span>
       </span>
-      <span className="inline-flex min-w-0 items-center gap-1.5 [@media(pointer:coarse)]:gap-3">
-        <span role="status" className="min-w-0">
-          <TaskRunText state={agent.state} label={stateLabel(agent, control, viewerId, now)} />
-        </span>
-        {control.enabled && control.run && taskRunActive(control.run.state) && (
-          <Button variant="ghost" size="none" disabled={control.busy} onClick={control.stop} aria-label="Stop" title="Stop" className="hit size-7 shrink-0">
-            <StopIcon aria-hidden className="size-3.5" />
-          </Button>
-        )}
-      </span>
-      {step && <RunLine text={`${step}…`} />}
+      <AgentRunState agent={agent} control={control} viewerId={viewerId} />
     </span>
   );
 }
 
-export function AgentAssigneeTrail({ task, done, agent, control, viewerId, stateShown = false }: { task: Task; done: boolean; agent: TaskWithAgent | null; control: TaskRunControl; viewerId: string; stateShown?: boolean }) {
-  const canHand = handable(task, done, control);
+function StopButton({ busy, onStop }: { busy: boolean; onStop: () => void }) {
+  return (
+    <Button variant="ghost" size="none" disabled={busy} onClick={onStop} aria-label="Stop Orbit Agent" title="Stop Orbit Agent" className="hit size-7 shrink-0">
+      <StopIcon aria-hidden className="size-3.5" />
+    </Button>
+  );
+}
+
+export function RowAgent({ task, viewerId, completed, className }: { task: Task; viewerId: string; completed: boolean; className?: string }) {
+  const router = useRouter();
+  const composer = useComposer();
+  const [acting, setActing] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
+  const agent = !completed && seesTaskRun(task, viewerId) && task.withAgent && taskRunActive(task.withAgent.state) ? task.withAgent : null;
+  const working = agent?.state === "working";
+  const now = useNow(working);
+  const busy = acting || refreshing;
+
+  async function act(work: () => Promise<Result>, fallback: string) {
+    if (busy) return;
+    setActing(true);
+    const result = await work().catch((): Result => ({ error: fallback }));
+    setActing(false);
+    if (result.error) composer.showToast({ message: result.error, tone: "alert" });
+    else startRefresh(() => router.refresh());
+  }
+
+  if (agent) {
+    const time = working ? workingFor(agent.since, now) : null;
+    return (
+      <span className={cn("inline-flex h-[30px] min-w-0 items-center gap-1.5 px-1.5 [@media(pointer:coarse)]:gap-3", className)}>
+        <AgentMark size="xs" decorative />
+        <span className="text-[12.5px] leading-none whitespace-nowrap">{ORBIT_AGENT_FOR}</span>
+        <span role="status" className="min-w-0">
+          <TaskRunText state={agent.state} label={[agentStateLabel(agent, viewerId), time].filter(Boolean).join(" · ")} />
+        </span>
+        <StopButton busy={busy} onStop={() => void act(() => stopTaskRunAction(task.id), STOP_FAILED)} />
+      </span>
+    );
+  }
+  if (!rowHandable(task, viewerId, completed)) return null;
+  return (
+    <span className={cn("inline-flex", className)}>
+      <Button variant="ghost" size="md" disabled={busy} onClick={() => void act(() => handTaskToAgentAction(task.id), HAND_FAILED)} className="hit">
+        <OrbitAgentIcon aria-hidden className="size-3.5" />
+        Hand to Orbit Agent
+      </Button>
+    </span>
+  );
+}
+
+export function AgentAssigneeTrail({ done, agent, control, viewerId, stateShown = false }: { done: boolean; agent: TaskWithAgent | null; control: TaskRunControl; viewerId: string; stateShown?: boolean }) {
   const ended = !done && control.enabled && agent && (agent.state === "failed" || agent.state === "offline" || agent.state === "stopped");
   const reason = ended && control.run && control.run.state === agent.state ? control.run.reason : null;
-  if (!canHand && !agent) return null;
+  if (!agent) return null;
   return (
     <span className={TRAIL}>
-      {canHand && <HandButton control={control} />}
-      {agent && !stateShown && (
+      {!stateShown && (
         <span role="status" className="inline-flex items-center gap-1.5">
           {agent.state === "failed" ? (
             <TaskRunText state="failed" label="Orbit Agent couldn't finish" />

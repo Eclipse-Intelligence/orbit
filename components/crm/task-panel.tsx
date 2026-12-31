@@ -14,7 +14,7 @@ import { activateRow } from "@/components/shortcuts/keyboard-list";
 import { useShortcut } from "@/components/shortcuts/shortcuts-provider";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
-import TaskAgent, { AgentAssignee, AgentAssigneeTrail, TaskAgentRuns, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
+import TaskAgent, { AgentAssignee, AgentAssigneeTrail, AgentRunState, TaskAgentRuns, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { dayStartIso } from "@/lib/crm/task-time";
@@ -161,6 +161,8 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
   const agentRun = useTaskRun(task, viewer.id);
   const agent = done ? null : agentOf(task, agentRun, viewer);
   const agentHasIt = Boolean(agent && taskRunActive(agent.state));
+  const agentMine = agentHasIt && agentRun.enabled;
+  const agentAssigning = agentRun.enabled && !done && !task.archivedAt && (agentMine || !outcome) ? { hasIt: agentMine, busy: agentRun.busy, hand: agentRun.hand, stop: agentRun.stop } : undefined;
   const talksToAgent = !done && !outcome && (agentHasIt || handable(task, done, agentRun));
   const cardWaiting = agentRun.enabled && agentRun.run?.state === "needs_you";
   const onlyCheckIn = cardWaiting && (agentRun.run?.cards ?? []).filter((card) => card.status === "pending").every((card) => card.agent?.kind === "check");
@@ -464,9 +466,16 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     onDeleted={onClose}
                     tagging={{ removed, remove: (person) => void untag(person) }}
                     bringBack={!done && isWaiting && (canChange || task.parkedAt) ? <BringBackChips task={shownParked} viewerId={viewer.id} now={openedAt} canChange={canChange} onPark={park} /> : undefined}
-                    assigneeExtra={agent && agentHasIt ? <AgentAssignee agent={agent} control={agentRun} viewerId={viewer.id} /> : undefined}
-                    assigneeAfter={outcome ? undefined : <AgentAssigneeTrail task={task} done={done} agent={agent} control={agentRun} viewerId={viewer.id} stateShown={Boolean(agent && agentHasIt)} />}
-                    assigneeFor={agent && agentHasIt && !task.ownerId ? (agent.forUserId === viewer.id ? "you" : agent.forName) : null}
+                    agent={agentAssigning}
+                    assigneeExtra={
+                      agent && agentMine ? (
+                        <AgentRunState agent={agent} control={agentRun} viewerId={viewer.id} className="basis-full" />
+                      ) : agent && agentHasIt ? (
+                        <AgentAssignee agent={agent} control={agentRun} viewerId={viewer.id} />
+                      ) : undefined
+                    }
+                    assigneeAfter={outcome ? undefined : <AgentAssigneeTrail done={done} agent={agent} control={agentRun} viewerId={viewer.id} stateShown={Boolean(agent && agentHasIt)} />}
+                    assigneeFor={agent && agentHasIt && !task.ownerId ? agent.forName : null}
                     extra={
                       readOnly && isTagged ? (
                         <p role="note" className="caption-style text-soft flex items-start gap-2 rounded-xl bg-white/[0.04] px-3 py-2.5">
