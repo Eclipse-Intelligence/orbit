@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-export default function ChipStrip({ label, role = "toolbar", className, children }: { label: string; role?: "toolbar" | "navigation"; className?: string; children: ReactNode }) {
+export default function ChipStrip({ label, role = "toolbar", current, className, children }: { label: string; role?: "toolbar" | "navigation"; current?: string; className?: string; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [end, setEnd] = useState(true);
+  const shown = useRef(current);
 
   useEffect(() => {
     const element = ref.current;
@@ -22,6 +23,19 @@ export default function ChipStrip({ label, role = "toolbar", className, children
       observer.disconnect();
     };
   }, []);
+
+  useEffect(() => {
+    if (shown.current === current) return;
+    shown.current = current;
+    const element = ref.current;
+    const chip = element?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!element || !chip) return;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    element.scrollTo({
+      left: chip.offsetLeft - element.offsetLeft - (element.clientWidth - chip.offsetWidth) / 2,
+      behavior: still ? "auto" : "smooth",
+    });
+  }, [current]);
 
   return (
     <div
