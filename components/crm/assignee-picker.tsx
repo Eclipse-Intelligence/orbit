@@ -86,18 +86,20 @@ export default function AssigneePicker({
       open={open}
       onOpenChange={(next) => {
         if (next) {
+          if (disabled) return;
           setOpen(true);
           setHighlight(Math.max(0, (offersAgent ? withAgentAssignee(members, "") : members).findIndex((member) => member.id === value)));
         } else close();
       }}
     >
-      <PopoverTrigger asChild disabled={disabled}>
+      <PopoverTrigger asChild>
         <button
           type="button"
           aria-label={label}
           title={label}
+          aria-disabled={disabled || undefined}
           aria-busy={disabled || undefined}
-          className={cn("inline-flex max-w-full min-w-0 shrink-0 cursor-pointer items-center disabled:cursor-default disabled:opacity-60", triggerClassName)}
+          className={cn("inline-flex max-w-full min-w-0 shrink-0 cursor-pointer items-center aria-disabled:cursor-default aria-disabled:opacity-60", triggerClassName)}
         >
           {trigger}
         </button>

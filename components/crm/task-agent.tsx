@@ -217,10 +217,12 @@ export function RowAgent({ task, viewerId, completed, className }: { task: Task;
   }
   if (!rowHandable(task, viewerId, completed)) return null;
   return (
-    <Button variant="ghost" size="md" disabled={busy} onClick={() => void act(() => handTaskToAgentAction(task.id), HAND_FAILED)} className={cn("hit", className)}>
-      <OrbitAgentIcon aria-hidden className="size-3.5" />
-      Hand to Orbit Agent
-    </Button>
+    <span className={cn("inline-flex", className)}>
+      <Button variant="ghost" size="md" disabled={busy} onClick={() => void act(() => handTaskToAgentAction(task.id), HAND_FAILED)} className="hit">
+        <OrbitAgentIcon aria-hidden className="size-3.5" />
+        Hand to Orbit Agent
+      </Button>
+    </span>
   );
 }
 

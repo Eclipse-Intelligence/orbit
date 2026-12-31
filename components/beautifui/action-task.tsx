@@ -511,9 +511,9 @@ function ActionTask({
                 <TaskFields details={details} viewer={viewer} members={members} tagged={tagged} layout="row" done={completed} />
                 <TaskPrepare task={task}>
                   {(prepare) => (
-                    <div className="flex flex-wrap items-center gap-2 max-sm:pt-1">
+                    <div className="flex flex-wrap items-center gap-2 max-sm:pt-1 [@media(pointer:coarse)]:gap-y-4">
                       <TaskAskButton taskId={task.id} variant="ghost" className="max-sm:hidden" />
-                      <RowAgent task={task} viewerId={viewer.id} completed={completed} className="max-sm:basis-full max-sm:justify-start max-sm:px-0" />
+                      <RowAgent task={task} viewerId={viewer.id} completed={completed} className="max-sm:basis-full" />
                       {prepare}
                       <span className="flex-1 max-sm:hidden" />
                       <TaskSpamMenu task={task} onSpam={canChange ? onSpam : undefined} />
