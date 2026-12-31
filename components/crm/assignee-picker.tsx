@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Input } from "@/components/_ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/_ui/popover";
+import { AgentMark } from "@/components/assistant/agent-mark";
 import { ParticipantAvatar } from "@/components/docs/presence";
+import { AGENT_OPTION_DETAIL, isAgentMentionId, withAgentAssignee } from "@/lib/assistant/agent-mention";
 import { personParticipant } from "@/lib/docs/participants";
 import { cn } from "@/lib/utils";
 import CheckIcon from "@/public/assets/images/assistant/check.svg";
@@ -25,6 +27,7 @@ export default function AssigneePicker({
   disabled = false,
   align = "start",
   handOnNote = false,
+  offersAgent = false,
   triggerClassName,
 }: {
   members: AssignableMember[];
@@ -37,6 +40,7 @@ export default function AssigneePicker({
   disabled?: boolean;
   align?: "start" | "end";
   handOnNote?: boolean;
+  offersAgent?: boolean;
   triggerClassName?: string;
 }) {
   const id = useId();
@@ -44,7 +48,9 @@ export default function AssigneePicker({
   const [search, setSearch] = useState("");
   const [highlight, setHighlight] = useState(0);
   const needle = search.trim().toLowerCase();
-  const shown = needle ? members.filter((member) => member.name.toLowerCase().includes(needle)) : members;
+  const matching = needle ? members.filter((member) => member.name.toLowerCase().includes(needle)) : members;
+  const shown = offersAgent ? withAgentAssignee(matching, search) : matching;
+  const searchable = members.length > 1;
   const active = shown.length > 0 ? Math.min(highlight, shown.length - 1) : -1;
   const list = useRef<HTMLUListElement>(null);
 
@@ -64,13 +70,24 @@ export default function AssigneePicker({
     if (memberId !== value) onPick(memberId);
   }
 
+  function onKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (shown.length === 0) return;
+      setHighlight((active + (event.key === "ArrowDown" ? 1 : -1) + shown.length) % shown.length);
+    } else if (event.key === "Enter" && active >= 0) {
+      event.preventDefault();
+      choose(shown[active].id);
+    }
+  }
+
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
         if (next) {
           setOpen(true);
-          setHighlight(Math.max(0, members.findIndex((member) => member.id === value)));
+          setHighlight(Math.max(0, (offersAgent ? withAgentAssignee(members, "") : members).findIndex((member) => member.id === value)));
         } else close();
       }}
     >
@@ -86,43 +103,46 @@ export default function AssigneePicker({
         </button>
       </PopoverTrigger>
       <PopoverContent align={align} className="w-[min(17rem,calc(100vw-2rem))] p-1">
-        <div className="p-1">
-          <label htmlFor={`${id}-search`} className="sr-only">
-            Assign to
-          </label>
-          <Input
-            id={`${id}-search`}
-            role="combobox"
-            aria-expanded
-            aria-controls={`${id}-list`}
-            aria-activedescendant={active >= 0 ? `${id}-option-${active}` : undefined}
-            aria-autocomplete="list"
-            value={search}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="Assign to…"
-            onChange={(event) => {
-              setSearch(event.target.value);
-              setHighlight(0);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                if (shown.length === 0) return;
-                setHighlight((active + (event.key === "ArrowDown" ? 1 : -1) + shown.length) % shown.length);
-              } else if (event.key === "Enter" && active >= 0) {
-                event.preventDefault();
-                choose(shown[active].id);
-              }
-            }}
-            className="h-8 text-[13px]"
-          />
-        </div>
-        <ul ref={list} id={`${id}-list`} role="listbox" aria-label="Workspace members" className="flex max-h-64 flex-col overflow-y-auto">
+        {searchable && (
+          <div className="p-1">
+            <label htmlFor={`${id}-search`} className="sr-only">
+              Assign to
+            </label>
+            <Input
+              id={`${id}-search`}
+              role="combobox"
+              aria-expanded
+              aria-controls={`${id}-list`}
+              aria-activedescendant={active >= 0 ? `${id}-option-${active}` : undefined}
+              aria-autocomplete="list"
+              value={search}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="Assign to…"
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setHighlight(0);
+              }}
+              onKeyDown={onKeyDown}
+              className="h-8 text-[13px]"
+            />
+          </div>
+        )}
+        <ul
+          ref={list}
+          id={`${id}-list`}
+          role="listbox"
+          aria-label={searchable ? "Workspace members" : "Assign to"}
+          tabIndex={searchable ? undefined : 0}
+          aria-activedescendant={!searchable && active >= 0 ? `${id}-option-${active}` : undefined}
+          onKeyDown={searchable ? undefined : onKeyDown}
+          className="flex max-h-64 flex-col overflow-y-auto outline-none"
+        >
           {shown.map((member, index) => {
             const selected = member.id === value;
+            const agent = isAgentMentionId(member.id);
             return (
               <li
                 key={member.id}
@@ -138,8 +158,11 @@ export default function AssigneePicker({
                   selected && "text-foreground",
                 )}
               >
-                <MemberAvatar member={member} viewerId={viewerId} />
-                <span className="min-w-0 flex-1 truncate">{member.name}</span>
+                {agent ? <AgentMark size="md" decorative /> : <MemberAvatar member={member} viewerId={viewerId} />}
+                <span className="min-w-0 flex-1 truncate">
+                  {member.name}
+                  {agent && <span className="caption-style text-subtle block truncate">{AGENT_OPTION_DETAIL}</span>}
+                </span>
                 {selected ? (
                   <CheckIcon aria-hidden className="text-subtle size-3.5 shrink-0" />
                 ) : (

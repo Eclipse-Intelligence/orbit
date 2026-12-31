@@ -28,6 +28,10 @@ export function agentOffered(query: string) {
   return ORBIT_AGENT_NAME.toLowerCase().startsWith(typed) || "agent".startsWith(typed);
 }
 
+export function withAgentAssignee(members: { id: string; name: string }[], query: string) {
+  return agentOffered(query) ? [...members, { id: ORBIT_AGENT_MENTION_ID, name: ORBIT_AGENT_NAME }] : members;
+}
+
 export function worksFor(ownerName: string | null | undefined) {
   const first = ownerName?.trim().split(/\s+/)[0];
   return first ? `${ORBIT_AGENT_NAME} works for ${first} on this task.` : `${ORBIT_AGENT_NAME} works for the task's assignee.`;

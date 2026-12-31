@@ -14,7 +14,10 @@ import ReminderSelect from "@/components/crm/reminder-select";
 import { DurationMenu, ReminderTimePrompt, ScheduleMenu } from "@/components/crm/task-timing";
 import { isRepeating, ownsRepeat, RepeatField, runsSeries, SCOPE_LATER, SkipButton, useRepeatScope, type RepeatScope } from "@/components/crm/task-repeat";
 import { keepsSeriesOwner, scopeChange, skipsBesideRepeat, waitsForScope } from "@/lib/task-repeat-menu";
+import { AgentMark } from "@/components/assistant/agent-mark";
 import TaskLinkChips from "@/components/crm/task-link-chips";
+import { ORBIT_AGENT_MENTION_ID, isAgentMentionId } from "@/lib/assistant/agent-mention";
+import { ORBIT_AGENT_FOR } from "@/lib/assistant/task-run-labels";
 import { useDocMention } from "@/components/crm/task-doc-mention";
 import { othersSeeTask, TaskDocChips } from "@/components/crm/task-docs";
 import LinkedText from "@/components/_ui/linked-text";
@@ -806,26 +809,38 @@ function ScheduleChip({ details }: { details: TaskDetailsState }) {
   );
 }
 
-function AssigneeChip({ details, viewer, members, tagged }: { details: TaskDetailsState; viewer: Pick<Viewer, "id">; members: AssignableMember[]; tagged: string[] }) {
+export type AgentAssigning = { hasIt: boolean; busy: boolean; hand: () => void; stop: () => void };
+
+function AssigneeChip({ details, viewer, members, tagged, agent }: { details: TaskDetailsState; viewer: Pick<Viewer, "id" | "name">; members: AssignableMember[]; tagged: string[]; agent?: AgentAssigning }) {
   const task = details.task;
   const owner = members.find((member) => member.id === task.ownerId) ?? (task.ownerId ? { id: task.ownerId, name: task.ownerName ?? "Former member" } : null);
   const colleague = owner && owner.id !== viewer.id && members.some((member) => member.id === owner.id) ? owner : null;
+  const team = members.length > 1;
+  const name = agent?.hasIt ? ORBIT_AGENT_FOR : (owner?.name ?? "No one");
+
+  function pick(id: string) {
+    if (isAgentMentionId(id)) return agent?.hand();
+    if (agent?.hasIt && id === viewer.id) agent.stop();
+    if (id !== task.ownerId) void details.assign(id);
+  }
+
   return (
     <>
-      {members.length > 1 && details.canChange ? (
+      {(team || agent) && details.canChange ? (
         <AssigneePicker
-          members={members}
-          value={task.ownerId}
+          members={team ? members : [{ id: viewer.id, name: viewer.name }]}
+          value={agent?.hasIt ? ORBIT_AGENT_MENTION_ID : task.ownerId}
           viewerId={viewer.id}
           tagged={tagged}
-          onPick={(ownerId) => void details.assign(ownerId)}
-          label={`Assignee: ${owner?.name ?? "No one"}. Change`}
-          disabled={details.busy}
-          handOnNote
+          onPick={pick}
+          label={`Assignee: ${name}. Change`}
+          disabled={details.busy || agent?.busy}
+          handOnNote={team}
+          offersAgent={Boolean(agent)}
           trigger={
             <span className={cn("inline-flex items-center", TOUCH, TASK_CHIP)}>
-              <MemberAvatar member={owner} viewerId={viewer.id} size="xs" />
-              <span className="truncate">{owner?.name ?? "No one"}</span>
+              {agent?.hasIt ? <AgentMark size="xs" decorative /> : <MemberAvatar member={owner} viewerId={viewer.id} size="xs" />}
+              <span className="truncate">{name}</span>
               <ChevronDownIcon aria-hidden className="text-subtle size-3 shrink-0" />
             </span>
           }
@@ -1024,6 +1039,7 @@ export default function TaskFields({
   tagged,
   layout,
   extra,
+  agent,
   assigneeExtra,
   assigneeAfter,
   assigneeFor = null,
@@ -1033,11 +1049,12 @@ export default function TaskFields({
   onDeleted,
 }: {
   details: TaskDetailsState;
-  viewer: Pick<Viewer, "id">;
+  viewer: Pick<Viewer, "id" | "name">;
   members: AssignableMember[];
   tagged: string[];
   layout: "panel" | "row";
   extra?: ReactNode;
+  agent?: AgentAssigning;
   assigneeExtra?: ReactNode;
   assigneeAfter?: ReactNode;
   assigneeFor?: string | null;
@@ -1088,7 +1105,13 @@ export default function TaskFields({
       {extra}
       <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-2.5 max-md:grid-cols-[5.5rem_minmax(0,1fr)] [@media(pointer:coarse)]:gap-y-4">
         <Field label="Assignee">
-          {assigneeExtra ? (
+          {agent?.hasIt ? (
+            <>
+              <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} agent={agent} />
+              <span className="caption-style text-subtle">for you</span>
+              {assigneeExtra}
+            </>
+          ) : assigneeExtra ? (
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 [@media(pointer:coarse)]:gap-y-4">
               {assigneeExtra}
               {assigneeFor ? (
@@ -1108,7 +1131,7 @@ export default function TaskFields({
             </span>
           ) : (
             <>
-              <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} />
+              <AssigneeChip details={details} viewer={viewer} members={members} tagged={people} agent={agent} />
               {assigneeAfter}
             </>
           )}
