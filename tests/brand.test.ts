@@ -65,7 +65,7 @@ const macs = new Map<string, AuthenticatedCompanion>();
 async function turn(actor: UserActor) {
   if (!macs.has(actor.userId)) macs.set(actor.userId, (await pairMac(actor)).auth);
   const events: AssistantEvent[] = [];
-  await sendMessage(actor, { message: "Write to Acme", model: "claude/claude-opus-5-5", reasoning: "medium", webSearch: false }, (event) => events.push(event), {
+  await sendMessage(actor, { message: "Write to Acme", model: "claude/claude-opus-5-6", reasoning: "medium", webSearch: false }, (event) => events.push(event), {
     deadline: Date.now() + 60_000,
     detach: true,
     fetchImpl: eclipseServer,

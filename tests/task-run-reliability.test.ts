@@ -22,7 +22,7 @@ import { createUser, queryAsUser, reapplyMigrationsFrom, resetDatabase, useServe
 import { agentJob, claimJob, pairMac } from "./agent-helpers";
 
 const PROVENANCE = { operation: "test", source: "web" } as const;
-const CHAT_REQUEST = { model: "claude-opus-5-5", effort: "medium" as const, webSearch: false, system: "", tools: [] };
+const CHAT_REQUEST = { model: "claude-opus-5-6", effort: "medium" as const, webSearch: false, system: "", tools: [] };
 
 async function sql<T extends Record<string, unknown>>(text: string, values: unknown[] = []) {
   return (await getAdminPool().query<T>(text, values)).rows;
@@ -85,7 +85,7 @@ function refusal(message: string | RegExp) {
 
 async function chat(actor: UserActor, title: string) {
   const rows = await sql<{ id: string }>(
-    "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, $3, 'claude/claude-opus-5-5') returning id",
+    "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, $3, 'claude/claude-opus-5-6') returning id",
     [actor.workspaceId, actor.userId, title],
   );
   return rows[0].id;
@@ -438,14 +438,14 @@ describe("the model and web search for task runs", () => {
     return sourcesOf(await listCompanions(mark));
   }
 
-  it("uses Opus 5.5 at medium by default, whatever the last chat used, with web search on, and shows the model while working", async () => {
+  it("uses Opus 5.6 at medium by default, whatever the last chat used, with web search on, and shows the model while working", async () => {
     const chatId = await chat(mark, "Sonnet chat");
     await sql("update crm.assistant_conversations set model = 'claude/claude-sonnet-5-5', reasoning = 'high' where id = $1", [chatId]);
     await sql("insert into crm.assistant_messages (conversation_id, workspace_id, user_id, role, content) values ($1, $2, $3, 'user', 'Hello')", [chatId, mark.workspaceId, mark.userId]);
     const created = await task(mark, "Default model");
     await handTaskToAgent(mark, created.id);
     const job = await jobOf(created.id);
-    assert.equal(job.request.model, "claude-opus-5-5");
+    assert.equal(job.request.model, "claude-opus-5-6");
     assert.equal(job.request.effort, "medium");
     assert.equal(job.request.webSearch, true);
     assert.equal(job.request.checkInAfterMs, CHECK_IN_AFTER_MS);
@@ -454,7 +454,7 @@ describe("the model and web search for task runs", () => {
     assert.equal(work.job.request.webSearch, true);
     await work.open();
     const view = await taskRunView(mark, created.id);
-    assert.deepEqual([view?.state, view?.model], ["working", "Opus 5.5"]);
+    assert.deepEqual([view?.state, view?.model], ["working", "Opus 5.6"]);
     await stopTaskRun(mark, created.id);
     assert.equal(job.request.yolo, undefined);
     await saveAgentYolo(mark, true);
@@ -480,7 +480,7 @@ describe("the model and web search for task runs", () => {
     const later = await task(mark, "No ChatGPT any more");
     await assert.rejects(handTaskToAgent(mark, later.id), refusal(modelUnavailable("chatgpt/gpt-6.1-sol")));
     assert.match(modelUnavailable("chatgpt/gpt-6.1-sol"), /^Task runs use GPT-6\.1 Sol, which needs ChatGPT signed in on Orbit Agent\./);
-    await saveTaskRunModel(mark, { model: "claude/claude-opus-5-5", reasoning: "medium" }, await connected());
+    await saveTaskRunModel(mark, { model: "claude/claude-opus-5-6", reasoning: "medium" }, await connected());
   });
 });
 

@@ -215,13 +215,13 @@ describe("a refused request", () => {
 });
 
 describe("Prepare with full context", () => {
-  it("runs on Opus 5.5 with 64,000 tokens, sends everything and keeps the whole answer", async () => {
+  it("runs on Opus 5.6 with 64,000 tokens, sends everything and keeps the whole answer", async () => {
     const points = Array.from({ length: 14 }, (_, index) => long(`Point ${index}`, 900));
     const id = (await createTask(mark, { title: "Call Full Context Ltd", ownerId: mark.userId, companyId: company })).body.task.id;
     const { fetchImpl, calls } = model(() => ({ who: long("Who", 2_000), lastContact: "Call.", stage: null, openPoints: points, talkingPoints: points }));
     const prepared = await prepareTask(mark, id, { fetchImpl });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].model, "anthropic/claude-opus-5-5");
+    assert.equal(calls[0].model, "anthropic/claude-opus-5-6");
     assert.equal(calls[0].max_tokens, 64_000);
     assert.equal(calls[0].reasoning_effort, "high");
     assert.match(calls[0].messages[1].content, /Transcript ends\./);

@@ -10,7 +10,7 @@ import { readTaskRunSettings, taskRunModelFor } from "@/lib/assistant/task-run-s
 import { agentDid, personDid, recordTaskRun, recordTaskRunInDb, type TaskRunAction } from "@/lib/assistant/task-run-events";
 import { DECLINED_IN_DISCUSSION, DISCUSSION_ASK, RUN_REQUEST_LEAD } from "@/lib/assistant/task-run-guard";
 import { RUN_UPDATE_MODEL } from "@/lib/assistant/task-run-notes";
-import { PAIR_FIRST, agentProvider, assistantModel } from "@/lib/assistant/models";
+import { PAIR_FIRST, agentProvider, ranOnLabel } from "@/lib/assistant/models";
 import { taskDetailLines } from "@/lib/assistant/page-context";
 import { fenceText, messageFence } from "@/lib/assistant/untrusted";
 import { readTaskDiscussion, postTaskDiscussion } from "@/lib/chat/task-discussion";
@@ -558,7 +558,7 @@ export async function taskRunView(actor: UserActor, taskId: string): Promise<Tas
     state,
     approvals: found.cards.filter((card) => card.agent && card.status === "pending" && card.agent.kind !== "check").length,
     since: iso(found.state.task_run_at),
-    model: assistantModel(found.conversation.model)?.label ?? null,
+    model: ranOnLabel(found.conversation.model),
     line: state === "queued" ? found.line : null,
     resumes: state === "queued" && found.job?.resumes === true,
     macRunning: state === "queued" ? companions.some((companion) => companion.online) : true,
@@ -810,7 +810,7 @@ function recordOf(row: HistoryRow): TaskRunRecord {
     endedAt: iso(row.ended_at),
     outcome: row.outcome,
     error: row.outcome === "failed" ? row.error : null,
-    model: assistantModel(row.model)?.label ?? null,
+    model: ranOnLabel(row.model),
     via: row.started_via,
     summary: row.summary_id && row.summary ? { id: row.summary_id, text: row.summary } : null,
     posted: row.posted,

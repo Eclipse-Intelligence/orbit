@@ -11,6 +11,7 @@ import TemplateField from "@/components/workflows/template-field";
 import Switch from "@/components/_ui/switch";
 import {
   AI_MODELS,
+  aiModelId,
   AI_OUTPUT_TYPES,
   AT_ONCE_DEFAULT,
   AT_ONCE_MAX,
@@ -360,7 +361,7 @@ export default function StepConfig({
     case "ai":
       return (
         <div className="flex flex-col gap-3">
-          <Select id={`${step.id}-model`} label="Model" value={str(c.model) || AI_MODELS[0].id} onChange={(value) => update({ ...c, model: value })} className="sm:w-72">
+          <Select id={`${step.id}-model`} label="Model" value={aiModelId(str(c.model)) || AI_MODELS[0].id} onChange={(value) => update({ ...c, model: value })} className="sm:w-72">
             {AI_MODELS.map((model) => (
               <option key={model.id} value={model.id}>
                 {model.label}

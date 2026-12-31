@@ -446,7 +446,7 @@ describe("Eclipse MCP", () => {
     const seen: { tools: string[]; guides: string[]; system: string }[] = [];
     for (const who of [ridgeon, initech]) {
       const mac = (await pairMac(who)).auth;
-      await sendMessage(who, { message: "Hi", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000, detach: true, fetchImpl: eclipse });
+      await sendMessage(who, { message: "Hi", model: "claude/claude-opus-5-6", reasoning: "low", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000, detach: true, fetchImpl: eclipse });
       const work = await claimJob(mac);
       await work.complete();
       const tools = work.job.request.tools;

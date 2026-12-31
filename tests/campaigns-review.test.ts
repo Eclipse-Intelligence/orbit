@@ -81,7 +81,7 @@ function fakeAi(answer: (prompt: string) => Review) {
     const body = JSON.parse(String(init.body)) as { messages: { role: string; content: unknown }[] };
     const prompt = JSON.stringify(body.messages.filter((message) => message.role === "user"));
     prompts.push(prompt);
-    return Response.json({ model: "claude-opus-5-5", choices: [{ message: { content: JSON.stringify(answer(prompt)) }, finish_reason: "stop" }] });
+    return Response.json({ model: "claude-opus-5-6", choices: [{ message: { content: JSON.stringify(answer(prompt)) }, finish_reason: "stop" }] });
   }) as typeof fetch;
   return { prompts, fetchImpl };
 }

@@ -45,7 +45,7 @@ const job: CompanionJob = {
   id: "job-bg",
   conversationId: "00000000-0000-4000-8000-0000000000b9",
   sessionId: null,
-  request: { model: "claude-opus-5-5", effort: "high", webSearch: false, system: "Be Orbit.", granted: [], tools: [] },
+  request: { model: "claude-opus-5-6", effort: "high", webSearch: false, system: "Be Orbit.", granted: [], tools: [] },
 };
 
 function fakeApi(input: CompanionInput = { messages: [{ id: "m-1", text: "Fix the bee", images: [], composed: false }], through: 1, fresh: true }) {
@@ -65,7 +65,7 @@ function fakeApi(input: CompanionInput = { messages: [{ id: "m-1", text: "Fix th
 }
 
 const frame = (value: Record<string, unknown>) => ({ parent_tool_use_id: null, session_id: "s", uuid: "u", ...value }) as unknown as SDKMessage;
-const reply = (id: string, text: string) => frame({ type: "assistant", message: { id, model: "claude-opus-5-5", content: [{ type: "text", text }] } });
+const reply = (id: string, text: string) => frame({ type: "assistant", message: { id, model: "claude-opus-5-6", content: [{ type: "text", text }] } });
 const done = (answered: string[] = []) => frame({ type: "result", subtype: "success", is_error: false, result: "", usage: {}, user_message_uuids: answered, queued_turn_count: 0 });
 const changed = (tasks: Record<string, unknown>[]) => frame({ type: "system", subtype: "background_tasks_changed", tasks });
 
@@ -178,7 +178,7 @@ describe("Background work in an Orbit Agent session", () => {
           type: "assistant",
           message: {
             id: "m1",
-            model: "claude-opus-5-5",
+            model: "claude-opus-5-6",
             content: [
               { type: "tool_use", id: "b0", name: "Bash", input: { command: "npm run watch", run_in_background: true } },
               { type: "tool_use", id: "b1", name: "Bash", input: { command: "blender --background build_bee.py" } },
@@ -434,7 +434,7 @@ describe("Background work in an Orbit Agent session", () => {
     const released = new Promise<void>((resolve) => (release = resolve));
     const { sdk } = fakeSdk(async function* (prompt) {
       await prompt.next();
-      yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "rm -rf build && make" } }] } });
+      yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-6", content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "rm -rf build && make" } }] } });
       serve = true;
       await released;
       yield frame({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "b1", content: "Built" }] } });
@@ -491,7 +491,7 @@ describe("Background work in an Orbit Agent session", () => {
     const { sdk, seen } = fakeSdk(
       async function* (prompt) {
         await prompt.next();
-        yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "rm -rf build && make" } }] } });
+        yield frame({ type: "assistant", message: { id: "m1", model: "claude-opus-5-6", content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "rm -rf build && make" } }] } });
         serve = true;
         const canUseTool = seen.options?.canUseTool as (name: string, input: Record<string, unknown>, options: Record<string, unknown>) => Promise<unknown>;
         await canUseTool("Bash", { command: "rm -rf build && make" }, { toolUseID: "b1", signal: new AbortController().signal, suggestions: [] });
@@ -585,7 +585,7 @@ describe("Background work in Orbit", () => {
 
   async function chat(title: string) {
     const created = await getAdminPool().query<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, $3, 'claude/claude-opus-5-5') returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, $3, 'claude/claude-opus-5-6') returning id",
       [owner.workspaceId, owner.userId, title],
     );
     return created.rows[0].id;
@@ -697,7 +697,7 @@ describe("Background work in Orbit", () => {
     const { auth } = await pairMac(person, "Old Mac");
     await getAdminPool().query("update crm.ai_companions set version = '2.8.0' where id = $1", [auth.companionId]);
     const created = await getAdminPool().query<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Old', 'claude/claude-opus-5-5') returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Old', 'claude/claude-opus-5-6') returning id",
       [person.workspaceId, person.userId],
     );
     const work = await runningJob({ ...auth, version: "2.8.0" }, created.rows[0].id);

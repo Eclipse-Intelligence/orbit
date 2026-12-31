@@ -96,7 +96,7 @@ const job = (overrides: Partial<CompanionJob> = {}): CompanionJob => ({
   conversationId: "00000000-0000-4000-8000-000000000001",
   sessionId: null,
   request: {
-    model: "claude-opus-5-5",
+    model: "claude-opus-5-6",
     effort: "high",
     webSearch: false,
     system: "",
@@ -259,7 +259,7 @@ describe("Orbit Agent's own plumbing", () => {
   it("saves a command's output as a step where it was produced, so it reads in order with the text around it", async () => {
     const texts = (posts: CompanionPost[]) => posts.flatMap((post) => (post.kind === "step" && post.text ? [post.text] : []));
     const sdk = fakeSdk(async function* () {
-      yield frame({ type: "assistant", message: { id: "a1", model: "claude-opus-5-5", content: [{ type: "text", text: "Caught up." }] } });
+      yield frame({ type: "assistant", message: { id: "a1", model: "claude-opus-5-6", content: [{ type: "text", text: "Caught up." }] } });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Caught up.", usage: {} });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Total cost: $0.12", usage: {} });
     });
@@ -277,7 +277,7 @@ describe("Orbit Agent's own plumbing", () => {
 
     const wrote = fakeSdk(async function* () {
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Total cost: $0.12", usage: {} });
-      yield frame({ type: "assistant", message: { id: "a2", model: "claude-opus-5-5", content: [{ type: "text", text: "Answer." }] } });
+      yield frame({ type: "assistant", message: { id: "a2", model: "claude-opus-5-6", content: [{ type: "text", text: "Answer." }] } });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Answer.", usage: {} });
     });
     const second = fakeApi({
@@ -295,7 +295,7 @@ describe("Orbit Agent's own plumbing", () => {
     assert.ok(keys[0].includes(job().id), "an output's step key belongs to its job, so another job's output never replaces it");
 
     const plain = fakeSdk(async function* () {
-      yield frame({ type: "assistant", message: { id: "a3", model: "claude-opus-5-5", content: [{ type: "text", text: "Answer." }] } });
+      yield frame({ type: "assistant", message: { id: "a3", model: "claude-opus-5-6", content: [{ type: "text", text: "Answer." }] } });
       yield frame({ type: "result", subtype: "success", is_error: false, result: "Answer.", usage: {} });
     });
     const third = fakeApi();
@@ -448,7 +448,7 @@ describe("Orbit Agent jobs and chats on the server", () => {
 
   async function chat(title = "Review") {
     const created = await getAdminPool().query<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, $3, 'claude/claude-opus-5-5') returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, $3, 'claude/claude-opus-5-6') returning id",
       [owner.workspaceId, owner.userId, title],
     );
     return created.rows[0].id;
@@ -508,7 +508,7 @@ describe("Orbit Agent jobs and chats on the server", () => {
     assert.deepEqual(lease.rows[0], { turn_runner: null, turn_until: null });
 
     const events: AssistantEvent[] = [];
-    await sendMessage(owner, { conversationId, message: "After stop", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, (event) => events.push(event), {
+    await sendMessage(owner, { conversationId, message: "After stop", model: "claude/claude-opus-5-6", reasoning: "low", webSearch: false }, (event) => events.push(event), {
       deadline: Date.now() + 60_000,
       detach: true,
     });
@@ -522,7 +522,7 @@ describe("Orbit Agent jobs and chats on the server", () => {
     await say(conversationId, "user", "Stop me straight away");
     await stopConversation(owner, conversationId);
     const events: AssistantEvent[] = [];
-    await sendMessage(owner, { conversationId, message: "Carried in", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false, steer: true }, (event) => events.push(event), {
+    await sendMessage(owner, { conversationId, message: "Carried in", model: "claude/claude-opus-5-6", reasoning: "low", webSearch: false, steer: true }, (event) => events.push(event), {
       deadline: Date.now() + 60_000,
       detach: true,
     });
@@ -530,7 +530,7 @@ describe("Orbit Agent jobs and chats on the server", () => {
     assert.equal(before.rowCount, 0, "a steer saved after Stop starts nothing");
 
     await getAdminPool().query("update crm.assistant_conversations set stopped_at = now() + interval '1 second' where id = $1", [conversationId]);
-    await sendMessage(owner, { conversationId, message: "Stopped in the gap", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, () => undefined, {
+    await sendMessage(owner, { conversationId, message: "Stopped in the gap", model: "claude/claude-opus-5-6", reasoning: "low", webSearch: false }, () => undefined, {
       deadline: Date.now() + 60_000,
       detach: true,
     });
@@ -538,7 +538,7 @@ describe("Orbit Agent jobs and chats on the server", () => {
     assert.equal(gap.rowCount, 0, "a Stop that lands after the message is saved and before the turn starts is honoured");
 
     await getAdminPool().query("update crm.assistant_conversations set stopped_at = now() - interval '1 minute' where id = $1", [conversationId]);
-    await sendMessage(owner, { conversationId, message: "Next one", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, () => undefined, {
+    await sendMessage(owner, { conversationId, message: "Next one", model: "claude/claude-opus-5-6", reasoning: "low", webSearch: false }, () => undefined, {
       deadline: Date.now() + 60_000,
       detach: true,
     });
@@ -551,7 +551,7 @@ describe("Orbit Agent jobs and chats on the server", () => {
     const conversationId = await chat("Stop before queue");
     await say(conversationId, "user", "Queue me");
     await getAdminPool().query("update crm.assistant_conversations set stopped_at = now() + interval '1 second' where id = $1", [conversationId]);
-    const request = { model: "claude-opus-5-5", effort: "low" as const, webSearch: false, system: "", tools: [] };
+    const request = { model: "claude-opus-5-6", effort: "low" as const, webSearch: false, system: "", tools: [] };
     await assert.rejects(enqueueCompanionJob(owner, conversationId, request), StoppedConversation);
     assert.equal((await getAdminPool().query("select 1 from crm.ai_companion_jobs where conversation_id = $1", [conversationId])).rowCount, 0);
     await getAdminPool().query("update crm.assistant_conversations set stopped_at = now() - interval '1 minute' where id = $1", [conversationId]);
@@ -593,7 +593,7 @@ describe("Orbit Agent jobs and chats on the server", () => {
     const conversationId = await chat("Lost claim");
     await say(conversationId, "user", "Are you there?");
     const queued = await getAdminPool().query<{ id: string }>(
-      `insert into crm.ai_companion_jobs (workspace_id, user_id, conversation_id, request) values ($1, $2, $3, '{"model":"claude-opus-5-5","effort":"low","webSearch":false,"system":"","tools":[]}'::jsonb) returning id`,
+      `insert into crm.ai_companion_jobs (workspace_id, user_id, conversation_id, request) values ($1, $2, $3, '{"model":"claude-opus-5-6","effort":"low","webSearch":false,"system":"","tools":[]}'::jsonb) returning id`,
       [owner.workspaceId, owner.userId, conversationId],
     );
     const lost = await nextCompanionJob(auth, 0);

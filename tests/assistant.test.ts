@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { RETIRED_MODEL, answerCard, chatDefaults, decideActions, getConversation, lastChatSettings, listConversations, MESSAGE_MAX, openBrief, resumeConversation, sendMessage, type AssistantEvent } from "@/lib/assistant/chat";
-import { ASSISTANT_MODELS, DEFAULT_MODEL, availableModels, settingsFor, startingSettings } from "@/lib/assistant/models";
+import { ASSISTANT_MODELS, DEFAULT_MODEL, agentProvider, assistantModel, availableModels, ranOnLabel, settingsFor, startingSettings } from "@/lib/assistant/models";
 import { ECLIPSE_CONTEXT, ECLIPSE_IDEAL_CUSTOMER, ECLIPSE_WEBSITE } from "./eclipse-brand";
 import { stablePrompt, systemPrompt, turnContext } from "@/lib/assistant/prompt";
 import { londonTime, runTool, toolJson } from "@/lib/assistant/tools";
@@ -158,7 +158,7 @@ describe("assistant conversations", () => {
     ]);
     assert.deepEqual(turn.events.map((event) => event.type), ["conversation", "user", "done"]);
     const request = turn.work.job.request;
-    assert.deepEqual([request.model, request.effort, request.webSearch], ["claude-opus-5-5", "high", false]);
+    assert.deepEqual([request.model, request.effort, request.webSearch], ["claude-opus-5-6", "high", false]);
     assert.match(turn.results.call_1.content, /Call Hank/);
 
     const saved = await getConversation(owner, turn.conversationId);
@@ -354,7 +354,7 @@ describe("assistant conversations", () => {
     assert.equal((await listTasks(owner, { query: "Legacy task" })).data.length, 0);
   });
 
-  it("moves a chat on one of Orbit's old models to Opus 5.5 on the next message, and catches the session up over an old find_tools call", async () => {
+  it("moves a chat on one of Orbit's old models to Opus 5.6 on the next message, and catches the session up over an old find_tools call", async () => {
     const conversationId = await oldChat("claude-sonnet-5-5", [
       { role: "user", content: "Show me proposals" },
       { role: "assistant", content: "", tool_calls: [{ id: "call_find", type: "function", function: { name: "find_tools", arguments: JSON.stringify({ domains: ["proposals"] }) } }] },
@@ -364,8 +364,8 @@ describe("assistant conversations", () => {
     const before = await getConversation(owner, conversationId);
     assert.deepEqual(before.messages[1].tools.map((tool) => tool.label), ["Loading tools"]);
     const turn = await chatTurn(owner, mac, { conversationId, message: "Carry on", model: "claude-sonnet-5-5" }, [{ text: "Carrying on." }]);
-    assert.equal(turn.work.job.request.model, "claude-opus-5-5");
-    assert.equal((await getConversation(owner, conversationId)).conversation.model, "claude/claude-opus-5-5");
+    assert.equal(turn.work.job.request.model, "claude-opus-5-6");
+    assert.equal((await getConversation(owner, conversationId)).conversation.model, "claude/claude-opus-5-6");
     assert.equal(turn.input.fresh, true);
     const caughtUp = turn.input.messages.at(-1)!.text;
     assert.match(caughtUp, /<tool_call id="call_find" name="find_tools">/);
@@ -387,20 +387,29 @@ describe("assistant conversations", () => {
   });
 
   it("falls back to supported account models and reasoning levels", () => {
-    assert.deepEqual(settingsFor("made-up", "max"), { model: "claude/claude-opus-5-5", reasoning: "max" });
-    assert.deepEqual(settingsFor("claude-sonnet-5-5", "high"), { model: "claude/claude-opus-5-5", reasoning: "high" });
+    assert.deepEqual(settingsFor("made-up", "max"), { model: "claude/claude-opus-5-6", reasoning: "max" });
+    assert.deepEqual(settingsFor("claude-sonnet-5-5", "high"), { model: "claude/claude-opus-5-6", reasoning: "high" });
     assert.deepEqual(settingsFor("chatgpt/gpt-6.1-sol", "max"), { model: "chatgpt/gpt-6.1-sol", reasoning: "xhigh" });
     assert.deepEqual(settingsFor("chatgpt/gpt-6-astra", "nonsense"), { model: "chatgpt/gpt-6-astra", reasoning: "medium" });
     assert.ok(ASSISTANT_MODELS.every((model) => model.source === "claude" || model.source === "chatgpt"));
   });
 
+  it("moves anything saved on Opus 5.5 to Opus 5.6 at the same reasoning, and stops offering it", () => {
+    const old = "claude/claude-opus-5-5";
+    assert.ok(!ASSISTANT_MODELS.some((model) => model.id === old));
+    assert.deepEqual(settingsFor(old, "xhigh", ["claude"]), { model: "claude/claude-opus-5-6", reasoning: "xhigh" });
+    assert.deepEqual(startingSettings([{ model: old, reasoning: "high" }], ["claude"]), { model: "claude/claude-opus-5-6", reasoning: "high" });
+    assert.deepEqual([assistantModel(old)?.apiModel, agentProvider(old)], ["claude-opus-5-6", "claude"]);
+    assert.deepEqual([ranOnLabel(old), ranOnLabel("claude/claude-opus-5-6"), ranOnLabel("made-up")], ["Opus 5.5", "Opus 5.6", null]);
+  });
+
   it("only offers models from connected accounts, and picks one that is when the default isn't", () => {
     assert.deepEqual(availableModels([]), []);
-    assert.ok(availableModels(["claude"]).some((model) => model.id === "claude/claude-opus-5-5"));
+    assert.ok(availableModels(["claude"]).some((model) => model.id === "claude/claude-opus-5-6"));
     assert.ok(!availableModels(["claude"]).some((model) => model.source === "chatgpt"));
-    assert.deepEqual(settingsFor("chatgpt/gpt-6.1-sol", "high", ["claude"]), { model: "claude/claude-opus-5-5", reasoning: "high" });
-    assert.deepEqual(settingsFor("claude/claude-opus-5-5", "high", ["chatgpt"]), { model: "chatgpt/gpt-6.3-astra", reasoning: "high" });
-    assert.deepEqual(settingsFor("claude/claude-opus-5-5", "high", []), { model: "claude/claude-opus-5-5", reasoning: "high" });
+    assert.deepEqual(settingsFor("chatgpt/gpt-6.1-sol", "high", ["claude"]), { model: "claude/claude-opus-5-6", reasoning: "high" });
+    assert.deepEqual(settingsFor("claude/claude-opus-5-6", "high", ["chatgpt"]), { model: "chatgpt/gpt-6.3-astra", reasoning: "high" });
+    assert.deepEqual(settingsFor("claude/claude-opus-5-6", "high", []), { model: "claude/claude-opus-5-6", reasoning: "high" });
   });
 
   it("starts new chats on the model and reasoning of the person's last chat", async () => {
@@ -425,7 +434,7 @@ describe("assistant conversations", () => {
       return id;
     }
     await chat("chatgpt/gpt-6-astra", "low", ["user", "assistant"], 60);
-    await chat("claude/claude-opus-5-5", "high", ["user", "assistant"], 30);
+    await chat("claude/claude-opus-5-6", "high", ["user", "assistant"], 30);
     await chat("claude/claude-sonnet-5-5", "medium", ["assistant"], 10);
     const emailed = await chat("claude/claude-fable-5-1", "medium", ["user", "assistant"], 5);
     const mailbox = (await admin.query<{ id: string }>(
@@ -439,7 +448,7 @@ describe("assistant conversations", () => {
       emailed,
     ]);
 
-    assert.deepEqual(await lastChatSettings(starter), { model: "claude/claude-opus-5-5", reasoning: "high" });
+    assert.deepEqual(await lastChatSettings(starter), { model: "claude/claude-opus-5-6", reasoning: "high" });
     const theirs = (await admin.query<{ id: string }>(
       "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, 'Theirs', 'chatgpt/gpt-6-luna', 'low', false) returning id",
       [owner.workspaceId, owner.userId],
@@ -449,7 +458,7 @@ describe("assistant conversations", () => {
       owner.workspaceId,
       owner.userId,
     ]);
-    assert.deepEqual(await lastChatSettings(starter), { model: "claude/claude-opus-5-5", reasoning: "high" });
+    assert.deepEqual(await lastChatSettings(starter), { model: "claude/claude-opus-5-6", reasoning: "high" });
     assert.deepEqual(await lastChatSettings(owner), { model: "chatgpt/gpt-6-luna", reasoning: "low" });
     const disconnected = await chatDefaults(starter);
     assert.deepEqual([disconnected.connected, disconnected.paired], [[], false]);
@@ -458,22 +467,22 @@ describe("assistant conversations", () => {
     await admin.query("insert into crm.ai_companions (workspace_id, user_id, name, token_hash) values ($1, $2, 'Mac', 'starter-hash')", [starter.workspaceId, starter.userId]);
     const paired = await chatDefaults(starter);
     assert.deepEqual([paired.connected, paired.paired], [["claude"], true]);
-    assert.deepEqual(paired.settings, { model: "claude/claude-opus-5-5", reasoning: "high" });
+    assert.deepEqual(paired.settings, { model: "claude/claude-opus-5-6", reasoning: "high" });
 
-    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-5", reasoning: "high" }, { model: "chatgpt/gpt-6-astra", reasoning: "low" }], []), { model: DEFAULT_MODEL, reasoning: "medium" });
-    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-5", reasoning: "high" }, { model: "chatgpt/gpt-6-astra", reasoning: "low" }], ["chatgpt"]), {
+    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-6", reasoning: "high" }, { model: "chatgpt/gpt-6-astra", reasoning: "low" }], []), { model: DEFAULT_MODEL, reasoning: "medium" });
+    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-6", reasoning: "high" }, { model: "chatgpt/gpt-6-astra", reasoning: "low" }], ["chatgpt"]), {
       model: "chatgpt/gpt-6-astra",
       reasoning: "low",
     });
     assert.deepEqual(startingSettings([null, { model: "made-up" }], []), { model: DEFAULT_MODEL, reasoning: "medium" });
-    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-5", reasoning: "max" }], ["claude"]), { model: "claude/claude-opus-5-5", reasoning: "max" });
+    assert.deepEqual(startingSettings([{ model: "claude/claude-opus-5-6", reasoning: "max" }], ["claude"]), { model: "claude/claude-opus-5-6", reasoning: "max" });
 
     const brief = (await admin.query<{ id: string }>(
       "insert into crm.daily_briefs (workspace_id, user_id, day, body) values ($1, $2, current_date, 'Morning.') returning id",
       [starter.workspaceId, starter.userId],
     )).rows[0].id;
     const opened = await openBrief(starter, brief, { webSearch: false });
-    assert.equal(opened.conversation.model, "claude/claude-opus-5-5");
+    assert.equal(opened.conversation.model, "claude/claude-opus-5-6");
     assert.equal(opened.conversation.reasoning, "high");
   });
 });

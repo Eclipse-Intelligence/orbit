@@ -271,6 +271,9 @@ describe("Orbit Agent getting around", () => {
     assert.equal(runs[0].via, "panel");
     assert.equal(runs[0].summary?.text, "Pilot went well. Pricing is open.");
     assert.equal(runs[0].posted, false);
+    assert.equal(runs[0].model, "Opus 5.6");
+    await sql("update crm.task_run_history set model = 'claude/claude-opus-5-5' where job_id = $1", [work.job.id]);
+    assert.equal((await taskRunHistory(mark, created.id))[0].model, "Opus 5.5", "a past run keeps the model it ran on");
     for (const person of [priya, sam, ada, outsider]) {
       assert.deepEqual(await taskRunHistory(person, created.id).catch(() => []), []);
       assert.equal((await queryAsUser(person.userId, "select job_id from crm.task_run_history where task_id = $1", [created.id])).length, 0);

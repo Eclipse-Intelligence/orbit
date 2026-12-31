@@ -377,7 +377,7 @@ describe("what the model reads and writes", () => {
     await saveBrandProfile(owner, { website: "", whatYouSell: "Fractional COO work.", whoItsFor: "", tone: "Short." }, { operation: "test", source: "test" });
     const { prompts } = await run();
     const [{ system, user, model: used, max_tokens }] = prompts;
-    assert.deepEqual([used, max_tokens], ["anthropic/claude-opus-5-5", 64_000]);
+    assert.deepEqual([used, max_tokens], ["anthropic/claude-opus-5-6", 64_000]);
     assert.ok(user.includes(long));
     assert.equal(user.split("START").length, 2, "the call is there once");
     assert.ok(user.indexOf("## The call or meeting this is about") < user.indexOf("## People"));

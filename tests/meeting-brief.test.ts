@@ -230,7 +230,7 @@ describe("what gets a brief", () => {
 });
 
 describe("what a brief says", () => {
-  it("runs on Opus 5.5 with everything, and keeps only what its sources hold", async () => {
+  it("runs on Opus 5.6 with everything, and keeps only what its sources hold", async () => {
     const id = await event();
     await createProof(mark, { client: "Alder Dental", result: "Whole desk using it within a month", permission: "named" }, { source: "ui", operation: "create_proof" });
     await createProof(mark, { client: "Secret Surgery", description: "A surgery in Leeds", result: "Halved missed calls", permission: "described" }, { source: "ui", operation: "create_proof" });
@@ -263,7 +263,7 @@ describe("what a brief says", () => {
     });
     const view = await prepareMeetingBrief(mark, id, { fetchImpl });
     assert.equal(prompts.length, 1);
-    assert.deepEqual([prompts[0].model, prompts[0].max_tokens, prompts[0].reasoning_effort], ["anthropic/claude-opus-5-5", 64_000, "high"]);
+    assert.deepEqual([prompts[0].model, prompts[0].max_tokens, prompts[0].reasoning_effort], ["anthropic/claude-opus-5-6", 64_000, "high"]);
     const brief = view.brief!.content;
     assert.equal(brief.summary, "Sarah wants a smaller first phase.");
     assert.deepEqual(brief.people.map((person) => [person.name, person.role, person.firstMeeting, person.note?.text ?? null]), [

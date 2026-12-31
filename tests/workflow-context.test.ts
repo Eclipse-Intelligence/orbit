@@ -11,7 +11,7 @@ import { setTaskPrepareSettings } from "@/lib/crm/task-prepare";
 import { createTask } from "@/lib/crm/tasks";
 import type { UserActor, WorkspaceRole } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
-import { pinnedModel, type WorkflowDefinition } from "@/lib/workflows/definition";
+import { AI_MODELS, aiModelId, pinnedModel, type WorkflowDefinition } from "@/lib/workflows/definition";
 import { LONG_TICK_MS, runWorkflowTick } from "@/lib/workflows/engine";
 import { retryWhenUnavailable, runRecordSections } from "@/lib/workflows/record-context";
 import { CrmError } from "@/lib/crm/errors";
@@ -229,8 +229,15 @@ describe("workflow models", () => {
   it("always go to Anthropic itself, whichever model the step picks", () => {
     assert.equal(pinnedModel(""), "anthropic/claude-haiku-5-5");
     assert.equal(pinnedModel("claude-sonnet-5-5"), "anthropic/claude-sonnet-5-5");
-    assert.equal(pinnedModel("claude-opus-5-5"), "anthropic/claude-opus-5-5");
-    assert.equal(pinnedModel("anthropic/claude-opus-5-5"), "anthropic/claude-opus-5-5");
+    assert.equal(pinnedModel("claude-opus-5-6"), "anthropic/claude-opus-5-6");
+    assert.equal(pinnedModel("anthropic/claude-opus-5-6"), "anthropic/claude-opus-5-6");
+  });
+
+  it("move a step saved on Opus 5.5 to Opus 5.6", () => {
+    assert.equal(pinnedModel("claude-opus-5-5"), "anthropic/claude-opus-5-6");
+    assert.ok(!AI_MODELS.some((model) => String(model.id) === "claude-opus-5-5"));
+    assert.ok(AI_MODELS.some((model) => model.id === aiModelId("claude-opus-5-5")));
+    assert.equal(aiModelId(""), "");
   });
 });
 
