@@ -86,6 +86,8 @@ function fakeServices(options: { inboxTaken?: boolean } = {}) {
         const bytes = objects.get(`${object[1]}/${decodeURIComponent(object[2])}`);
         return bytes ? new Response(Buffer.from(bytes)) : Response.json({ message: "Object not found" }, { status: 404 });
       }
+      const signed = url.match(/\/storage\/v1\/object\/sign\/((?:email-attachments|knowledge)\/.+)$/);
+      if (signed && method === "POST" && objects.has(decodeURIComponent(signed[1]))) return Response.json({ signedURL: `/object/sign/${signed[1]}?token=test` });
       const bucket = url.match(/\/storage\/v1\/object\/(email-attachments|knowledge)$/);
       if (bucket && method === "DELETE") return Response.json([]);
       unexpected.push(`${method} ${url}`);
@@ -1843,7 +1845,7 @@ describe("the email approval policy", () => {
         continue;
       }
       assert.equal(plan.files.map((file) => file.text).join(""), body);
-      assert.ok(plan.files.every((file) => file.text.length <= CONTENT_LIMIT && !/[\uD800-\uDBFF]$/.test(file.text)));
+      assert.ok(plan.files.every((file) => file.text.length < CONTENT_LIMIT && !/[\uD800-\uDBFF]$/.test(file.text)));
       for (const file of plan.files) assert.ok(message.includes(file.name));
       if (plan.inline) assert.ok(message.startsWith(`${plan.inline}\n\n[Orbit note:`));
       if (body.includes("[Forwarded material starts.")) assert.ok(body.endsWith("[Forwarded material ends.]"));

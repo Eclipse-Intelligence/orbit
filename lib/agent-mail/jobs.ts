@@ -477,6 +477,8 @@ async function importAttachments(actor: UserActor, mailbox: AgentMailboxRow, row
   return { files, skipped };
 }
 
+const EMAIL_PART_MAX = CONTENT_LIMIT - 1;
+
 function pieces(text: string, size: number) {
   const out: string[] = [];
   let start = 0;
@@ -496,7 +498,7 @@ export function planEmail(text: string): EmailPlan {
   if (body.length + NOTE_ROOM <= MESSAGE_MAX) return { inline: body, files: [], characters: body.length };
   const start = forwardStart(text);
   const own = (start === null ? text : text.slice(0, start)).trim();
-  const parts = pieces(body, CONTENT_LIMIT);
+  const parts = pieces(body, EMAIL_PART_MAX);
   const names = parts.length === 1 ? [EMAIL_FILE] : parts.map((_, index) => `email-${index + 1}.txt`);
   return { inline: own.length + NOTE_ROOM <= MESSAGE_MAX ? own : "", files: parts.map((part, index) => ({ name: names[index], text: part })), characters: body.length };
 }
