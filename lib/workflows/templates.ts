@@ -105,7 +105,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
           type: "ai",
           label: "Suggest the next step",
           config: {
-            model: "claude-opus-5-5",
+            model: "claude-opus-5-6",
             context: true,
             prompt:
               `I've just completed this task: {{task.title}}\nIts notes: {{task.notes}}\nIts opportunity: {{task.opportunityName}}\nWho it is with: {{contact.name}} at {{company.name}}\n\nOpen tasks on the same records:\n{{task.openTasks}}\n\n${NEXT_STEP_INSTRUCTION}`,
@@ -237,7 +237,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
           type: "ai",
           label: "Review the campaign",
           config: {
-            model: "claude-opus-5-5",
+            model: "claude-opus-5-6",
             webSearch: false,
             context: false,
             prompt: CAMPAIGN_REVIEW_PROMPT,

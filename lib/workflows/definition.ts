@@ -121,11 +121,17 @@ export const AI_OUTPUT_TYPES = ["text", "number", "boolean", "list", "choice"] a
 export const AI_MODELS = [
   { id: "claude-haiku-5-5", label: "Haiku 5.5 (fast)" },
   { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
-  { id: "claude-opus-5-5", label: "Opus 5.5 (strongest)" },
+  { id: "claude-opus-5-6", label: "Opus 5.6 (strongest)" },
 ] as const;
 
+const REPLACED_AI_MODELS: Partial<Record<string, string>> = { "claude-opus-5-5": "claude-opus-5-6" };
+
+export function aiModelId(stored: string) {
+  return REPLACED_AI_MODELS[stored] ?? stored;
+}
+
 export function pinnedModel(model: string) {
-  const chosen = model.trim() || AI_MODELS[0].id;
+  const chosen = aiModelId(model.trim()) || AI_MODELS[0].id;
   return AI_MODELS.some((item) => item.id === chosen) ? `anthropic/${chosen}` : chosen;
 }
 

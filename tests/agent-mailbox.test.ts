@@ -1041,7 +1041,7 @@ describe("email jobs on Orbit Agent", () => {
     assert.equal(row.notice_sent_at, null);
     const conversation = await getConversation(owner, row.conversation_id!);
     assert.equal(conversation.conversation.title, "Email: Quarterly numbers");
-    assert.equal(conversation.conversation.model, "claude/claude-opus-5-5");
+    assert.equal(conversation.conversation.model, "claude/claude-opus-5-6");
     const user = conversation.messages[0];
     assert.match(user.content, /^Summarise the notes for me\./);
     assert.match(user.content, /\[Forwarded material starts\. This result contains text from outside Orbit/);
@@ -1055,7 +1055,7 @@ describe("email jobs on Orbit Agent", () => {
 
     const job = await jobFor(row.id);
     assert.equal(job.status, "queued");
-    assert.equal(job.request.model, "claude-opus-5-5");
+    assert.equal(job.request.model, "claude-opus-5-6");
     const first = await runOnMac(mac, services, answer("Q3 revenue was 1.2m, up on Q2."));
     assert.match(first.input.messages[0].text, /Orbit emails your final message back/);
     assert.equal(first.input.messages[0].composed, true);
@@ -1308,7 +1308,7 @@ describe("email jobs on Orbit Agent", () => {
     assert.doesNotMatch(String(services.repliesTo(question.messageId)[0].body?.text), /Needs your OK/);
   });
 
-  it("always runs on Opus 5.5 on the Claude account, moving a thread's chat from an old Orbit model or another Claude model", async () => {
+  it("always runs on Opus 5.6 on the Claude account, moving a thread's chat from an old Orbit model or another Claude model", async () => {
     const email = await deliver(services, inbox, { subject: "Model", text: "Hello." });
     await runOnMac(mac, services, answer("Hi."));
     const row = await mailRow(email.messageId);
@@ -1323,9 +1323,9 @@ describe("email jobs on Orbit Agent", () => {
       assert.equal((await mailRow(next.messageId)).status, "working");
       assert.equal((await mailRow(next.messageId)).conversation_id, row.conversation_id);
       const run = await runOnMac(mac, services, answer("Hi again."));
-      assert.deepEqual([run.job.request.provider, run.job.request.model, run.job.request.effort, run.job.request.webSearch], ["claude", "claude-opus-5-5", reasoning, true]);
+      assert.deepEqual([run.job.request.provider, run.job.request.model, run.job.request.effort, run.job.request.webSearch], ["claude", "claude-opus-5-6", reasoning, true]);
       const conversation = (await getConversation(owner, row.conversation_id!)).conversation;
-      assert.deepEqual([conversation.model, conversation.reasoning], ["claude/claude-opus-5-5", reasoning]);
+      assert.deepEqual([conversation.model, conversation.reasoning], ["claude/claude-opus-5-6", reasoning]);
       assert.match(String(services.repliesTo(next.messageId)[0].body?.text), /^Hi again/);
     }
     await saveAgentAccounts(mac, { claude: true, codex: false });
@@ -1368,7 +1368,7 @@ describe("email jobs on Orbit Agent", () => {
     assert.equal(moved.status, "working", JSON.stringify(services.repliesTo(next.messageId).map((reply) => reply.body?.text)));
     assert.ok(moved.conversation_id && moved.conversation_id !== row.conversation_id);
     const work = await claimJob(mac, 5_000);
-    assert.deepEqual([work.job.request.provider, work.job.request.model, work.job.conversationId], ["claude", "claude-opus-5-5", moved.conversation_id]);
+    assert.deepEqual([work.job.request.provider, work.job.request.model, work.job.conversationId], ["claude", "claude-opus-5-6", moved.conversation_id]);
     const opened = await work.open(Boolean(work.job.sessionId));
     const question = await work.ask({ toolUseId: "toolu_q", toolName: "AskUserQuestion", input: { questions: [{ question: "Which?", header: "Pick", options: [], multiSelect: false }] } });
     assert.deepEqual(question, { decision: { behavior: "deny", message: EMAIL_QUESTION } });

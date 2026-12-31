@@ -26,7 +26,6 @@ export const ASSISTANT_MODELS: AssistantModel[] = [
   account("claude", "claude-fable-5-2", "Fable 5.2", REASONING_LEVELS),
   account("claude", "claude-fable-5-1", "Fable 5.1", REASONING_LEVELS),
   account("claude", "claude-opus-5-6", "Opus 5.6", REASONING_LEVELS),
-  account("claude", "claude-opus-5-5", "Opus 5.5", REASONING_LEVELS),
   account("claude", "claude-sonnet-5-6", "Sonnet 5.6", REASONING_LEVELS),
   account("claude", "claude-sonnet-5-5", "Sonnet 5.5", REASONING_LEVELS),
   account("claude", "claude-haiku-5-5", "Haiku 5.5", REASONING_LEVELS),
@@ -37,7 +36,9 @@ export const ASSISTANT_MODELS: AssistantModel[] = [
   account("chatgpt", "gpt-6-luna", "GPT-6 Luna", CODEX_LEVELS),
 ];
 
-export const DEFAULT_MODEL = "claude/claude-opus-5-5";
+const REPLACED_MODELS: readonly { id: string; label: string; by: string }[] = [{ id: "claude/claude-opus-5-5", label: "Opus 5.5", by: "claude/claude-opus-5-6" }];
+
+export const DEFAULT_MODEL = "claude/claude-opus-5-6";
 export const DEFAULT_REASONING: ReasoningLevel = "medium";
 
 export const PAIR_FIRST = "Pair your Mac in Settings › Connections to use your Claude or ChatGPT account.";
@@ -51,7 +52,12 @@ export const REASONING_LABELS: Record<ReasoningLevel, string> = {
 };
 
 export function assistantModel(id: unknown) {
-  return ASSISTANT_MODELS.find((model) => model.id === id) ?? null;
+  const current = REPLACED_MODELS.find((model) => model.id === id)?.by ?? id;
+  return ASSISTANT_MODELS.find((model) => model.id === current) ?? null;
+}
+
+export function ranOnLabel(id: unknown) {
+  return REPLACED_MODELS.find((model) => model.id === id)?.label ?? assistantModel(id)?.label ?? null;
 }
 
 export type AgentProvider = "claude" | "codex";

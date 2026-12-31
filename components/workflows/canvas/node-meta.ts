@@ -1,5 +1,5 @@
 import type { ComponentType, SVGProps } from "react";
-import { AI_MODELS, CAMPAIGN_EVENT_LABELS, EMAIL_KIND_LABELS, LINKEDIN_ACTION_LABELS, loopAtOnce, PROPOSAL_EVENT_LABELS, STEP_LABELS, TRIGGER_LABELS, type StepType, type Trigger, type WorkflowNode } from "@/lib/workflows/definition";
+import { AI_MODELS, aiModelId, CAMPAIGN_EVENT_LABELS, EMAIL_KIND_LABELS, LINKEDIN_ACTION_LABELS, loopAtOnce, PROPOSAL_EVENT_LABELS, STEP_LABELS, TRIGGER_LABELS, type StepType, type Trigger, type WorkflowNode } from "@/lib/workflows/definition";
 import type { Condition } from "@/lib/workflows/variables";
 import SparkleIcon from "@/public/assets/images/assistant/sparkle.svg";
 import GlobeIcon from "@/public/assets/images/assistant/globe.svg";
@@ -121,7 +121,7 @@ export function nodeSummary(node: WorkflowNode) {
   const c = node.config;
   switch (node.type) {
     case "ai": {
-      const model = AI_MODELS.find((item) => item.id === c.model)?.label.split(" (")[0] ?? "AI";
+      const model = AI_MODELS.find((item) => item.id === aiModelId(text(c.model)))?.label.split(" (")[0] ?? "AI";
       const prompt = short(plain(text(c.prompt)), 40);
       const label = c.webSearch === true ? `${model} with web` : model;
       return prompt ? `${label}: ${prompt}` : "Write a prompt";

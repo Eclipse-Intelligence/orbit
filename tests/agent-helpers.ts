@@ -133,7 +133,7 @@ export function conversationOf(events: AssistantEvent[]) {
 
 export async function chatTurn(actor: UserActor, auth: AuthenticatedCompanion, input: ChatInput, steps: ScriptStep[], options: { fetchImpl?: typeof fetch } = {}) {
   const events: AssistantEvent[] = [];
-  await sendMessage(actor, { model: "claude/claude-opus-5-5", reasoning: "medium", webSearch: false, ...input }, (event) => events.push(event), {
+  await sendMessage(actor, { model: "claude/claude-opus-5-6", reasoning: "medium", webSearch: false, ...input }, (event) => events.push(event), {
     deadline: Date.now() + 60_000,
     detach: true,
     fetchImpl: options.fetchImpl,

@@ -1236,7 +1236,7 @@ describe("ChatGPT chats on Orbit Agent", () => {
     assert.equal(resumed.requests.find((request) => request.method === "turn/start")!.params.model, "gpt-6.1-terra");
 
     await assert.rejects(
-      sendMessage(owner, { conversationId, message: "Switch", model: "claude/claude-opus-5-5", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 30_000 }),
+      sendMessage(owner, { conversationId, message: "Switch", model: "claude/claude-opus-5-6", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 30_000 }),
       /This chat uses ChatGPT\. Start a new chat to use Claude\./,
     );
   });
@@ -1305,7 +1305,7 @@ describe("ChatGPT chats on Orbit Agent", () => {
   });
 
   it("keeps a Claude chat on Claude", async () => {
-    const turn = sendMessage(owner, { message: "Hello", model: "claude/claude-opus-5-5", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000 });
+    const turn = sendMessage(owner, { message: "Hello", model: "claude/claude-opus-5-6", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000 });
     const job = await claim();
     assert.equal(job.request.provider, "claude");
     await finishCompanionJob(auth, job.id, { model: null, usage: null, sources: [], cutOff: false, reply: "Hi." });
@@ -1570,7 +1570,7 @@ describe("ChatGPT chats on Orbit Agent", () => {
   });
 
   it("keeps a chat's provider from what it ran on", async () => {
-    const turn = sendMessage(owner, { message: "Hello Claude", model: "claude/claude-opus-5-5", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000 });
+    const turn = sendMessage(owner, { message: "Hello Claude", model: "claude/claude-opus-5-6", reasoning: "high", webSearch: false }, () => undefined, { deadline: Date.now() + 60_000 });
     const job = await claim();
     const input = await companionInput(auth, job.id, false);
     await applyCompanionPosts(auth, job.id, [{ seq: 1, kind: "session", sessionId: "claude-session-1", through: input.through }]);

@@ -538,10 +538,10 @@ describe("handing a task to Orbit Agent", () => {
     await stopTaskRun(mark, created.id);
 
     const chat = await sql<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat', 'claude/claude-opus-5-5') returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat', 'claude/claude-opus-5-6') returning id",
       [mark.workspaceId, mark.userId],
     );
-    await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-5", effort: "medium", webSearch: false, system: "", tools: [] });
+    await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-6", effort: "medium", webSearch: false, system: "", tools: [] });
     const chatWork = await claimJob(auth);
     const asked = await chatWork.ask({ toolUseId: "tick-chat", toolName: "mcp__orbit__update_task_checklist", input: { taskId: other.id, action: "tick", itemId: otherItem.id } });
     assert.equal(asked.decision, null, "in a chat a tick is a card");
@@ -604,10 +604,10 @@ describe("old Orbit Agents and the queue", () => {
     assert.equal(await nextCompanionJob(old, 0), null);
     assert.equal((await jobOf(created.id)).status, "queued");
     const chat = await sql<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat', 'claude/claude-opus-5-5') returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat', 'claude/claude-opus-5-6') returning id",
       [mark.workspaceId, mark.userId],
     );
-    await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-5", effort: "medium", webSearch: false, system: "", tools: [] });
+    await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-6", effort: "medium", webSearch: false, system: "", tools: [] });
     const claimed = await nextCompanionJob(old, 0);
     assert.equal(claimed?.conversationId, chat[0].id);
     await sql("update crm.ai_companions set version = '2.2.1' where id = $1", [auth.companionId]);
@@ -626,10 +626,10 @@ describe("old Orbit Agents and the queue", () => {
     const run = await nextCompanionJob(auth, 5_000);
     assert.equal(run?.taskRun, true);
     const chat = await sql<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Side chat', 'claude/claude-opus-5-5') returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Side chat', 'claude/claude-opus-5-6') returning id",
       [mark.workspaceId, mark.userId],
     );
-    await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-5", effort: "medium", webSearch: false, system: "", tools: [] });
+    await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-6", effort: "medium", webSearch: false, system: "", tools: [] });
     const claimed = await nextCompanionJob(auth, 5_000);
     assert.equal(claimed?.conversationId, chat[0].id);
     assert.equal((await jobOf(created.id)).status, "running");
@@ -644,7 +644,7 @@ describe("old Orbit Agents and the queue", () => {
     await sql("update crm.assistant_conversations set model = 'openai/gpt-4o', agent_provider = 'codex', agent_session_id = 'old-thread' where id = $1", [job.conversation_id]);
     await handTaskToAgent(mark, created.id);
     const row = (await sql<{ model: string; agent_provider: string | null; agent_session_id: string | null }>("select model, agent_provider, agent_session_id from crm.assistant_conversations where id = $1", [job.conversation_id]))[0];
-    assert.equal(row.model, "claude/claude-opus-5-5");
+    assert.equal(row.model, "claude/claude-opus-5-6");
     assert.equal(row.agent_provider, null);
     assert.equal(row.agent_session_id, null);
     assert.equal((await jobOf(created.id)).status, "queued");
@@ -664,10 +664,10 @@ describe("old Orbit Agents and the queue", () => {
     await handTaskToAgent(mark, created.id);
     const job = await jobOf(created.id);
     const chat = await sql<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat 2', 'claude/claude-opus-5-5') returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat 2', 'claude/claude-opus-5-6') returning id",
       [mark.workspaceId, mark.userId],
     );
-    const chatJob = await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-5", effort: "medium", webSearch: false, system: "", tools: [] });
+    const chatJob = await enqueueCompanionJob(mark, chat[0].id, { model: "claude-opus-5-6", effort: "medium", webSearch: false, system: "", tools: [] });
     await sql("update crm.ai_companion_jobs set created_at = now() - interval '21 minutes' where id = any($1::uuid[])", [[job.id, chatJob]]);
     await expireStaleJobs(mark);
     assert.equal((await jobOf(created.id)).status, "queued");
@@ -929,7 +929,7 @@ describe("keeping a run to the task panel, the task and the rules", () => {
 
   it("still keeps a chat job alive while an answered card waits to reach the Mac", async () => {
     const chat = await sql<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat', 'claude/claude-opus-5-5') returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model) values ($1, $2, 'Chat', 'claude/claude-opus-5-6') returning id",
       [mark.workspaceId, mark.userId],
     );
     const work = await runningJob(auth, chat[0].id);

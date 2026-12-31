@@ -29,7 +29,7 @@ import { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX } from "@/lib/agent-mail/limits";
 
 export { EMAIL_ROUNDS_MAX, THREAD_ROUNDS_MAX };
 export const REPLY_ATTEMPTS = 3;
-export const EMAIL_MODEL = "claude/claude-opus-5-5";
+export const EMAIL_MODEL = "claude/claude-opus-5-6";
 export const OFFLINE_NOTICE = "Got it. Orbit Agent isn't running on your Mac, so I'll start as soon as it is.";
 export const CONFIRM_PROMPT = "Reply yes to go ahead, or tell me what to change.";
 export const ROUNDS_NOTE = `I stop after ${EMAIL_ROUNDS_MAX} rounds per email. The rest need your OK.`;

@@ -340,7 +340,7 @@ describe("what the model reads", () => {
     await updateOpportunity(owner, lost, { status: "lost" });
     await createActivity(owner, { type: "note", title: "Earlier", body: "They use two CRMs.", companyId: call.company, occurredAt: new Date(Date.now() - 90 * DAY).toISOString() });
     const [{ system, user, model: used, max_tokens, reasoning_effort }] = (await run()).prompts;
-    assert.deepEqual([used, max_tokens, reasoning_effort], ["anthropic/claude-opus-5-5", 64_000, "high"]);
+    assert.deepEqual([used, max_tokens, reasoning_effort], ["anthropic/claude-opus-5-6", 64_000, "high"]);
     assert.ok(user.includes(long));
     const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(call.at);
     assert.ok(user.includes(`on ${day} (${dayKeyIn(call.at)})`));

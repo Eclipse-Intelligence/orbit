@@ -66,7 +66,7 @@ async function newChat(actor: UserActor, message: string) {
   const admin = getAdminPool();
   const id = (
     await admin.query<{ id: string }>(
-      "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, $3, 'claude/claude-opus-5-5', 'low', false) returning id",
+      "insert into crm.assistant_conversations (workspace_id, user_id, title, model, reasoning, web_search) values ($1, $2, $3, 'claude/claude-opus-5-6', 'low', false) returning id",
       [actor.workspaceId, actor.userId, message],
     )
   ).rows[0].id;
@@ -192,7 +192,7 @@ describe("assistant safety and limits", () => {
 
   it("saves a failed turn as a reply so the conversation still makes sense", async () => {
     const events: AssistantEvent[] = [];
-    await sendMessage(owner, { message: "Hello again", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, (event) => events.push(event), { deadline: Date.now() + 60_000, detach: true });
+    await sendMessage(owner, { message: "Hello again", model: "claude/claude-opus-5-6", reasoning: "low", webSearch: false }, (event) => events.push(event), { deadline: Date.now() + 60_000, detach: true });
     const work = await claimJob(mac);
     await failCompanionJob(mac, work.job.id, "Claude Code stopped");
     const saved = await getConversation(owner, conversationOf(events));
@@ -247,7 +247,7 @@ describe("assistant safety and limits", () => {
 
   it("tells the user when Orbit Agent never got to a queued question", async () => {
     const conversationId = await newChat(owner, "Queued question");
-    const request = { model: "claude-opus-5-5", effort: "low", webSearch: false, system: "", tools: [] };
+    const request = { model: "claude-opus-5-6", effort: "low", webSearch: false, system: "", tools: [] };
     await getAdminPool().query(
       "insert into crm.ai_companion_jobs (workspace_id, user_id, conversation_id, request, created_at) values ($1, $2, $3, $4::jsonb, now() - interval '25 minutes')",
       [owner.workspaceId, owner.userId, conversationId, JSON.stringify(request)],
@@ -264,7 +264,7 @@ describe("assistant safety and limits", () => {
   it("stops on the server when the user presses Stop", async () => {
     const events: AssistantEvent[] = [];
     const started = Date.now();
-    const turn = sendMessage(owner, { message: "Take your time", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, (event) => events.push(event), { deadline: Date.now() + 120_000 });
+    const turn = sendMessage(owner, { message: "Take your time", model: "claude/claude-opus-5-6", reasoning: "low", webSearch: false }, (event) => events.push(event), { deadline: Date.now() + 120_000 });
     const work = await claimJob(mac);
     await work.open(false);
     await stopConversation(owner, work.job.conversationId);
@@ -278,7 +278,7 @@ describe("assistant safety and limits", () => {
 
   it("marks an approved action that never finished as failed so the chat can move on", async () => {
     const conversationId = await newChat(owner, "Hello there");
-    const job = await enqueueCompanionJob(owner, conversationId, { model: "claude-opus-5-5", effort: "low", webSearch: false, system: "", tools: [] } as Parameters<typeof enqueueCompanionJob>[2]);
+    const job = await enqueueCompanionJob(owner, conversationId, { model: "claude-opus-5-6", effort: "low", webSearch: false, system: "", tools: [] } as Parameters<typeof enqueueCompanionJob>[2]);
     const call = { id: "call_stuck", type: "function", function: { name: "create_task", arguments: '{"title":"Stuck"}' } };
     const action = {
       id: "call_stuck",
@@ -367,7 +367,7 @@ describe("assistant safety and limits", () => {
     const done = await chatTurn(owner, mac, { message: "Short one", reasoning: "low" }, [{ text: "Done." }]);
     assert.equal((await getConversation(owner, done.conversationId)).working, null);
 
-    await sendMessage(owner, { conversationId: done.conversationId, message: "Long one", model: "claude/claude-opus-5-5", reasoning: "low", webSearch: false }, () => undefined, {
+    await sendMessage(owner, { conversationId: done.conversationId, message: "Long one", model: "claude/claude-opus-5-6", reasoning: "low", webSearch: false }, () => undefined, {
       deadline: Date.now() + 60_000,
       detach: true,
     });
