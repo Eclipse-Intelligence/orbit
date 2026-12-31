@@ -32,6 +32,7 @@ export function proposalForAgent(detail: DocumentDetail) {
   return {
     ...detail,
     preview: undefined,
+    wording: (detail.status === "draft" || !detail.version ? detail.preview : detail.version.content).doc,
     settings: { ...detail.settings, logo: detail.settings.logo ? "set" : null },
     signatures: detail.signatures.map((signature) => ({ ...signature, signatureImage: signature.signatureImage ? "drawn" : null })),
     version: detail.version ? { number: detail.version.number, hash: detail.version.hash } : null,

@@ -1,23 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/_ui/dialog";
 import { Input } from "@/components/_ui/input";
 import { recordSelectClass } from "@/components/crm/record-form";
-import { searchCompaniesAction } from "@/app/(crm)/actions";
-import { createProposalAction, proposalOptionsAction } from "@/app/(crm)/proposals/actions";
-import type { Product, Template } from "@/lib/proposals/catalogue";
-import { BILLING_LABELS, formatMoney, KIND_LABELS, totalLabel, totalsOf, type Currency } from "@/lib/proposals/model";
+import { createProposalAction } from "@/app/(crm)/proposals/actions";
+import { useRecipient, type CompanyOption } from "@/components/proposals/use-recipient";
+import type { Product } from "@/lib/proposals/catalogue";
+import { BILLING_LABELS, formatMoney, totalLabel, totalsOf, type Currency } from "@/lib/proposals/model";
 import { reloadIfStaleDeploy } from "@/lib/stale-deploy";
 import { cn } from "@/lib/utils";
-
-type ContactOption = { id: string; name: string; email: string | null; jobTitle: string | null };
-
-function sameName(name: string, text: string) {
-  return name.trim().toLowerCase() === text.trim().toLowerCase();
-}
 
 export default function CreateProposalDialog({
   open,
@@ -27,7 +21,7 @@ export default function CreateProposalDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  company?: { id: string; name: string } | null;
+  company?: CompanyOption | null;
   contactId?: string | null;
 }) {
   return (
@@ -37,87 +31,20 @@ export default function CreateProposalDialog({
   );
 }
 
-function CreateForm({ company: preset, contactId, onClose }: { company: { id: string; name: string } | null; contactId: string | null; onClose: () => void }) {
+function CreateForm({ company: preset, contactId, onClose }: { company: CompanyOption | null; contactId: string | null; onClose: () => void }) {
   const router = useRouter();
-  const [company, setCompany] = useState(preset);
-  const [query, setQuery] = useState("");
-  const [search, setSearch] = useState<{ text: string; rows: { id: string; name: string }[] }>({ text: "", rows: [] });
-  const [templates, setTemplates] = useState<Template[] | null>(null);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [contactOptions, setContactOptions] = useState<{ companyId: string | null; list: ContactOption[] }>({ companyId: null, list: [] });
-  const [contact, setContact] = useState(contactId ?? "");
+  const { company, query, setQuery, results, chooseCompany, pickFromSearch, contacts, loading, contact, setContact, person, templates, products, blocker, error, setError } =
+    useRecipient(preset, contactId);
   const [templateId, setTemplateId] = useState("");
   const [currency, setCurrency] = useState<Currency>("GBP");
   const [chosen, setChosen] = useState<Record<string, number>>({});
   const [title, setTitle] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    let live = true;
-    void proposalOptionsAction(company?.id ?? null).then((result) => {
-      if (!live) return;
-      if (result.error || !result.data) {
-        setTemplates([]);
-        setError(result.error ?? "Couldn't load templates.");
-        return;
-      }
-      setTemplates(result.data.templates);
-      setProducts(result.data.products);
-      setContactOptions({ companyId: company?.id ?? null, list: result.data.contacts });
-      setTemplateId((current) => current || result.data!.templates[0]?.id || "");
-      setContact((current) => (current && result.data!.contacts.some((item) => item.id === current) ? current : (result.data!.contacts[0]?.id ?? "")));
-    }, (problem: unknown) => {
-      if (!live) return;
-      setTemplates([]);
-      if (!reloadIfStaleDeploy(problem)) setError("Couldn't load templates. Try again.");
-    });
-    return () => {
-      live = false;
-    };
-  }, [company?.id]);
-
-  useEffect(() => {
-    const text = query.trim();
-    if (company || text.length < 2) return;
-    let live = true;
-    const timer = window.setTimeout(() => {
-      void searchCompaniesAction(text).then((rows) => {
-        if (!live) return;
-        const found = rows.map((row) => ({ id: row.id, name: row.name }));
-        if (found.length === 1 && sameName(found[0].name, text)) {
-          setCompany(found[0]);
-          setContact("");
-          setContactOptions({ companyId: null, list: [] });
-        } else setSearch({ text, rows: found });
-      });
-    }, 200);
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [query, company]);
-
-  const results = search.rows;
-  const contacts = company && contactOptions.companyId === company.id ? contactOptions.list : [];
-  const loadingContacts = Boolean(company) && contactOptions.companyId !== company?.id;
-  const person = contacts.some((item) => item.id === contact) ? contact : "";
-  const template = templates?.find((item) => item.id === templateId) ?? null;
+  const offered = templates?.filter((item) => item.kind === "proposal") ?? null;
+  const template = offered?.find((item) => item.id === templateId) ?? offered?.[0] ?? null;
   const priceIn = (product: Product, money: Currency) => (money === "GBP" ? product.priceGbp : product.priceUsd);
   const priceOf = (product: Product) => priceIn(product, currency);
-
-  function chooseCompany(next: { id: string; name: string } | null) {
-    setCompany(next);
-    setContact("");
-    setContactOptions({ companyId: null, list: [] });
-  }
-
-  function pickFromSearch() {
-    const text = query.trim();
-    if (search.text !== text) return;
-    const match = search.rows.find((row) => sameName(row.name, text)) ?? search.rows[0];
-    if (match) chooseCompany(match);
-  }
 
   function changeCurrency(next: Currency) {
     setCurrency(next);
@@ -135,15 +62,6 @@ function CreateForm({ company: preset, contactId, onClose }: { company: { id: st
     .filter((product) => chosen[product.id])
     .map((product) => ({ productId: product.id, name: product.name, description: "", billing: product.billing, unitPrice: priceOf(product) ?? 0, quantity: chosen[product.id] }));
   const total = totalLabel(totalsOf(items), currency);
-  const blocker = !company
-    ? "Choose a company."
-    : !templates || loadingContacts
-      ? null
-      : contacts.length === 0
-        ? `Add a contact at ${company.name} first.`
-        : !person
-          ? "Choose a contact."
-          : null;
 
   async function create() {
     if (!company || !person || !template) return;
@@ -228,7 +146,7 @@ function CreateForm({ company: preset, contactId, onClose }: { company: { id: st
               Contact
             </label>
             {contacts.length === 0 ? (
-              <p className="caption-style text-subtle">{templates && !loadingContacts ? "No contacts" : "Loading…"}</p>
+              <p className="caption-style text-subtle">{loading ? "Loading…" : "No contacts"}</p>
             ) : (
               <select id="proposal-contact" value={contact} onChange={(event) => setContact(event.target.value)} className={recordSelectClass}>
                 {contacts.map((item) => (
@@ -245,27 +163,24 @@ function CreateForm({ company: preset, contactId, onClose }: { company: { id: st
 
         <fieldset className="flex flex-col gap-2">
           <legend className="caption-style text-subtle pb-1.5">Template</legend>
-          {templates && templates.length === 0 && <p className="caption-style text-subtle">No active templates. Activate one in Templates.</p>}
+          {offered && offered.length === 0 && <p className="caption-style text-subtle">No active templates. Activate one in Templates.</p>}
           <div className="grid gap-2 sm:grid-cols-2">
-            {(templates ?? []).map((item) => (
+            {(offered ?? []).map((item) => (
               <label
                 key={item.id}
                 className={cn(
                   "border-line-strong has-[:focus-visible]:ring-ring/60 flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-[14px] has-[:focus-visible]:ring-2",
-                  templateId === item.id && "border-primary bg-[var(--tag-purple-bg)]",
+                  template?.id === item.id && "border-primary bg-[var(--tag-purple-bg)]",
                 )}
               >
-                <input type="radio" name="proposal-template" className="sr-only" checked={templateId === item.id} onChange={() => setTemplateId(item.id)} />
+                <input type="radio" name="proposal-template" className="sr-only" checked={template?.id === item.id} onChange={() => setTemplateId(item.id)} />
                 <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                {!item.name.toLowerCase().includes(KIND_LABELS[item.kind].toLowerCase()) && (
-                  <span className="caption-style text-subtle">{KIND_LABELS[item.kind]}</span>
-                )}
               </label>
             ))}
           </div>
         </fieldset>
 
-        {template?.kind === "proposal" && (
+        {template && (
           <fieldset className="flex flex-col gap-2">
             <legend className="sr-only">Products</legend>
             <div className="flex items-center justify-between gap-3">
@@ -325,7 +240,7 @@ function CreateForm({ company: preset, contactId, onClose }: { company: { id: st
             id="proposal-title"
             value={title}
             maxLength={200}
-            placeholder={template?.kind === "nda" ? `NDA with ${company?.name ?? "the company"}` : `Proposal for ${company?.name ?? "the company"}`}
+            placeholder={`Proposal for ${company?.name ?? "the company"}`}
             onChange={(event) => setTitle(event.target.value)}
           />
         </div>

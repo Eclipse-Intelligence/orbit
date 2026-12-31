@@ -65,7 +65,7 @@ export async function searchMentions(user: UserActor, query: string): Promise<Me
       kind: "proposal" as const,
       id: proposal.id,
       name: proposal.title,
-      detail: [proposal.kind === "nda" ? KIND_LABELS.nda : null, proposal.companyName, STATUS_LABELS[proposal.status]].filter(Boolean).join(" · "),
+      detail: [proposal.kind === "proposal" ? null : KIND_LABELS[proposal.kind], proposal.companyName, STATUS_LABELS[proposal.status]].filter(Boolean).join(" · "),
     })),
   ];
   return [...ranked(people, text).slice(0, PEOPLE_LIMIT), ...ranked(records, text)];

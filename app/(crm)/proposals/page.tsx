@@ -14,7 +14,7 @@ export default async function ProposalsPage({ searchParams }: { searchParams: Pr
   const params = await searchParams;
   const tab = params.tab === "templates" || params.tab === "products" ? params.tab : "proposals";
   const [documents, templates, archived, products] = await Promise.all([
-    tab === "proposals" ? listDocuments(user) : Promise.resolve([]),
+    tab === "proposals" ? listDocuments(user, { kinds: ["proposal"] }) : Promise.resolve([]),
     tab === "templates" ? listTemplates(user) : Promise.resolve([]),
     tab === "templates" ? listTemplates(user, { status: "archived" }) : Promise.resolve([]),
     tab === "products" ? listProducts(user, { includeArchived: true }) : Promise.resolve([]),

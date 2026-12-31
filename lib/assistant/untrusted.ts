@@ -20,6 +20,8 @@ const TEXT_KEYS = new Set([
   "text",
   "body",
   "content",
+  "wording",
+  "placeholders",
   "snippet",
   "summary",
   "description",

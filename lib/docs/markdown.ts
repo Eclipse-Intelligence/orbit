@@ -165,6 +165,18 @@ function maskComments(content: string) {
   return blankRanges(content, ranges);
 }
 
+export function withoutComments(value: string) {
+  let output = "";
+  let last = 0;
+  for (let open = value.indexOf("<!--"); open >= 0; open = value.indexOf("<!--", last)) {
+    const close = value.indexOf("-->", open + 4);
+    if (close < 0) break;
+    output += value.slice(last, open);
+    last = close + 3;
+  }
+  return last === 0 ? value : output + value.slice(last);
+}
+
 export function maskCode(content: string) {
   return maskComments(maskInlineCode(maskIndentedCode(maskFences(content))));
 }

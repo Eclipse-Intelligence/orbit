@@ -821,9 +821,27 @@ html[data-sidebar-resizing] * {
 .note-surface .note-editor {
   --note-text: #e3e5ea;
   --note-violet: #8b7bff;
+  --note-ink: 255 255 255;
+  --note-code-block: rgb(0 0 0 / 0.25);
   font-size: 16px;
   line-height: 1.7;
   color: var(--note-text);
+}
+
+.paper .note-surface .note-editor {
+  --note-text: #2b2b31;
+  --note-ink: 0 0 0;
+  --note-code-block: rgb(0 0 0 / 0.035);
+  --chip: var(--foreground);
+}
+
+.paper .note-surface .note-editor .cm-content {
+  padding: 0;
+}
+
+.paper .note-surface .note-editor .cm-line.note-task-done {
+  color: inherit;
+  text-decoration: none;
 }
 
 .note-surface .note-editor.cm-focused {
@@ -922,7 +940,7 @@ html[data-sidebar-resizing] * {
 
 .note-surface .note-editor .note-code {
   color: var(--chip);
-  background: rgb(255 255 255 / 0.07);
+  background: rgb(var(--note-ink) / 0.07);
   border-radius: 5px;
   padding: 1px 5px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -934,11 +952,11 @@ html[data-sidebar-resizing] * {
   font-size: 13.5px;
   line-height: 1.65;
   color: var(--soft);
-  background: rgb(0 0 0 / 0.25);
+  background: var(--note-code-block);
   padding: 0 1rem;
   box-shadow:
-    inset 1px 0 0 rgb(255 255 255 / 0.05),
-    inset -1px 0 0 rgb(255 255 255 / 0.05);
+    inset 1px 0 0 rgb(var(--note-ink) / 0.05),
+    inset -1px 0 0 rgb(var(--note-ink) / 0.05);
 }
 
 .note-surface .note-editor .cm-line.note-codeblock-start {
@@ -948,9 +966,9 @@ html[data-sidebar-resizing] * {
   border-top: 0.4rem solid transparent;
   background-clip: padding-box;
   box-shadow:
-    inset 1px 0 0 rgb(255 255 255 / 0.05),
-    inset -1px 0 0 rgb(255 255 255 / 0.05),
-    inset 0 1px 0 rgb(255 255 255 / 0.05);
+    inset 1px 0 0 rgb(var(--note-ink) / 0.05),
+    inset -1px 0 0 rgb(var(--note-ink) / 0.05),
+    inset 0 1px 0 rgb(var(--note-ink) / 0.05);
 }
 
 .note-surface .note-editor .cm-line.note-codeblock-end {
@@ -960,9 +978,9 @@ html[data-sidebar-resizing] * {
   border-bottom: 0.4rem solid transparent;
   background-clip: padding-box;
   box-shadow:
-    inset 1px 0 0 rgb(255 255 255 / 0.05),
-    inset -1px 0 0 rgb(255 255 255 / 0.05),
-    inset 0 -1px 0 rgb(255 255 255 / 0.05);
+    inset 1px 0 0 rgb(var(--note-ink) / 0.05),
+    inset -1px 0 0 rgb(var(--note-ink) / 0.05),
+    inset 0 -1px 0 rgb(var(--note-ink) / 0.05);
 }
 
 .note-surface .note-editor .cm-line.note-fence {
@@ -991,7 +1009,7 @@ html[data-sidebar-resizing] * {
   overflow-x: auto;
   overscroll-behavior-x: contain;
   border-radius: 10px;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.09);
+  box-shadow: inset 0 0 0 1px rgb(var(--note-ink) / 0.09);
   scrollbar-width: thin;
 }
 
@@ -1013,17 +1031,17 @@ html[data-sidebar-resizing] * {
   overflow-wrap: normal;
   word-break: normal;
   box-shadow:
-    inset -1px 0 0 rgb(255 255 255 / 0.07),
-    inset 0 -1px 0 rgb(255 255 255 / 0.07);
+    inset -1px 0 0 rgb(var(--note-ink) / 0.07),
+    inset 0 -1px 0 rgb(var(--note-ink) / 0.07);
 }
 
 .note-surface .note-editor .note-table th:last-child,
 .note-surface .note-editor .note-table td:last-child {
-  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.07);
+  box-shadow: inset 0 -1px 0 rgb(var(--note-ink) / 0.07);
 }
 
 .note-surface .note-editor .note-table tbody tr:last-child td {
-  box-shadow: inset -1px 0 0 rgb(255 255 255 / 0.07);
+  box-shadow: inset -1px 0 0 rgb(var(--note-ink) / 0.07);
 }
 
 .note-surface .note-editor .note-table tbody tr:last-child td:last-child {
@@ -1033,7 +1051,7 @@ html[data-sidebar-resizing] * {
 .note-surface .note-editor .note-table th {
   color: var(--foreground);
   font-weight: 600;
-  background: rgb(255 255 255 / 0.035);
+  background: rgb(var(--note-ink) / 0.035);
 }
 
 .note-surface .note-editor .note-table .is-center {
@@ -1078,7 +1096,7 @@ html[data-sidebar-resizing] * {
 
 .note-surface .note-editor .cm-line.note-hr {
   min-height: 1.7em;
-  background: linear-gradient(transparent calc(50% - 0.5px), rgb(255 255 255 / 0.09) calc(50% - 0.5px), rgb(255 255 255 / 0.09) calc(50% + 0.5px), transparent calc(50% + 0.5px));
+  background: linear-gradient(transparent calc(50% - 0.5px), rgb(var(--note-ink) / 0.09) calc(50% - 0.5px), rgb(var(--note-ink) / 0.09) calc(50% + 0.5px), transparent calc(50% + 0.5px));
 }
 
 .note-surface .note-editor .cm-line.note-li,
@@ -1210,7 +1228,7 @@ html[data-sidebar-resizing] * {
 .note-surface .note-editor .note-link {
   color: var(--foreground);
   text-decoration: underline;
-  text-decoration-color: rgb(255 255 255 / 0.3);
+  text-decoration-color: rgb(var(--note-ink) / 0.3);
   text-underline-offset: 3.5px;
   cursor: pointer;
 }
@@ -1237,7 +1255,7 @@ html[data-sidebar-resizing] * {
 
 .note-surface .note-editor .note-tag {
   color: var(--soft);
-  background: rgb(255 255 255 / 0.06);
+  background: rgb(var(--note-ink) / 0.06);
   border-radius: 5px;
   padding: 1px 5px;
   font-size: 15px;

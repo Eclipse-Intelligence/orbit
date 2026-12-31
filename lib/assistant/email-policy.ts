@@ -125,6 +125,7 @@ export const EMAIL_POLICY: Record<string, EmailRule> = {
   create_workflow: "auto",
   tag_records: "auto",
   create_proposal: "auto",
+  create_agreement: "auto",
   create_proposal_template: "auto",
   add_proposal_image: "auto",
 };

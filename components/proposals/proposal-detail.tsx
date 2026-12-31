@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
@@ -18,13 +19,32 @@ import {
   changeProposalAction,
   countersignAction,
   proposalOptionsAction,
+  readProposalAction,
   saveProposalAction,
   sendProposalAction,
 } from "@/app/(crm)/proposals/actions";
 import { companyHref, contactHref } from "@/lib/crm/hrefs";
+import { editedLabel } from "@/lib/docs/format";
+import { pageHref } from "@/lib/docs/routes";
 import type { Product } from "@/lib/proposals/catalogue";
-import type { DocumentDetail } from "@/lib/proposals/documents";
-import { BILLING_LABELS, BUSINESS_NAME_FIELD, formatMoney, KIND_LABELS, longDate, readingLabel, readingTotals, senderCompany, totalsOf, type Block, type Currency, type Item } from "@/lib/proposals/model";
+import type { DocumentDetail, SourceDoc } from "@/lib/proposals/documents";
+import {
+  BILLING_LABELS,
+  BUSINESS_NAME_FIELD,
+  EMAIL_NOUNS,
+  formatMoney,
+  KIND_LABELS,
+  KIND_NOUNS,
+  longDate,
+  readingLabel,
+  readingTotals,
+  senderCompany,
+  totalsOf,
+  WORKSPACE_READS,
+  type Block,
+  type Currency,
+  type Item,
+} from "@/lib/proposals/model";
 import { reloadIfStaleDeploy } from "@/lib/stale-deploy";
 import { cn } from "@/lib/utils";
 import HoldButton from "@/components/_ui/hold-button";
@@ -33,6 +53,10 @@ import CopyButton from "@/components/_ui/copy-button";
 import { inputClass } from "@/components/_ui/field-styles";
 import { signatureFont } from "@/components/proposals/signature-font";
 import SignaturePad, { type SignatureMode } from "@/components/proposals/signature-pad";
+import DocIcon from "@/public/assets/images/docs/doc.svg";
+import LockIcon from "@/public/assets/images/docs/lock.svg";
+
+const AgreementWording = dynamic(() => import("@/components/proposals/agreement-wording"));
 
 const EVENT_LABELS: Record<string, string> = {
   created: "Created",
@@ -52,6 +76,10 @@ const EVENT_LABELS: Record<string, string> = {
   step_reopened: "Unticked a step",
   steps_emailed: "Emailed the next steps",
 };
+
+const UNREADABLE_DOC = "You can't open this doc";
+const DELETED_DOC = "This doc was deleted";
+const DOC_UNREAD = "Couldn't load the doc. Try again.";
 
 const TITLED: Record<string, string> = { document_opened: "Opened", step_done: "Ticked off", step_reopened: "Unticked" };
 
@@ -94,13 +122,41 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
   const [signing, setSigning] = useState(false);
   const [view, setView] = useState<"details" | "preview">("details");
   const draft = doc.status === "draft";
-  const noun = doc.kind === "nda" ? "NDA" : "proposal";
+  const agreement = doc.kind === "agreement";
+  const noun = KIND_NOUNS[doc.kind];
   const tag = statusTag(doc.status);
   const content = draft || !doc.version ? doc.preview : doc.version.content;
   const reading = Object.entries(readingTotals(doc.events)).sort((a, b) => b[1] - a[1]);
 
   useEffect(() => {
-    if (!draft) return;
+    if (!draft || !agreement) return;
+    let live = true;
+    const read = () =>
+      void readProposalAction(doc.id).then(
+        (result) => {
+          if (!live) return;
+          if (!result.data) {
+            setMessage({ text: result.error ?? DOC_UNREAD, tone: "alert" });
+            return;
+          }
+          const next = result.data;
+          setDoc((current) => (current.status === "draft" ? next : current));
+          setMessage((current) => (current?.text === DOC_UNREAD ? null : current));
+        },
+        (problem: unknown) => {
+          if (live && !reloadIfStaleDeploy(problem)) setMessage({ text: DOC_UNREAD, tone: "alert" });
+        },
+      );
+    read();
+    window.addEventListener("focus", read);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", read);
+    };
+  }, [draft, agreement, doc.id]);
+
+  useEffect(() => {
+    if (!draft || agreement) return;
     let live = true;
     void proposalOptionsAction(null).then(
       (result) => {
@@ -115,7 +171,7 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
     return () => {
       live = false;
     };
-  }, [draft]);
+  }, [draft, agreement]);
 
   function edit<T>(setter: (value: T) => void) {
     return (value: T) => {
@@ -159,12 +215,12 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
   }
 
   async function save() {
-    return act("save", () => saveProposalAction(doc.id, { title, currency, validUntil: validUntil || null, items: items.map((item) => ({ ...item })), blocks }), apply);
+    const basics = { title, validUntil: validUntil || null };
+    return act("save", () => saveProposalAction(doc.id, agreement ? basics : { ...basics, currency, items: items.map((item) => ({ ...item })), blocks }), apply);
   }
 
-
   const preview = { ...content, title: draft ? title : content.title };
-  const unsendable = !dirty && (doc.missing.length > 0 || doc.placeholders.length > 0);
+  const unsendable = (agreement && !doc.source) || (!dirty && (doc.missing.length > 0 || doc.placeholders.length > 0));
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -317,6 +373,7 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
 
             {draft && (
               <div className="flex flex-col gap-5">
+                {agreement && <WordingSource source={doc.source} deleted={doc.sourceDeleted} />}
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="proposal-title" className="caption-style text-subtle">
                     Title
@@ -373,11 +430,13 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
                   </p>
                 )}
 
-                <div className="flex flex-col gap-2">
-                  <h2>Wording</h2>
-                  <p className="caption-style text-subtle">Changes here only affect this {noun}, not the template.</p>
-                  <BlockEditor blocks={blocks} onChange={edit(setBlocks)} kind={doc.kind} knowledge={knowledge} context="proposal" />
-                </div>
+                {doc.kind !== "agreement" && (
+                  <div className="flex flex-col gap-2">
+                    <h2>Wording</h2>
+                    <p className="caption-style text-subtle">Changes here only affect this {noun}, not the template.</p>
+                    <BlockEditor blocks={blocks} onChange={edit(setBlocks)} kind={doc.kind} knowledge={knowledge} context="proposal" />
+                  </div>
+                )}
 
                 <div className="flex flex-wrap gap-2">
                   <Button variant="secondary" disabled={!dirty || busy !== null} onClick={() => void save()}>
@@ -385,7 +444,7 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
                   </Button>
                   <HoldButton
                     disabled={busy !== null}
-                    onConfirm={() => void act("delete", () => changeProposalAction(doc.id, "archive"), () => router.push("/proposals"))}
+                    onConfirm={() => void act("delete", () => changeProposalAction(doc.id, "archive"), () => router.push(doc.kind === "proposal" ? "/proposals" : "/agreements"))}
                   >
                     Hold to delete
                   </HoldButton>
@@ -439,6 +498,7 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
                 content={draft ? { ...preview, items, currency, totals: totalsOf(items) } : preview}
                 signatures={doc.signatures.map((signature) => ({ role: signature.role, name: signature.name, title: signature.title, signatureText: signature.signatureText, signatureImage: signature.signatureImage, signedAt: signature.signedAt }))}
                 compact
+                lead={agreement && (content.doc === undefined ? <p className="doc-body text-subtle">{doc.sourceDeleted ? DELETED_DOC : UNREADABLE_DOC}</p> : <AgreementWording body={content.doc} />)}
               />
             </div>
           </div>
@@ -462,6 +522,28 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
         setMessage({ text: next.emailed ? "Countersigned. Signed copy emailed to the client." : "Countersigned.", tone: "status" });
       }} />
     </section>
+  );
+}
+
+function WordingSource({ source, deleted }: { source: SourceDoc | null; deleted: boolean }) {
+  const [now] = useState(() => new Date().toISOString());
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="caption-style text-subtle">Wording</span>
+      {source ? (
+        <Link href={pageHref(source.id)} className="border-line-strong flex min-w-0 items-center gap-2.5 rounded-xl border px-3 py-2.5 hover:bg-white/3">
+          <DocIcon aria-hidden className="text-subtle size-3.5 shrink-0" />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-[14px] leading-5">{source.title || "Untitled"}</span>
+            <span className="caption-style text-subtle" suppressHydrationWarning>
+              {editedLabel(source.editedAt, now)}
+            </span>
+          </span>
+        </Link>
+      ) : (
+        <p className="text-[14px] leading-5">{deleted ? DELETED_DOC : UNREADABLE_DOC}</p>
+      )}
+    </div>
   );
 }
 
@@ -561,7 +643,7 @@ function Items({ items, currency, products, onChange }: { items: Item[]; currenc
 
 function sendMessage(doc: DocumentDetail) {
   const first = doc.contactName.split(/\s+/)[0] || "there";
-  return `Hi ${first},\n\nHere is ${doc.kind === "nda" ? "the non-disclosure agreement" : "our proposal"} for ${doc.companyName}. You can read it, download a PDF and sign it online.`;
+  return `Hi ${first},\n\nHere is ${EMAIL_NOUNS[doc.kind]} for ${doc.companyName}. You can read it, download a PDF and sign it online.`;
 }
 
 function SendDialog({
@@ -619,7 +701,7 @@ function SendDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[540px]" {...(doc.status === "draft" ? {} : { "aria-describedby": undefined })}>
         <DialogHeader>
-          <DialogTitle>{doc.status === "draft" ? `Send ${doc.kind === "nda" ? "NDA" : "proposal"}` : "Email again"}</DialogTitle>
+          <DialogTitle>{doc.status === "draft" ? `Send ${KIND_NOUNS[doc.kind]}` : "Email again"}</DialogTitle>
           {doc.status === "draft" && <DialogDescription>Sending locks this version. The email comes from your mailbox.</DialogDescription>}
         </DialogHeader>
         <div className="flex flex-col gap-4 px-6 py-5">
@@ -635,6 +717,12 @@ function SendDialog({
             <span className="caption-style text-subtle">Message (link added below)</span>
             <textarea rows={5} value={message} onChange={(event) => setMessage(event.target.value)} className={textarea} />
           </label>
+          {doc.status === "draft" && doc.source && !doc.source.shared && (
+            <p className="caption-style flex items-center gap-2 text-[var(--tag-amber-text)]">
+              <LockIcon aria-hidden className="size-3.5 shrink-0" />
+              {WORKSPACE_READS}
+            </p>
+          )}
           {error && (
             <p role="alert" className="caption-style text-danger">
               {error}

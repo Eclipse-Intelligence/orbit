@@ -80,6 +80,7 @@ export async function addStep(actor: Actor, documentId: string, input: { title?:
   assertScope(actor.scopes, "opportunities:write");
   return withActor(actor, async (db) => {
     const row = await documentFor(db, actor, documentId);
+    if (row.kind === "agreement") throw invalid("An agreement has no next steps.");
     const count = await db.query<{ count: number; next: number }>("select count(*)::int as count, coalesce(max(position), -1) + 1 as next from crm.document_steps where document_id = $1", [row.id]);
     if ((count.rows[0]?.count ?? 0) >= STEPS_MAX) throw invalid(`A plan can have up to ${STEPS_MAX} steps.`);
     const side: StepSide = input.side === "us" ? "us" : "client";

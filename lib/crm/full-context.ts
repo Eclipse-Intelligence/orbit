@@ -20,6 +20,7 @@ import { mailFullWhen, personName, visibleText } from "@/lib/mail/format";
 import type { MailAddress } from "@/lib/mail/types";
 import { proposalForAgent } from "@/lib/proposals/agent";
 import { getDocument } from "@/lib/proposals/documents";
+import { KIND_LABELS } from "@/lib/proposals/model";
 import { SETTINGS_PATHS } from "@/lib/settings-nav";
 import { dayKeyIn } from "@/lib/time";
 
@@ -510,7 +511,7 @@ async function proposalTexts(actor: UserActor, scope: ResolvedScope) {
       continue;
     }
     const proposal = proposalForAgent(found);
-    texts.push({ source: record("Proposal", `/proposals/${id}`), text: JSON.stringify({ ...proposal, link: undefined, files: undefined, signatures: proposal.signatures.map((signature) => ({ name: signature.name, role: signature.role, signedAt: signature.signedAt })) }) });
+    texts.push({ source: record(KIND_LABELS[found.kind], found.href), text: JSON.stringify({ ...proposal, link: undefined, files: undefined, signatures: proposal.signatures.map((signature) => ({ name: signature.name, role: signature.role, signedAt: signature.signedAt })) }) });
   }
   return texts;
 }

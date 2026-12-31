@@ -12,11 +12,17 @@ import { stableStringify } from "@/lib/crm/normalize";
 import type { Actor, Provenance, UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/secret";
+import { unprintable } from "@/lib/docs/pdf";
+import { assertDocsRead, loadPage } from "@/lib/docs/store";
+import { agreementWording, tooLong } from "@/lib/proposals/agreement";
 import { getTemplate, parseBlocks, readBlocks, readSettings } from "@/lib/proposals/catalogue";
 import {
   consentText,
   CURRENCIES,
+  documentHref,
+  EMAIL_NOUNS,
   firstYearValue,
+  KIND_NOUNS,
   missingMessage,
   senderCompany,
   fieldValues,
@@ -67,7 +73,11 @@ type DocumentEvent = { id: string; type: string; actor: string; name: string | n
 
 export type SignatureRecord = PdfSignature & { id: string; versionId: string };
 
+export type SourceDoc = { id: string; title: string; shared: boolean; editedAt: string };
+
 export type DocumentDetail = DocumentSummary & {
+  source: SourceDoc | null;
+  sourceDeleted: boolean;
   templateId: string | null;
   templateName: string | null;
   items: Item[];
@@ -92,6 +102,7 @@ type DocumentRow = {
   workspace_id: string;
   kind: DocumentKind;
   template_id: string | null;
+  page_id: string | null;
   title: string;
   status: DocumentStatus;
   company_id: string;
@@ -115,7 +126,7 @@ type DocumentRow = {
   updated_at: Date;
 };
 
-const COLUMNS = `d.id, d.workspace_id, d.kind, d.template_id, d.title, d.status, d.company_id, co.name as company_name, d.contact_id,
+const COLUMNS = `d.id, d.workspace_id, d.kind, d.template_id, d.page_id, d.title, d.status, d.company_id, co.name as company_name, d.contact_id,
   nullif(trim(concat_ws(' ', ct.first_name, ct.last_name)), '') as contact_name, d.opportunity_id, d.owner_id, p.full_name as owner_name,
   d.currency, d.items, d.blocks, d.settings, to_char(d.valid_until, 'YYYY-MM-DD') as valid_until, d.current_version_id, d.sent_at,
   d.last_viewed_at, d.view_count, d.completed_at, d.decline_reason, d.updated_at`;
@@ -127,10 +138,6 @@ const FROM = `crm.documents d
 const OPEN = new Set<DocumentStatus>(["sent", "viewed"]);
 const CERTIFICATE_EVENTS = new Set(["created", "sent", "resent", "viewed", "downloaded", "reopened", "declined", "withdrawn", "client_signed", "countersigned", "completed"]);
 const PRICE_MAX = 9_999_999_999;
-
-export function documentHref(id: string) {
-  return `/proposals/${id}`;
-}
 
 function publicUrl(token: string) {
   return `${siteOrigin() ?? ""}/p/${token}`;
@@ -181,7 +188,7 @@ function toSummary(row: DocumentRow): DocumentSummary {
     viewCount: row.view_count,
     completedAt: iso(row.completed_at),
     updatedAt: iso(row.updated_at)!,
-    href: documentHref(row.id),
+    href: documentHref(row.id, row.kind),
   };
 }
 
@@ -194,10 +201,10 @@ function actorUser(actor: Actor) {
 }
 
 async function readRow(db: Db, actor: Actor, id: string, lock = false) {
-  if (!isUuid(id)) throw new CrmError("not_found", "Proposal not found.", 404);
+  if (!isUuid(id)) throw new CrmError("not_found", "Proposal or agreement not found.", 404);
   const result = await db.query<DocumentRow>(`select ${COLUMNS} from ${FROM} where d.id = $1 and d.workspace_id = $2${lock ? " for update of d" : ""}`, [id, actor.workspaceId]);
   const row = result.rows[0];
-  if (!row) throw new CrmError("not_found", "Proposal not found.", 404);
+  if (!row) throw new CrmError("not_found", "Proposal or agreement not found.", 404);
   return row;
 }
 
@@ -226,7 +233,7 @@ async function logEvent(
 
 export async function listDocuments(
   actor: Actor,
-  filter: { companyId?: string; contactId?: string; opportunityIds?: string[]; status?: string; kind?: DocumentKind; search?: string; includeArchived?: boolean; limit?: number } = {},
+  filter: { companyId?: string; contactId?: string; opportunityIds?: string[]; status?: string; kinds?: DocumentKind[]; search?: string; includeArchived?: boolean; limit?: number } = {},
 ) {
   assertScope(actor.scopes, "crm:read");
   return withActor(actor, async (db) => {
@@ -240,7 +247,7 @@ export async function listDocuments(
     if (filter.companyId && isUuid(filter.companyId)) where.push(`d.company_id = ${add(filter.companyId)}`);
     if (filter.contactId && isUuid(filter.contactId)) where.push(`d.contact_id = ${add(filter.contactId)}`);
     if (filter.opportunityIds) where.push(`d.opportunity_id = any(${add(filter.opportunityIds.filter(isUuid))}::uuid[])`);
-    if (filter.kind) where.push(`d.kind = ${add(filter.kind)}`);
+    if (filter.kinds) where.push(`d.kind = any(${add(filter.kinds)}::text[])`);
     if (filter.status === "open") where.push("d.status in ('sent', 'viewed', 'client_signed')");
     else if (filter.status === "expired") where.push(`d.status in ('sent', 'viewed') and d.valid_until < ${add(todayKey())}::date`);
     else if (filter.status && filter.status !== "all") where.push(`d.status = ${add(filter.status)}`);
@@ -291,6 +298,17 @@ async function withDocuments(db: Db, actor: Actor, blocks: Block[]): Promise<Blo
   });
 }
 
+async function sourceDoc(db: Db, actor: Actor, row: DocumentRow) {
+  if (!row.page_id || row.status !== "draft") return null;
+  try {
+    assertDocsRead(actor);
+    return await loadPage(db, actor, row.page_id);
+  } catch (error) {
+    if (error instanceof CrmError) return null;
+    throw error;
+  }
+}
+
 async function buildContent(db: Db, actor: Actor, row: DocumentRow, issuedAt: string) {
   const parties = await partiesFor(db, actor, row);
   const items = Array.isArray(row.items) ? row.items : [];
@@ -309,8 +327,12 @@ async function buildContent(db: Db, actor: Actor, row: DocumentRow, issuedAt: st
     workspace: { name: parties.business.name.trim() },
     proposal: { title: row.title, currency: row.currency, validUntil: row.valid_until, items },
   });
+  const source = await sourceDoc(db, actor, row);
+  const wording = source ? agreementWording(source.content, values) : null;
   const rendered = renderBlocks(readBlocks(row.blocks), values);
-  const { missing, placeholders } = rendered;
+  const { missing, placeholders: leftOver } = wording ?? rendered;
+  const symbols = wording ? await unprintable(`${row.title}\n${wording.doc}`) : [];
+  const placeholders = [...leftOver, ...symbols.filter((symbol) => !leftOver.some((text) => text.includes(symbol)))];
   const blocks = await withDocuments(db, actor, rendered.blocks);
   const content: Content = {
     kind: row.kind,
@@ -323,12 +345,19 @@ async function buildContent(db: Db, actor: Actor, row: DocumentRow, issuedAt: st
     sender: { name: parties.sender.name, email: parties.sender.email, title: null, company: parties.ourCompany },
     business: parties.business,
     blocks,
+    ...(wording ? { doc: wording.doc } : {}),
     items,
     totals: totalsOf(items),
     consent: consentText(row.kind, parties.ourCompany, blocks.some((block) => block.type === "terms")),
     issuedAt,
   };
-  return { content, missing, placeholders, contactEmail: parties.contact.email };
+  return {
+    content,
+    missing,
+    placeholders,
+    contactEmail: parties.contact.email,
+    source: source ? { id: source.id, title: source.title, shared: source.effective_shared, editedAt: iso(source.edited_at)! } : null,
+  };
 }
 
 type ItemInput = { productId?: unknown; quantity?: unknown; name?: unknown; description?: unknown; unitPrice?: unknown; billing?: unknown };
@@ -375,6 +404,56 @@ function addDays(days: number) {
   return date.toISOString().slice(0, 10);
 }
 
+async function whoFor(actor: Actor, input: { companyId?: unknown; contactId?: unknown; ownerId?: unknown }) {
+  if (typeof input.companyId !== "string" || !isUuid(input.companyId)) throw invalid("Choose a company.", "companyId");
+  if (typeof input.contactId !== "string" || !isUuid(input.contactId)) throw invalid("Choose a contact at the company.", "contactId");
+  const company = await getCompany(actor, input.companyId);
+  const contact = await getContact(actor, input.contactId);
+  if (contact.companyId !== company.id) throw invalid(`${contact.name} isn't at ${company.name}. Choose someone from that company.`, "contactId");
+  const ownerId =
+    actor.type === "user" ? actor.userId : typeof input.ownerId === "string" && isUuid(input.ownerId) ? input.ownerId : (company.ownerId ?? null);
+  if (!ownerId) throw invalid("Choose who sends and countersigns it (ownerId).", "ownerId");
+  return { company, contact, ownerId };
+}
+
+function titleFrom(value: unknown) {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+}
+
+export async function createAgreement(
+  actor: Actor,
+  input: { docId?: unknown; companyId?: unknown; contactId?: unknown; title?: unknown; ownerId?: unknown },
+  provenance: Provenance = { operation: "create_agreement" },
+) {
+  assertScope(actor.scopes, "opportunities:write");
+  assertDocsRead(actor);
+  const docId = input.docId;
+  if (typeof docId !== "string" || !isUuid(docId)) throw invalid("Choose a doc.", "docId");
+  const { company, contact, ownerId } = await whoFor(actor, input);
+  return withActor(actor, async (db) => {
+    await assertOwner(db, actor.workspaceId, ownerId);
+    const doc = await loadPage(db, actor, docId);
+    if (doc.kind !== "note") throw invalid("Choose a doc, not a daily note.", "docId");
+    if (doc.archived_at) throw invalid("This doc is archived. Restore it first.", "docId");
+    if (tooLong(doc.content)) throw invalid("This doc is too long for an agreement.", "docId");
+    const title = titleFrom(input.title) || titleFrom(doc.title) || `Agreement with ${company.name}`;
+    const latest = await db.query<{ settings: unknown }>(
+      "select settings from crm.document_templates where workspace_id = $1 and status = 'active' order by updated_at desc limit 1",
+      [actor.workspaceId],
+    );
+    const settings = readSettings(latest.rows[0]?.settings ?? {});
+    const result = await db.query<{ id: string }>(
+      `insert into crm.documents (workspace_id, kind, page_id, title, company_id, contact_id, owner_id, settings, valid_until, created_by)
+       values ($1, 'agreement', $2, $3, $4, $5, $6, $7::jsonb, $8, $9) returning id`,
+      [actor.workspaceId, doc.id, title, company.id, contact.id, ownerId, JSON.stringify(settings), addDays(settings.validDays), actorUser(actor)],
+    );
+    const id = result.rows[0].id;
+    await logEvent(db, { workspaceId: actor.workspaceId, documentId: id, type: "created", actor: actor.type === "agent" ? "agent" : "user", userId: actorUser(actor) });
+    await recordAudit(db, actor, "document.created", "document", id, provenance, { after: { title, kind: "agreement", companyId: company.id, contactId: contact.id } });
+    return id;
+  });
+}
+
 export async function createDocument(
   actor: Actor,
   input: { templateId?: unknown; companyId?: unknown; contactId?: unknown; opportunityId?: unknown; currency?: unknown; items?: unknown; title?: unknown; ownerId?: unknown },
@@ -384,17 +463,10 @@ export async function createDocument(
   if (typeof input.templateId !== "string") throw invalid("Choose a template.", "templateId");
   const template = await getTemplate(actor, input.templateId);
   if (template.status !== "active") throw invalid("Make this template active first.", "templateId");
-  if (typeof input.companyId !== "string" || !isUuid(input.companyId)) throw invalid("Choose a company.", "companyId");
-  if (typeof input.contactId !== "string" || !isUuid(input.contactId)) throw invalid("Choose a contact at the company.", "contactId");
-  const company = await getCompany(actor, input.companyId);
-  const contact = await getContact(actor, input.contactId);
-  if (contact.companyId !== company.id) throw invalid(`${contact.name} isn't at ${company.name}. Choose someone from that company.`, "contactId");
+  const { company, contact, ownerId } = await whoFor(actor, input);
   const currency = CURRENCIES.find((item) => item === input.currency) ?? "GBP";
-  const ownerId =
-    actor.type === "user" ? actor.userId : typeof input.ownerId === "string" && isUuid(input.ownerId) ? input.ownerId : (company.ownerId ?? null);
-  if (!ownerId) throw invalid("Choose who sends and countersigns it (ownerId).", "ownerId");
   const title =
-    (typeof input.title === "string" && input.title.replace(/\s+/g, " ").trim().slice(0, 200)) ||
+    titleFrom(input.title) ||
     (template.kind === "nda" ? `NDA with ${company.name}` : `Proposal for ${company.name}`);
   return withActor(actor, async (db) => {
     await assertOwner(db, actor.workspaceId, ownerId);
@@ -478,6 +550,8 @@ export async function getDocument(actor: Actor, id: string): Promise<DocumentDet
     const role = actor.type === "user" ? actor.role : null;
     return {
       ...toSummary(row),
+      source: built.source,
+      sourceDeleted: row.kind === "agreement" && row.page_id === null,
       templateId: row.template_id,
       templateName: template?.rows[0]?.name ?? null,
       items: Array.isArray(row.items) ? row.items : [],
@@ -547,6 +621,10 @@ export async function updateDocument(
   return withActor(actor, async (db) => {
     const row = await readRow(db, actor, id);
     if (row.status !== "draft") throw invalid("This has been sent. Choose Make changes first.", "status");
+    if (row.kind === "agreement") {
+      if (input.blocks !== undefined) throw invalid("The wording comes from the doc. Change the doc instead.", "blocks");
+      if (input.items !== undefined || input.currency !== undefined) throw invalid("An agreement has no products or prices. Put them in the doc.", "items");
+    }
     const sets: string[] = [];
     const values: unknown[] = [id];
     const set = (column: string, value: unknown, cast = "") => {
@@ -588,7 +666,7 @@ export async function reviseDocument(actor: Actor, id: string, provenance: Prove
   assertScope(actor.scopes, "opportunities:write");
   await withActor(actor, async (db) => {
     const row = await readRow(db, actor, id, true);
-    if (!OPEN.has(row.status) && row.status !== "declined" && row.status !== "withdrawn") throw invalid("Only a sent, declined or withdrawn proposal can be changed.", "status");
+    if (!OPEN.has(row.status) && row.status !== "declined" && row.status !== "withdrawn") throw invalid(`Only a sent, declined or withdrawn ${KIND_NOUNS[row.kind]} can be changed.`, "status");
     await db.query("update crm.documents set status = 'draft', withdrawn_at = null, declined_at = null, decline_reason = null, updated_at = now() where id = $1", [id]);
     await logEvent(db, { workspaceId: actor.workspaceId, documentId: id, versionId: row.current_version_id, type: "reopened", actor: actor.type === "agent" ? "agent" : "user", userId: actorUser(actor) });
     await recordAudit(db, actor, "document.reopened", "document", id, provenance, {});
@@ -599,7 +677,7 @@ export async function withdrawDocument(actor: Actor, id: string, provenance: Pro
   assertScope(actor.scopes, "opportunities:write");
   await withActor(actor, async (db) => {
     const row = await readRow(db, actor, id, true);
-    if (!OPEN.has(row.status) && row.status !== "client_signed" && !(row.status === "draft" && row.current_version_id)) throw invalid("Only a sent proposal can be withdrawn.", "status");
+    if (!OPEN.has(row.status) && row.status !== "client_signed" && !(row.status === "draft" && row.current_version_id)) throw invalid(`Only a sent ${KIND_NOUNS[row.kind]} can be withdrawn.`, "status");
     await db.query("update crm.document_links set revoked_at = now() where document_id = $1 and revoked_at is null", [id]);
     await db.query("update crm.documents set status = 'withdrawn', withdrawn_at = now(), updated_at = now() where id = $1", [id]);
     await logEvent(db, { workspaceId: actor.workspaceId, documentId: id, versionId: row.current_version_id, type: "withdrawn", actor: actor.type === "agent" ? "agent" : "user", userId: actorUser(actor) });
@@ -650,6 +728,11 @@ export async function sendDocument(
     if (row.valid_until && row.valid_until < todayKey()) throw invalid("The valid-until date has passed. Choose a later date.", "validUntil");
     const issuedAt = new Date().toISOString();
     const built = await buildContent(db, actor, row, issuedAt);
+    if (row.kind === "agreement") {
+      if (built.content.doc === undefined) throw invalid(row.page_id ? "You can't open this doc, so you can't send it." : "This agreement's doc was deleted. Delete this draft and make a new one.", "docId");
+      if (!built.content.doc.trim()) throw invalid("This doc is empty.", "docId");
+      if (tooLong(built.content.doc)) throw invalid("This doc is too long for an agreement.", "docId");
+    }
     if (built.missing.length) throw invalid(missingMessage(built.missing), "blocks");
     if (built.placeholders.length) throw invalid(`Replace ${built.placeholders.join(", ")} with your own wording before sending.`, "blocks");
     if (!built.contactEmail) throw invalid(`${row.contact_name ?? "The contact"} has no email address.`, "contactId");
@@ -713,11 +796,10 @@ export async function sendDocument(
   let warning: string | null = null;
   if (input.email !== false) {
     const first = (prepared.row.contact_name ?? "").split(/\s+/)[0] || "there";
-    const what = prepared.row.kind === "nda" ? "the non-disclosure agreement" : "our proposal";
     const message =
       typeof input.message === "string" && input.message.trim()
         ? input.message.trim().slice(0, 8000)
-        : `Hi ${first},\n\nHere is ${what} for ${prepared.row.company_name}. You can read it, download a PDF and sign it online.`;
+        : `Hi ${first},\n\nHere is ${EMAIL_NOUNS[prepared.row.kind]} for ${prepared.row.company_name}. You can read it, download a PDF and sign it online.`;
     const subject = typeof input.subject === "string" && input.subject.trim() ? input.subject.trim().slice(0, 300) : prepared.row.title;
     let emailed = true;
     try {
@@ -756,7 +838,7 @@ export async function countersignDocument(
     if (row.status !== "client_signed" || !row.current_version_id) throw invalid("It can be countersigned once the client has signed.", "status");
     const clientSigned = await db.query("select 1 from crm.document_signatures where version_id = $1 and role = 'client'", [row.current_version_id]);
     if (clientSigned.rowCount === 0) throw invalid("The client hasn't signed this version.", "status");
-    if (actor.userId !== row.owner_id && actor.role !== "owner" && actor.role !== "admin") throw new CrmError("forbidden", "Only the proposal's owner or an admin can countersign.", 403);
+    if (actor.userId !== row.owner_id && actor.role !== "owner" && actor.role !== "admin") throw new CrmError("forbidden", `Only the ${KIND_NOUNS[row.kind]}'s owner or an admin can countersign.`, 403);
     const version = await db.query<{ content: Content }>("select content from crm.document_versions where id = $1", [row.current_version_id]);
     const content = version.rows[0].content;
     await db.query(
@@ -835,7 +917,7 @@ export async function documentFile(actor: Actor, id: string, kind: "issued" | "e
     if (!row.current_version_id) throw new CrmError("not_found", "There's no PDF until it's sent.", 404);
     const file = await db.query<{ data: Buffer }>("select data from crm.document_files where version_id = $1 and kind = $2", [row.current_version_id, kind]);
     if (!file.rows[0]) throw new CrmError("not_found", kind === "executed" ? "The signed PDF is ready once both parties have signed." : "PDF not found.", 404);
-    return { data: file.rows[0].data, filename: `${row.title.replace(/[^\w\s.-]+/g, "").trim().slice(0, 80) || "proposal"}${kind === "executed" ? " (signed)" : ""}.pdf` };
+    return { data: file.rows[0].data, filename: `${row.title.replace(/[^\w\s.-]+/g, "").trim().slice(0, 80) || KIND_NOUNS[row.kind]}${kind === "executed" ? " (signed)" : ""}.pdf` };
   });
 }
 
@@ -858,7 +940,7 @@ export async function proposalsForDeals(actor: Actor, deals: { id: string; compa
   const map: Record<string, DealProposal> = {};
   for (const deal of deals) {
     const linked = rows.find((row) => row.opportunity_id === deal.id) ?? rows.find((row) => !row.opportunity_id && row.company_id === deal.companyId);
-    if (linked) map[deal.id] = { id: linked.id, title: linked.title, status: isExpired(linked.status, linked.valid_until) ? "expired" : linked.status, href: documentHref(linked.id) };
+    if (linked) map[deal.id] = { id: linked.id, title: linked.title, status: isExpired(linked.status, linked.valid_until) ? "expired" : linked.status, href: documentHref(linked.id, "proposal") };
   }
   return map;
 }

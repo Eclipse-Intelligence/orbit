@@ -713,6 +713,7 @@ const CROSS_BRAND_NOUNS: Record<string, string> = {
   save_email_template: "email template",
   save_doc: "doc",
   create_proposal: "proposal",
+  create_agreement: "agreement",
   update_proposal: "proposal",
   update_proposal_steps: "proposal",
   revise_proposal: "proposal",

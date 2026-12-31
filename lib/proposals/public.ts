@@ -7,8 +7,8 @@ import { recordAudit } from "@/lib/crm/mutate";
 import type { UserActor, WorkspaceRole } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { query } from "@/lib/db/pool";
-import { documentHref, hashToken, isExpired, logEvent, readRow, SIGNATURE_COLUMNS, toSignature, type SignatureRow } from "@/lib/proposals/documents";
-import { READING_SECONDS_MAX, READING_TABS_MAX, senderCompany, tabsOf, totalsOf, type Content, type DocumentStatus, type Step } from "@/lib/proposals/model";
+import { hashToken, isExpired, logEvent, readRow, SIGNATURE_COLUMNS, toSignature, type SignatureRow } from "@/lib/proposals/documents";
+import { documentHref, READING_LABELS, READING_SECONDS_MAX, READING_TABS_MAX, senderCompany, tabsOf, totalsOf, type Content, type DocumentStatus, type Step } from "@/lib/proposals/model";
 import { cleanSignerText, signatureImage } from "@/lib/proposals/signature";
 import { readSteps } from "@/lib/proposals/steps";
 import { pushToUser, type PushSender } from "@/lib/push";
@@ -79,7 +79,7 @@ function stateFor(status: DocumentStatus, validUntil: string | null, revoked: bo
 }
 
 function closedContent(content: Content): Content {
-  return { ...content, blocks: [], items: [], totals: totalsOf([]), client: { ...content.client, email: "" } };
+  return { ...content, blocks: [], doc: undefined, items: [], totals: totalsOf([]), client: { ...content.client, email: "" } };
 }
 
 async function loadIn(db: Db, owner: UserActor, link: LinkRow, lock = false) {
@@ -212,7 +212,7 @@ export async function openDocument(token: string, meta: Meta & { track: boolean 
         key: `doc-view:${row.id}:${Math.floor(Date.now() / VIEW_ALERT_GAP_MS)}`,
         title: `${who} ${outcome.first ? "opened" : "is looking at"} ${row.title}`,
         body: `${row.company_name}${outcome.first ? ", for the first time" : ""}.`,
-        href: documentHref(row.id),
+        href: documentHref(row.id, row.kind),
       },
       meta.push,
     );
@@ -277,7 +277,7 @@ export async function clientSign(
       key: `doc-signed:${signed.row.id}:${signed.versionId}`,
       title: `${name} signed ${signed.row.title}`,
       body: `${signed.row.company_name}. Ready to countersign.`,
-      href: documentHref(signed.row.id),
+      href: documentHref(signed.row.id, signed.row.kind),
     },
     meta.push,
   );
@@ -317,7 +317,7 @@ export async function clientDecline(token: string, input: { reason?: unknown; ha
       key: `doc-declined:${declined.row.id}:${declined.versionId}`,
       title: `${declined.row.contact_name ?? "Your contact"} declined ${declined.row.title}`,
       body: reason ?? declined.row.company_name,
-      href: documentHref(declined.row.id),
+      href: documentHref(declined.row.id, declined.row.kind),
     },
     meta.push,
   );
@@ -402,7 +402,7 @@ export async function publicKnowledgeFile(token: string, itemId: string, meta: M
         key: `doc-file:${row.id}:${itemId}:${Math.floor(Date.now() / VIEW_ALERT_GAP_MS)}`,
         title: `${row.contact_name ?? "Your contact"} opened ${item.title}`,
         body: `In ${row.title}, ${row.company_name}.`,
-        href: documentHref(row.id),
+        href: documentHref(row.id, row.kind),
       },
       meta.push,
     );
@@ -451,7 +451,7 @@ export async function clientStep(token: string, stepId: string, input: { done?: 
         key: `doc-step:${changed.row.id}:${stepId}:${Math.floor(Date.now() / VIEW_ALERT_GAP_MS)}`,
         title: `${changed.row.contact_name ?? "Your contact"} completed ${changed.step.title}`,
         body: `${changed.row.title}, ${changed.row.company_name}.`,
-        href: documentHref(changed.row.id),
+        href: documentHref(changed.row.id, changed.row.kind),
       },
       meta.push,
     );
@@ -466,7 +466,7 @@ export async function recordReading(token: string, input: unknown, meta: Meta = 
   if (!found) throw new CrmError("not_found", "This link isn't valid.", 404);
   const { row, view, versionId, content } = await load(found.owner, found.row);
   if (view.state === "withdrawn" || view.state === "replaced") return { recorded: false };
-  const known = new Set(["Sign", ...(tabsOf(content.blocks)?.map((tab) => tab.label) ?? ["Proposal"])]);
+  const known = new Set(["Sign", ...(tabsOf(content.blocks)?.map((tab) => tab.label) ?? [READING_LABELS[row.kind]])]);
   const clean = new Map<string, number>();
   for (const [label, seconds] of Object.entries(tabs as Record<string, unknown>).slice(0, READING_TABS_MAX)) {
     if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) continue;

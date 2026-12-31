@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import StandaloneBack from "@/components/_common/standalone-back";
+import AgreementWording from "@/components/proposals/agreement-wording";
 import ProposalPage from "@/components/proposals/proposal-page";
 import { getUserActor } from "@/lib/auth/user";
 import { clientIp } from "@/lib/booking/book";
@@ -33,7 +34,13 @@ export default async function PublicProposalPage({ params }: { params: Promise<{
   if (!document) notFound();
   return (
     <>
-      <ProposalPage token={token} initial={document} preview={preview} logoDark={logoIsDark(document.content.logo)} />
+      <ProposalPage
+        token={token}
+        initial={document}
+        preview={preview}
+        logoDark={logoIsDark(document.content.logo)}
+        wording={document.content.doc === undefined ? null : <AgreementWording body={document.content.doc} />}
+      />
       <StandaloneBack />
     </>
   );
