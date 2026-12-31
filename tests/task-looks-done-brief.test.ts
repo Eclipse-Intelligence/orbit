@@ -253,18 +253,18 @@ describe("looks done in the brief, assistant, API and MCP", () => {
       assert.equal(one.looksDone?.activityId, activities.call);
       const detail = await taskDetail(mark, ids.call);
       assert.equal(detail.looksDone?.note, "Covered pricing and the pilot.");
-      const lines = taskDetailLines(detail, "Task they have open").join("\n");
+      const lines = taskDetailLines(detail, "Task they asked about").join("\n");
       assert.match(lines, new RegExp(`Looks done: Orbit thinks a call .* \\[activity id ${activities.call}\\], note "Covered pricing and the pilot\\."`));
       assert.match(lines, /propose update_task with completed true and activityId/);
-      assert.doesNotMatch(taskDetailLines(await taskDetail(mark, ids.none), "Task they have open").join("\n"), /Looks done/);
+      assert.doesNotMatch(taskDetailLines(await taskDetail(mark, ids.none), "Task they asked about").join("\n"), /Looks done/);
     });
 
     it("tells the assistant to close the task only when the person can change it here", async () => {
       const detail = await taskDetail(mark, ids.call);
       const instruction = /propose update_task with completed true and activityId/;
-      assert.match(taskDetailLines({ ...detail, readOnly: false, canChange: true }, "Task they have open").join("\n"), instruction);
+      assert.match(taskDetailLines({ ...detail, readOnly: false, canChange: true }, "Task they asked about").join("\n"), instruction);
       for (const blocked of [{ readOnly: false, canChange: false }, { readOnly: true, canChange: true }]) {
-        const lines = taskDetailLines({ ...detail, ...blocked }, "Task they have open").join("\n");
+        const lines = taskDetailLines({ ...detail, ...blocked }, "Task they asked about").join("\n");
         assert.match(lines, /Looks done: Orbit thinks a call/);
         assert.match(lines, /It never closes a task itself\./);
         assert.doesNotMatch(lines, instruction);

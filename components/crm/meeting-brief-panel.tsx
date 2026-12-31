@@ -13,7 +13,7 @@ import { formatMeetingWhen } from "@/lib/companies";
 import { changeName, dueDayLabel, preparedLabel, type BriefContent, type BriefMeeting, type CallChange, type FollowUpEmail, type MeetingAfter } from "@/lib/meeting-brief";
 import { cn } from "@/lib/utils";
 import { briefEntry, useMeetingBriefs, type ChangeMark, type OpenBrief } from "@/stores/meeting-brief-store";
-import { focusEventForAsk, usePageFocus } from "@/stores/page-context-store";
+import { askAbout } from "@/stores/page-context-store";
 import SparkleIcon from "@/public/assets/images/assistant/sparkle.svg";
 
 function openersOf(button: HTMLElement, id: string) {
@@ -222,7 +222,6 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
   const [picked, setPicked] = useState<{ open: OpenBrief; side: "before" | "after" } | null>(null);
   const leaving = useRef(false);
   const openers = useRef<HTMLElement[]>([]);
-  usePageFocus("calendar_event", open?.id ?? "", Boolean(open));
   useEffect(() => close, [close]);
   useEffect(() => {
     if (open) openers.current = open.openers ?? [];
@@ -240,11 +239,11 @@ export default function MeetingBriefPanel({ onClosed }: { onClosed?: () => void 
 
   function ask() {
     if (!open) return;
-    focusEventForAsk(open.id);
     if (!askOrbit("")) {
       composer.showToast({ message: "Ask Orbit isn't available here.", tone: "alert" });
       return;
     }
+    askAbout("calendar_event", open.id);
     leaving.current = true;
     dismiss();
   }

@@ -35,7 +35,6 @@ import { moveError, moveFailed } from "@/components/crm/task-board";
 import { BringBackChips, BringBackMenu, type Park } from "@/components/crm/task-bring-back";
 import type { Task } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
-import { usePageFocus } from "@/stores/page-context-store";
 import CheckIcon from "@/public/assets/images/assistant/check.svg";
 import UsersIcon from "@/public/assets/images/companies/sidebar/users.svg";
 
@@ -550,7 +549,6 @@ export default function TaskPanel({
   modal?: boolean;
 }) {
   const shown = open && task ? task.id : null;
-  usePageFocus("task", task?.id ?? "", Boolean(shown));
   const [last, setLast] = useState<string | null>(shown);
   const [instant, setInstant] = useState(false);
   if (last !== shown) {
