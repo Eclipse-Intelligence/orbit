@@ -14,7 +14,7 @@ import { activateRow } from "@/components/shortcuts/keyboard-list";
 import { useShortcut } from "@/components/shortcuts/shortcuts-provider";
 import { TaskAct } from "@/components/crm/task-actions";
 import TaskAskButton from "@/components/crm/task-ask";
-import TaskAgent, { AgentAssignee, AgentAssigneeTrail, AgentRunState, TaskAgentRuns, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
+import TaskAgent, { AgentAssignee, AgentAssigneeTrail, AgentNow, AgentRunState, TaskAgentRuns, agentOf, handable, useTaskRun } from "@/components/crm/task-agent";
 import { TaskPrepare } from "@/components/crm/task-prepare";
 import TaskSpamMenu from "@/components/crm/task-spam";
 import { dayStartIso } from "@/lib/crm/task-time";
@@ -180,6 +180,14 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
       router.refresh();
     };
   });
+  const agentSection = useRef<HTMLElement>(null);
+  function showAgent() {
+    discussion.context.closeThread();
+    window.requestAnimationFrame(() => {
+      agentSection.current?.focus({ preventScroll: true });
+      agentSection.current?.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    });
+  }
   const [openedAt] = useState(() => Date.now());
   const [columnId, setColumnId] = useState(task.columnId);
   const [seenColumn, setSeenColumn] = useState(task.columnId);
@@ -430,7 +438,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                     </div>
                   )}
                   {done && closedAfter && <ClosedAfter reason={closedAfter} />}
-                  {!outcome && <TaskAgent task={task} done={done} control={agentRun} />}
+                  {!outcome && <TaskAgent task={task} done={done} control={agentRun} sectionRef={agentSection} />}
                   {looksDone && !done && !outcome && <LooksDoneCard task={task} offer={looksDone} handlers={looksDoneHandlers} canChange={canChange} />}
                   {outcome && outcomeHandlers ? (
                     <TaskOutcomeForm
@@ -513,6 +521,7 @@ function TaskPanelBody({ task, viewer, members, tagged, completed = false, onCom
                   )}
                 </div>
               )}
+              {!outcome && !done && <AgentNow agent={agent} control={agentRun} viewerId={viewer.id} announce={Boolean(thread)} onShow={showAgent} />}
               <DiscussionNotice discussion={discussion} />
               {thread ? (
                 <DiscussionComposer key={thread} discussion={discussion} parentId={thread} autoFocus onEscape={discussion.context.closeThread} agentMention={talksToAgent} />

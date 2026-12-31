@@ -1,4 +1,4 @@
-import type { RunVia, TaskRunBadge, TaskRunOutcome, TaskRunState } from "@/lib/assistant/task-run";
+import type { RunVia, TaskRunBadge, TaskRunOutcome, TaskRunState, TaskRunView } from "@/lib/assistant/task-run";
 import type { TaskAgentState, TaskWithAgent } from "@/lib/crm/types";
 
 export const TASK_RUN_LABELS: Record<TaskRunState, string> = {
@@ -104,6 +104,23 @@ export function taskRunLabel(badge: TaskRunBadge & { line?: number | null }) {
 
 export function taskRunActive(state: TaskRunState) {
   return state === "queued" || state === "working" || state === "needs_you";
+}
+
+export function queuedNote(run: Pick<TaskRunView, "state" | "agentOutdated" | "macRunning" | "resumes">) {
+  if (run.state !== "queued") return null;
+  if (run.agentOutdated) return UPDATE_FOR_TASKS;
+  if (run.macRunning) return null;
+  return run.resumes ? MAC_NOT_RUNNING_RESUMES : MAC_NOT_RUNNING;
+}
+
+type AgentLineRun = Pick<TaskRunView, "state" | "agentOutdated" | "macRunning" | "resumes" | "step" | "reason" | "offerId"> & { cards: unknown[]; output: unknown };
+
+export function agentLine(state: TaskAgentState | null, run: AgentLineRun | null): { state: TaskRunState; waits: boolean; note: string | null } | null {
+  const waits = Boolean(run && (run.output || (run.state === "needs_you" && run.cards.length > 0) || (run.state === "looks_done" && run.offerId)));
+  const shown = state ?? (waits ? "done" : null);
+  if (!shown || (shown === "stopped" && !waits)) return null;
+  const step = run?.state === "working" && run.step ? `${run.step}…` : null;
+  return { state: shown, waits, note: run ? (queuedNote(run) ?? step ?? run.reason) : null };
 }
 
 export function workingFor(since: string | null, now: number) {

@@ -15,6 +15,7 @@ import { NotifyButton } from "@/components/chat/notify-menu";
 import PinnedPanel from "@/components/chat/pinned-panel";
 import { usePinsSync } from "@/components/chat/use-pins";
 import { useShortcut } from "@/components/shortcuts/shortcuts-provider";
+import TypingDots from "@/components/chat/typing-dots";
 import { useTyping } from "@/components/chat/use-typing";
 import { useChatPins } from "@/stores/chat-pins-store";
 import { isLocal, lastOwnMessage, newestServerId, typingLine, type Timeline } from "@/lib/chat/timeline";
@@ -103,11 +104,7 @@ export function TypingLine({ names }: { names: string[] }) {
     <div role="status" className="caption-style text-subtle flex h-[22px] items-center gap-1.5 px-1 md:order-last">
       {names.length > 0 && (
         <>
-          <span aria-hidden className="flex gap-[3px]">
-            <span className="bg-subtle size-1 rounded-full motion-safe:animate-bounce" />
-            <span className="bg-subtle size-1 rounded-full [animation-delay:150ms] motion-safe:animate-bounce" />
-            <span className="bg-subtle size-1 rounded-full [animation-delay:300ms] motion-safe:animate-bounce" />
-          </span>
+          <TypingDots />
           {typingLine(names)}
         </>
       )}
