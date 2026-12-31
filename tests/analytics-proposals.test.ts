@@ -264,6 +264,19 @@ describe("proposal analytics", () => {
     assert.equal(item.signal.startsWith("2 views"), true);
   });
 
+  it("counts an NDA for someone with no company, under their own name", async () => {
+    const soloId = (await createContact(owner, { firstName: "Riley", lastName: "Solo", email: "riley@solo.test" })).body.contact.id;
+    const nda = await createTemplate(owner, { name: "NDA", kind: "nda" });
+    await updateTemplate(owner, nda.id, { status: "active", blocks: [{ id: "s1", type: "section", heading: "Terms", body: "Keep it private." }] });
+    await sign(await send(await createDocument(owner, { templateId: nda.id, contactId: soloId })));
+    const data = await analytics();
+    assert.deepEqual([data.sentCount, data.hotProposals.map((row) => [row.companyName, row.companyHref])], [1, [["Riley Solo", null]]]);
+    const [waiting] = (await getOverviewAnalytics(owner, { range: "30d" })).data.attention;
+    assert.deepEqual([waiting.companyName, waiting.companyHref], ["Riley Solo", null]);
+    const html = renderToStaticMarkup(createElement(ProposalsTab, { data }));
+    assert.match(html, /<span class="ui-style text-subtle">Riley Solo<\/span>/);
+  });
+
   it("counts every hot proposal before the list is cut", async () => {
     for (let index = 0; index < 12; index += 1) await sign(await send(await draft()));
     const data = await analytics();

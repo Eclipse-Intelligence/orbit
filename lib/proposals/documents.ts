@@ -40,7 +40,7 @@ import {
   type TemplateSettings,
   type Totals,
 } from "@/lib/proposals/model";
-import { readOriginal } from "@/lib/proposals/original";
+import { openOriginal, readOriginal } from "@/lib/proposals/original";
 import { renderPdf, type PdfEvent, type PdfSignature } from "@/lib/proposals/pdf";
 import { signatureImage } from "@/lib/proposals/signature";
 import { readSteps, seedSteps } from "@/lib/proposals/steps";
@@ -736,9 +736,8 @@ export async function archiveDocument(actor: Actor, id: string, archived: boolea
   });
 }
 
-async function draftPdf(actor: UserActor, id: string, fetchImpl?: typeof fetch) {
-  const item = await withActor(actor, async (db) => sourcePdf(db, actor, await readRow(db, actor, id)));
-  return item ? readOriginal(item, fetchImpl) : null;
+async function draftPdf(actor: UserActor, id: string) {
+  return withActor(actor, async (db) => sourcePdf(db, actor, await readRow(db, actor, id)));
 }
 
 export async function sendDocument(
@@ -748,7 +747,8 @@ export async function sendDocument(
   options: { fetchImpl?: typeof fetch; provenance?: Provenance } = {},
 ) {
   const provenance = options.provenance ?? { operation: "send_proposal" };
-  const original = await draftPdf(actor, id, options.fetchImpl);
+  const item = await draftPdf(actor, id);
+  const original = item ? await readOriginal(item, options.fetchImpl) : null;
   const prepared = await withActor(actor, async (db) => {
     const row = await readRow(db, actor, id, true);
     if (row.status === "completed" || row.status === "client_signed") throw invalid("This has already been signed.", "status");
@@ -970,8 +970,8 @@ export async function documentFile(actor: Actor, id: string, kind: "issued" | "e
 }
 
 export async function wordingFile(actor: UserActor, id: string, fetchImpl?: typeof fetch) {
-  const draft = await draftPdf(actor, id, fetchImpl);
-  return draft ? { data: draft.data, filename: "agreement.pdf" } : documentFile(actor, id, "issued");
+  const item = await draftPdf(actor, id);
+  return item ? { data: await openOriginal(item, fetchImpl), filename: "agreement.pdf" } : documentFile(actor, id, "issued");
 }
 
 export { logEvent, readRow, toSignature, SIGNATURE_COLUMNS, type SignatureRow };

@@ -500,7 +500,7 @@ export default function ProposalDetail({ viewer, initial, knowledge = [] }: { vi
               <ProposalSite
                 extras={{ preview: true, steps: doc.steps }}
                 content={draft ? { ...preview, items, currency, totals: totalsOf(items) } : preview}
-                signatures={doc.signatures.map((signature) => ({ role: signature.role, name: signature.name, title: signature.title, signatureText: signature.signatureText, signatureImage: signature.signatureImage, signedAt: signature.signedAt }))}
+                signatures={doc.signatures.map((signature) => ({ role: signature.role, name: signature.name, title: signature.title, company: signature.company, signatureText: signature.signatureText, signatureImage: signature.signatureImage, signedAt: signature.signedAt }))}
                 compact
                 lead={
                   agreement &&

@@ -109,7 +109,7 @@ function CreateForm({ companyId, contact: preset, onClose }: { companyId?: strin
       (result) => {
         if (!live) return;
         if (result.data) setNdas(result.data.templates.filter((item) => item.kind === "nda"));
-        else setError(result.error ?? "Couldn't load templates.");
+        else setError(result.error ?? "Couldn't load templates. Try again.");
       },
       (problem: unknown) => {
         if (live && !reloadIfStaleDeploy(problem)) setError("Couldn't load templates. Try again.");

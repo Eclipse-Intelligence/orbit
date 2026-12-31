@@ -27,16 +27,21 @@ async function countPages(data: Uint8Array) {
   return shown.numPages === pages + 1 ? pages : 0;
 }
 
-export async function readOriginal(item: Pick<ItemRow, "title" | "file_path" | "size_bytes">, fetchImpl?: typeof fetch): Promise<Original> {
+type StoredPdf = Pick<ItemRow, "title" | "file_path" | "size_bytes">;
+
+export async function openOriginal(item: StoredPdf, fetchImpl?: typeof fetch) {
   if (!item.file_path) throw refuse(`Knowledge has no PDF for ${item.title}. Add the file again.`);
   if ((item.size_bytes ?? 0) > ORIGINAL_BYTES_MAX) throw tooBig();
-  let data: Uint8Array;
   try {
-    data = await readObject(item.file_path, fetchImpl, "knowledge");
+    return await readObject(item.file_path, fetchImpl, "knowledge");
   } catch (error) {
     console.error("Reading an agreement's PDF failed", error);
     throw new CrmError("upstream_error", `Couldn't open ${item.title} from Knowledge. Try again.`, 502);
   }
+}
+
+export async function readOriginal(item: StoredPdf, fetchImpl?: typeof fetch): Promise<Original> {
+  const data = await openOriginal(item, fetchImpl);
   if (data.byteLength > ORIGINAL_BYTES_MAX) throw tooBig();
   if (!Buffer.from(data.subarray(0, HEADER_WITHIN)).includes("%PDF-")) throw refuse("Choose a PDF. Save a Word file as a PDF first.");
   const pages = await countPages(data).catch(() => 0);
