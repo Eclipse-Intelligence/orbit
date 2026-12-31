@@ -11,7 +11,7 @@ export default function TaskAskButton({ taskId, variant, className, onAsk }: { t
   const composer = useComposer();
 
   function ask() {
-    focusTaskForAsk(taskId, { closesPanel: Boolean(onAsk) });
+    focusTaskForAsk(taskId);
     if (!askOrbit("")) {
       composer.showToast({ message: "Ask Orbit isn't available here.", tone: "alert" });
       return;

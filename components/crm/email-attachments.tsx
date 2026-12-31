@@ -160,7 +160,7 @@ export function AttachButton({
   );
 }
 
-export function AttachmentList({ items, onRemove, disabled }: { items: Item[]; onRemove: (key: string) => void; disabled?: boolean }) {
+export function AttachmentList({ items, onRemove, disabled, chipClassName }: { items: Item[]; onRemove: (key: string) => void; disabled?: boolean; chipClassName?: string }) {
   if (items.length === 0) return null;
   const failures = items.filter((item) => item.status === "failed" && item.error);
   return (
@@ -171,6 +171,7 @@ export function AttachmentList({ items, onRemove, disabled }: { items: Item[]; o
           key={item.key}
           className={cn(
             "bg-secondary flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-full pr-1 pl-2.5 text-[13px] leading-5",
+            chipClassName,
             item.status === "failed" && "text-danger",
           )}
           title={item.error}

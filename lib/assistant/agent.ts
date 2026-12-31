@@ -81,6 +81,7 @@ import { isUuid } from "@/lib/crm/mutate";
 import type { UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { BRIEF_MESSAGE_MODEL } from "@/lib/learning/nightly";
+import { taggedDocNames } from "@/lib/assistant/attached";
 import { expandMentions, plainMentions } from "@/lib/mentions";
 import { randomUUID } from "node:crypto";
 import { promptHash } from "@/companion/src/prompt-hash";
@@ -157,7 +158,7 @@ export function stepLabel(name: string, input: Record<string, unknown>) {
 }
 
 function agentUserContent(row: MessageRow) {
-  const typed = expandMentions(row.content);
+  const typed = expandMentions(row.content, taggedDocNames(row.attached));
   return [typed.trim() ? typed : "", chatFileNote(row.files ?? []), row.page_context ?? ""].filter(Boolean).join("\n\n");
 }
 
@@ -227,7 +228,9 @@ export async function buildAgentInput(
     let text: string;
     if (earlier.length === 0 && !context.email) {
       const notes = latest.flatMap((row) => {
-        const tagged = expandMentions(row.content) !== row.content ? `[Orbit note: the records tagged in "${plainMentions(row.content).trim()}": ${expandMentions(row.content).trim()}]` : "";
+        const docNames = taggedDocNames(row.attached);
+        const expanded = expandMentions(row.content, docNames);
+        const tagged = expanded !== row.content ? `[Orbit note: the records tagged in "${plainMentions(row.content, docNames).trim()}": ${expanded.trim()}]` : "";
         return [tagged, chatFileNote(row.files ?? []), row.page_context ?? "", row === anchor ? block : ""].filter(Boolean);
       });
       const untyped = latest.filter((row) => !plainMentions(row.content).trim());
@@ -236,7 +239,7 @@ export async function buildAgentInput(
         turn.push({ id: randomUUID(), text: notes.join("\n\n"), ...(await filesOf(db, untyped, fetchImpl)), composed: true });
       }
       for (const row of latest) {
-        const typed = plainMentions(row.content).trim();
+        const typed = plainMentions(row.content, taggedDocNames(row.attached)).trim();
         if (typed) turn.push({ id: row.id, text: typed, ...(await filesOf(db, [row], fetchImpl)), composed: false });
       }
       messages.push(...turn.map((message, index) => (index < turn.length - 1 ? { ...message, query: false as const } : message)));

@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { searchDiscussionDocsAction } from "@/app/(crm)/discussions";
-import { searchMentionsAction } from "@/app/(crm)/search";
+import { searchDocTagsAction, searchMentionsAction } from "@/app/(crm)/search";
 import type { ChatSubject } from "@/lib/chat/types";
 import type { MentionOption, TagOption } from "@/lib/crm/mention-search";
 import { roomOfferPlace, type MentionKind, type TagKind } from "@/lib/mentions";
@@ -50,7 +50,7 @@ export function withAgent(options: TagOption[], query: string) {
   return [...others.slice(0, people), AGENT_OPTION, ...others.slice(people)];
 }
 
-export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[] | undefined, roomMention: boolean | undefined, agentMention?: boolean, docSubject?: ChatSubject | null) {
+export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[] | undefined, roomMention: boolean | undefined, agentMention?: boolean, docSubject?: ChatSubject | "mine" | null) {
   const [found, setFound] = useState<{
     query: string;
     options: TagOption[];
@@ -73,7 +73,7 @@ export function useMentionOptions(open: MentionQuery | null, kinds: MentionKind[
         })
         .catch(() => undefined);
       if (docSubject && !kinds)
-        void searchDiscussionDocsAction(docSubject, open.query)
+        void (docSubject === "mine" ? searchDocTagsAction(open.query) : searchDiscussionDocsAction(docSubject, open.query))
           .then((found) => {
             if (!live || found.length === 0) return;
             docOptions = found;

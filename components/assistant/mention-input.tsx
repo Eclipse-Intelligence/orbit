@@ -59,6 +59,7 @@ export default function MentionInput({
   onBlur,
   markdown,
   roomMention,
+  docs = false,
 }: {
   id: string;
   inputRef: RefObject<HTMLTextAreaElement | null>;
@@ -80,13 +81,14 @@ export default function MentionInput({
   onBlur?: () => void;
   markdown?: boolean;
   roomMention?: boolean;
+  docs?: boolean;
 }) {
   const [open, setOpen] = useState<MentionQuery | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const picked = useRef<Mention[]>([]);
   const box = useRef<HTMLDivElement>(null);
   const caretAfterTighten = useRef<number | null>(null);
-  const { options, highlight, setHighlight, clear } = useMentionOptions(open, kinds, roomMention);
+  const { options, highlight, setHighlight, clear } = useMentionOptions(open, kinds, roomMention, false, docs ? "mine" : null);
 
   function refresh(text: string, caret: number, known: Mention[] = mentions) {
     const found = stripMention(text, caret, { afterMarkers: markdown });

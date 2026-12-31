@@ -5,7 +5,8 @@ import { PAIR_FIRST, agentProvider, assistantModel, settingsFor, signInLine, sta
 import { CHECK_IN_AFTER_MS } from "@/lib/assistant/task-run-resume";
 import { agentYolo } from "@/lib/assistant/task-run-settings";
 import { KeptForSweep, chatFileNote, chatFilesFor, companionFiles, removeChatObjects, visibleDiscussionFiles, type ChatFile } from "@/lib/assistant/files";
-import { pageContext, readPageInput, taggedTaskIds } from "@/lib/assistant/page-context";
+import { attachedChips, taggedDocNames, type AttachedItem } from "@/lib/assistant/attached";
+import { pageContext, readPageInput, taggedTaskIds, type PageContext } from "@/lib/assistant/page-context";
 import { systemPrompt } from "@/lib/assistant/prompt";
 import { withoutMarkers } from "@/lib/assistant/untrusted";
 import { docLinkOf } from "@/lib/assistant/doc-link";
@@ -85,7 +86,7 @@ import {
   suggestsTasks,
   WORTH_SENDING_HEADING,
 } from "@/lib/learning/brief-format";
-import { expandMentions, plainMentions } from "@/lib/mentions";
+import { docMentionIds, expandMentions, plainMentions, type DocNames } from "@/lib/mentions";
 import { withActor } from "@/lib/crm/context";
 import { CrmError } from "@/lib/crm/errors";
 import { iso, isUuid } from "@/lib/crm/mutate";
@@ -140,6 +141,7 @@ export type DisplayMessage = {
   actions: AssistantAction[];
   sources: Source[];
   files: ChatFile[];
+  attached?: AttachedItem[];
   createdAt: string;
   waiting?: boolean;
   seen?: boolean;
@@ -175,6 +177,7 @@ export type MessageRow = {
   sources: Source[] | null;
   files?: ChatFile[] | null;
   page_context?: string | null;
+  attached?: AttachedItem[] | null;
   turn_context?: string | null;
   steering?: Steering | null;
   model?: string | null;
@@ -237,6 +240,7 @@ function display(row: MessageRow): DisplayMessage {
     actions: (row.actions ?? []).map(shownAction),
     sources: row.sources ?? [],
     files: row.files ?? [],
+    ...(row.attached && row.attached.length > 0 ? { attached: row.attached } : {}),
     createdAt: iso(row.created_at) ?? new Date().toISOString(),
     ...(row.steering === "waiting" ? { waiting: true } : {}),
     ...(row.steering === "folded" ? { seen: true } : {}),
@@ -259,7 +263,7 @@ function parseArgs(raw: string) {
   return argsOf(raw) ?? {};
 }
 
-export const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, files, page_context, turn_context, steering, model, created_at";
+export const MESSAGE_COLUMNS = "id, role, content, tool_calls, tool_call_id, tool_name, actions, sources, files, page_context, attached, turn_context, steering, model, created_at";
 export const CONVERSATION_COLUMNS = "id, title, model, reasoning, web_search, updated_at, stopped_at, turn_until, agent_provider, task_id";
 const EMAIL_MARK = "exists (select 1 from crm.agent_mail_threads t where t.conversation_id = crm.assistant_conversations.id) as email";
 
@@ -292,15 +296,15 @@ async function insertMessage(
     toolName?: string | null;
     model?: string | null;
     files?: ChatFile[];
-    pageContext?: string | null;
+    page?: PageContext;
     steering?: "waiting" | null;
   },
 ) {
   return withActor(actor, async (db) => {
     const result = await db.query<MessageRow>(
       `insert into crm.assistant_messages
-         (conversation_id, workspace_id, user_id, role, content, tool_call_id, tool_name, model, files, page_context, steering)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
+         (conversation_id, workspace_id, user_id, role, content, tool_call_id, tool_name, model, files, page_context, steering, attached)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12::jsonb)
        returning ${MESSAGE_COLUMNS}`,
       [
         conversationId,
@@ -312,8 +316,9 @@ async function insertMessage(
         message.toolName ?? null,
         message.model ?? null,
         message.files && message.files.length > 0 ? JSON.stringify(message.files) : null,
-        message.pageContext || null,
+        message.page?.text || null,
         message.steering ?? null,
+        message.page && message.page.items.length > 0 ? JSON.stringify(message.page.items) : null,
       ],
     );
     if (message.files && message.files.length > 0) {
@@ -537,8 +542,8 @@ export async function openBrief(
   return getConversation(actor, conversationId);
 }
 
-function titleFrom(message: string) {
-  const clean = plainMentions(message).replace(/\s+/g, " ").trim();
+function titleFrom(message: string, docNames?: DocNames) {
+  const clean = plainMentions(message, docNames).replace(/\s+/g, " ").trim();
   return clean.length > TITLE_MAX ? `${clean.slice(0, TITLE_MAX - 1).trimEnd()}…` : clean || "New chat";
 }
 
@@ -811,7 +816,8 @@ export async function companionSteers(auth: AuthenticatedCompanion, jobId: strin
   });
   const steers: CompanionSteer[] = [];
   for (const row of rows) {
-    const text = [expandMentions(row.content).trim() ? expandMentions(row.content) : "", chatFileNote(row.files ?? []), row.page_context ?? ""].filter(Boolean).join("\n\n");
+    const typed = expandMentions(row.content, taggedDocNames(row.attached));
+    const text = [typed.trim() ? typed : "", chatFileNote(row.files ?? []), row.page_context ?? ""].filter(Boolean).join("\n\n");
     steers.push({ id: row.id, text, ...(await steerFiles(auth.actor, row.files ?? [], fetchImpl)), composed: true });
   }
   return steers;
@@ -1205,7 +1211,7 @@ export async function sendMessage(
     emit({ type: "conversation", conversation: summary(conversation) });
     const page = await readPage(actor, input.page, message);
     const stopped = await stoppedTurn(actor, conversation);
-    const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, pageContext: page, steering: stopped ? null : "waiting" });
+    const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, page, steering: stopped ? null : "waiting" });
     emit({ type: "user", message: display(user) });
     if (!stopped && (await declineAgentCards(actor, conversation.id, DECLINED_FOR_MESSAGE)) > 0) {
       const rows = await withActor(actor, (db) => readMessages(db, conversation.id));
@@ -1228,34 +1234,39 @@ export async function sendMessage(
         : signInLine(picked.source),
     );
   }
+  const page = await readPage(actor, input.page, message);
   const conversation = await openConversation(actor, {
     conversationId: input.conversationId,
     model: settings.model,
     reasoning: settings.reasoning,
     webSearch: input.webSearch === true,
-    title: input.title ? titleFrom(input.title) : titleFrom(message || files.map((file) => file.name).join(", ")),
+    title: input.title ? titleFrom(input.title) : titleFrom(message || files.map((file) => file.name).join(", "), taggedDocNames(page.items)),
   });
   emit({ type: "conversation", conversation: summary(conversation) });
   const rows = await withActor(actor, (db) => readMessages(db, conversation.id));
   await settleStuckActions(actor, rows);
   await declinePending(actor, conversation.id, rows, "The user moved on without confirming this action.");
-  const page = await readPage(actor, input.page, message);
   if (!options.headless) {
     const earlier = (await takeWaiting(actor, conversation.id, null)) ?? [];
     if (earlier.length > 0) emit({ type: "steered", ids: earlier });
   }
   await withActor(actor, (db) => cancelConversationJobs(db, conversation.id));
-  const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, pageContext: page });
+  const user = await insertMessage(actor, conversation.id, { role: "user", content: message, files, page });
   emit({ type: "user", message: display(user) });
   await runTurns(actor, conversation, emit, options, "turn");
   emit({ type: "done" });
 }
 
-async function readPage(actor: UserActor, page: unknown, message: string) {
-  return pageContext(actor, readPageInput(page), { taggedTaskIds: taggedTaskIds(ownText(message).own) }).catch((error) => {
+async function readPage(actor: UserActor, page: unknown, message: string): Promise<PageContext> {
+  const { own } = ownText(message);
+  return pageContext(actor, readPageInput(page), { taggedTaskIds: taggedTaskIds(own), taggedDocIds: docMentionIds(own) }).catch((error) => {
     console.error("Couldn't read the page context", error instanceof Error ? error.message : error);
-    return "";
+    return { text: "", items: [] };
   });
+}
+
+export async function attachedToPage(actor: UserActor, page: unknown): Promise<AttachedItem[]> {
+  return attachedChips((await pageContext(actor, readPageInput(page))).items);
 }
 
 export async function resumeConversation(actor: UserActor, conversationId: string, emit: Emit, options: TurnOptions) {

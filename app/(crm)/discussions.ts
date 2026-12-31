@@ -10,7 +10,7 @@ import { openDiscussion } from "@/lib/crm/chat";
 import { discussionDocPicks, docMentionTitles } from "@/lib/crm/chat-docs";
 import { pushClickUpTask } from "@/lib/crm/clickup";
 import { CrmError } from "@/lib/crm/errors";
-import type { TagOption } from "@/lib/crm/mention-search";
+import { docTag, type TagOption } from "@/lib/crm/mention-search";
 import { isUuid } from "@/lib/crm/mutate";
 import { TASKS_PATH } from "@/lib/crm/task-views";
 import { getTask, listTaskParticipants, removeTaskParticipant, updateTask } from "@/lib/crm/tasks";
@@ -169,7 +169,7 @@ export async function searchDiscussionDocsAction(subject: ChatSubject, query: st
   if (!actor || (subject?.kind !== "task" && subject?.kind !== "doc") || typeof subject.id !== "string") return [];
   try {
     const docs = await discussionDocPicks(actor, { kind: subject.kind, id: subject.id }, typeof query === "string" ? query : "");
-    return docs.map((doc) => ({ kind: "doc", id: doc.id, name: doc.title?.trim() || "Untitled", detail: [doc.shared ? "Shared" : "Private", doc.folderPath].filter(Boolean).join(" · ") }));
+    return docs.map(docTag);
   } catch (error) {
     if (!(error instanceof CrmError)) console.error("Searching docs for a discussion failed", error);
     return [];

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { GET, POST } from "@/app/api/webhooks/meta-leads/route";
-import { pageContext } from "@/lib/assistant/page-context";
+import { pageContext } from "./page-context-text";
 import { fenceUntrusted } from "@/lib/assistant/untrusted";
 import { createActivity } from "@/lib/crm/activities";
 import { createContact } from "@/lib/crm/contacts";

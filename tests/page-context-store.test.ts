@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { FOCUS_GRACE_MS, focusChatThreadForAsk, focusOnPage, focusTaskForAsk, holdPageFocus, pageSnapshot, releasePageFocus, unpinPageFocus, usePageContextStore } from "@/stores/page-context-store";
+import { FOCUS_GRACE_MS, focusChatThreadForAsk, focusOnPage, focusTaskForAsk, holdPageFocus, leaveOut, pageSnapshot, pinWhileTyping, recordKey, releasePageFocus, unpinAfterTyping, unpinPageFocus, usePageContextStore } from "@/stores/page-context-store";
 
 const place = { pathname: "/tasks", search: "" };
 let now = 1_000_000;
@@ -17,7 +17,8 @@ beforeEach(() => {
   now = 1_000_000;
   Date.now = () => now;
   place.pathname = "/tasks";
-  usePageContextStore.setState({ focus: null, selection: null });
+  place.search = "";
+  usePageContextStore.setState({ focus: null, selection: null, recordLeftOut: null });
 });
 
 afterEach(() => {
@@ -116,21 +117,59 @@ describe("the page focus a message is sent with", () => {
     again();
   });
 
-  it("pins the task for Ask Orbit only when the panel closes for the assistant", () => {
+  it("keeps the task Ask Orbit was pressed on until the assistant closes, whether or not it stays open", () => {
     const beside = holdPageFocus("task", "a");
-    focusTaskForAsk("a", { closesPanel: false });
-    assert.equal(usePageContextStore.getState().focus?.pinned, undefined);
-    beside();
-    later(FOCUS_GRACE_MS + 1);
-    assert.equal(sent(), null);
-
-    const modal = holdPageFocus("task", "b");
-    focusTaskForAsk("b", { closesPanel: true });
-    modal();
+    focusTaskForAsk("a");
+    unpinPageFocus();
     later(10 * 60_000);
-    assert.deepEqual(sent(), { kind: "task", id: "b" });
+    assert.deepEqual(sent(), { kind: "task", id: "a" });
+    focusTaskForAsk("a");
+    beside();
+    later(10 * 60_000);
+    assert.deepEqual(sent(), { kind: "task", id: "a" });
     unpinPageFocus();
     later(FOCUS_GRACE_MS + 1);
+    assert.equal(sent(), null);
+  });
+
+  it("lets a closed item go a minute after the message about it is sent, unless Ask Orbit was pressed on it", () => {
+    const row = holdPageFocus("task", "a");
+    pinWhileTyping();
+    row();
+    later(10 * 60_000);
+    unpinAfterTyping();
+    later(FOCUS_GRACE_MS - 1);
+    assert.deepEqual(sent(), { kind: "task", id: "a" });
+    later(2);
+    assert.equal(sent(), null);
+
+    focusTaskForAsk("a");
+    releasePageFocus("task", "a");
+    pinWhileTyping();
+    unpinAfterTyping();
+    later(10 * 60_000);
+    assert.deepEqual(sent(), { kind: "task", id: "a" });
+    unpinPageFocus();
+
+    focusOnPage("task", "b");
+    pinWhileTyping();
+    focusTaskForAsk("b");
+    releasePageFocus("task", "b");
+    unpinAfterTyping();
+    later(10 * 60_000);
+    assert.deepEqual(sent(), { kind: "task", id: "b" });
+  });
+
+  it("keeps an open item once a message about it is being typed, but never brings an expired one back", () => {
+    focusOnPage("task", "a");
+    pinWhileTyping();
+    releasePageFocus("task", "a");
+    later(10 * 60_000);
+    assert.deepEqual(sent(), { kind: "task", id: "a" });
+    focusOnPage("task", "b");
+    releasePageFocus("task", "b");
+    later(FOCUS_GRACE_MS + 1);
+    pinWhileTyping();
     assert.equal(sent(), null);
   });
 
@@ -167,5 +206,65 @@ describe("the page focus a message is sent with", () => {
     assert.deepEqual(sent(), { kind: "chat_thread", id: "root" });
     later(2);
     assert.equal(sent(), null);
+  });
+});
+
+describe("leaving something out of a chat", () => {
+  it("leaves out an open item until it is opened again or Ask Orbit is pressed on it", () => {
+    focusOnPage("task", "a");
+    leaveOut("focus");
+    assert.equal(sent(), null);
+    pinWhileTyping();
+    unpinPageFocus();
+    releasePageFocus("task", "a");
+    assert.equal(sent(), null);
+    focusOnPage("task", "a");
+    assert.deepEqual(sent(), { kind: "task", id: "a" });
+    leaveOut("focus");
+    focusTaskForAsk("a");
+    assert.deepEqual(sent(), { kind: "task", id: "a" });
+    leaveOut("focus");
+    focusOnPage("task", "b");
+    assert.deepEqual(sent(), { kind: "task", id: "b" });
+  });
+
+  it("leaves out the page's own record only while that record is open", () => {
+    place.pathname = "/companies/a";
+    leaveOut("page");
+    assert.equal(pageSnapshot().recordLeftOut, true);
+    place.pathname = "/companies/b";
+    assert.equal(pageSnapshot().recordLeftOut, undefined);
+
+    place.pathname = "/mail";
+    place.search = "?view=inbox&thread=one";
+    leaveOut("page");
+    place.search = "?view=inbox&q=terms&thread=one";
+    assert.equal(pageSnapshot().recordLeftOut, true);
+    place.search = "?view=inbox&thread=two";
+    assert.equal(pageSnapshot().recordLeftOut, undefined);
+  });
+
+  it("leaves out ticked rows until the ticks change", () => {
+    const { select } = usePageContextStore.getState();
+    select({ kind: "contacts", ids: ["a", "b"], path: "/tasks" });
+    leaveOut("selection");
+    assert.equal(pageSnapshot().selection, null);
+    select({ kind: "contacts", ids: ["a", "b", "c"], path: "/tasks" });
+    assert.deepEqual(pageSnapshot().selection, { kind: "contacts", ids: ["a", "b", "c"] });
+  });
+
+  it("leaves each part out on its own", () => {
+    place.pathname = "/companies/a";
+    focusOnPage("task", "a");
+    leaveOut("page");
+    assert.equal(pageSnapshot().recordLeftOut, true);
+    assert.deepEqual(sent(), { kind: "task", id: "a" });
+  });
+
+  it("knows which pages show one record", () => {
+    assert.equal(recordKey("/", ""), null);
+    assert.equal(recordKey("/tasks", "?view=overdue"), null);
+    assert.equal(recordKey("/mail", "?view=inbox"), null);
+    assert.equal(recordKey("/contacts/a", ""), "/contacts/a");
   });
 });

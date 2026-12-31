@@ -2,7 +2,9 @@ import { listCompanies, listMembers } from "@/lib/crm/companies";
 import { listContacts } from "@/lib/crm/contacts";
 import { listOpportunities } from "@/lib/crm/opportunities";
 import { listTasks } from "@/lib/crm/tasks";
+import { hasScope } from "@/lib/crm/scopes";
 import type { UserActor } from "@/lib/crm/types";
+import type { DocPick } from "@/lib/docs/client-types";
 import type { Mention, RecordMention } from "@/lib/mentions";
 import { listDocuments } from "@/lib/proposals/documents";
 import { KIND_LABELS, STATUS_LABELS } from "@/lib/proposals/model";
@@ -12,6 +14,7 @@ export type MentionOption = RecordMention & { detail: string | null };
 export type TagOption = Mention & { detail: string | null };
 
 const PEOPLE_LIMIT = 5;
+const DOC_LIMIT = 5;
 
 const ROLE_LABELS = { owner: "Owner", admin: "Admin", member: "Member" } as const;
 
@@ -69,4 +72,14 @@ export async function searchMentions(user: UserActor, query: string): Promise<Me
     })),
   ];
   return [...ranked(people, text).slice(0, PEOPLE_LIMIT), ...ranked(records, text)];
+}
+
+export function docTag(doc: DocPick): TagOption {
+  return { kind: "doc", id: doc.id, name: doc.title?.trim() || "Untitled", detail: [doc.shared ? "Shared" : "Private", doc.folderPath].filter(Boolean).join(" · ") };
+}
+
+export async function searchDocTags(user: UserActor, query: string): Promise<TagOption[]> {
+  if (!hasScope(user.scopes, "docs:read")) return [];
+  const { docPickTargets } = await import("@/lib/docs/view");
+  return (await docPickTargets(user, query.trim().slice(0, 80))).slice(0, DOC_LIMIT).map(docTag);
 }
