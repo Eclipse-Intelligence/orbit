@@ -10,7 +10,7 @@ export const STARTER_TEMPLATES: Starter[] = [
     key: "proposal",
     kind: "proposal",
     name: "Proposal",
-    settings: { accent: "#4124fb", validDays: 30, logo: null },
+    settings: { accent: "#4124fb", validDays: 30 },
     blocks: [
       { id: "t1", type: "tab", label: "Overview" },
       { id: "b1", type: "cover", title: "{{proposal.title}}", subtitle: "Prepared for {{contact.name}} at {{company.name}} by {{sender.name}}.", image: "" },
@@ -67,7 +67,7 @@ export const STARTER_TEMPLATES: Starter[] = [
     key: "mutual-nda",
     kind: "nda",
     name: "Mutual NDA",
-    settings: { accent: "#4124fb", validDays: 30, logo: null },
+    settings: { accent: "#4124fb", validDays: 30 },
     blocks: [
       { id: "b1", type: "cover", title: "Mutual non-disclosure agreement", subtitle: "Between {{workspace.name}} and {{company.name}}, dated {{today}}.", image: "" },
       {
@@ -107,7 +107,7 @@ export const STARTER_TEMPLATES: Starter[] = [
     key: "one-way-nda",
     kind: "nda",
     name: "One-way NDA",
-    settings: { accent: "#4124fb", validDays: 30, logo: null },
+    settings: { accent: "#4124fb", validDays: 30 },
     blocks: [
       { id: "b1", type: "cover", title: "Non-disclosure agreement", subtitle: "From {{workspace.name}} to {{company.name}}, dated {{today}}.", image: "" },
       {

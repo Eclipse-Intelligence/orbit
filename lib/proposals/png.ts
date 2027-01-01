@@ -1,5 +1,5 @@
 import { deflateSync, inflateSync } from "node:zlib";
-import { isDarkLogo } from "@/lib/proposals/logo-shade";
+import type { Content } from "@/lib/proposals/model";
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
@@ -155,11 +155,37 @@ function pngOf(dataUri: string) {
   return comma < 0 ? null : Buffer.from(dataUri.slice(comma + 1), "base64");
 }
 
-export function logoIsDark(dataUri: string | null | undefined) {
-  if (!dataUri) return false;
+export function isDarkLogo(rgba: ArrayLike<number>) {
+  let pixels = 0;
+  let clear = 0;
+  let weight = 0;
+  let light = 0;
+  for (let index = 0; index + 3 < rgba.length; index += 4) {
+    pixels += 1;
+    const alpha = rgba[index + 3] / 255;
+    if (alpha < 0.12) {
+      clear += 1;
+      continue;
+    }
+    const luminance = (0.2126 * rgba[index] + 0.7152 * rgba[index + 1] + 0.0722 * rgba[index + 2]) / 255;
+    weight += alpha;
+    light += luminance * alpha;
+  }
+  if (weight === 0 || clear < pixels * 0.05) return false;
+  return light / weight < 0.55;
+}
+
+const INK_BELOW = 200;
+const PAPER_FROM = 250;
+
+function inkShare(red: number, green: number, blue: number) {
+  const whiteness = Math.min(red, green, blue);
+  return Math.min(1, Math.max(0, (PAPER_FROM - whiteness) / (PAPER_FROM - INK_BELOW)));
+}
+
+export function isReadablePng(dataUri: string) {
   const file = pngOf(dataUri);
-  const bitmap = file ? decodePng(file) : null;
-  return bitmap ? isDarkLogo(bitmap.rgba) : false;
+  return file !== null && decodePng(file) !== null;
 }
 
 export function logoForDarkBand(dataUri: string | null | undefined) {
@@ -171,9 +197,19 @@ export function logoForDarkBand(dataUri: string | null | undefined) {
   if (!isDarkLogo(bitmap.rgba)) return file;
   const white = new Uint8Array(bitmap.rgba);
   for (let index = 0; index < white.length; index += 4) {
+    white[index + 3] = Math.round(white[index + 3] * inkShare(white[index], white[index + 1], white[index + 2]));
     white[index] = 255;
     white[index + 1] = 255;
     white[index + 2] = 255;
   }
   return encodePng({ width: bitmap.width, height: bitmap.height, rgba: white });
+}
+
+export function bandLogo(dataUri: string | null | undefined) {
+  const file = logoForDarkBand(dataUri);
+  return file ? `data:image/png;base64,${file.toString("base64")}` : null;
+}
+
+export function withBandLogo(content: Content): Content {
+  return { ...content, logo: bandLogo(content.logo) };
 }

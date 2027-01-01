@@ -20,6 +20,7 @@ import {
   updateDocument,
 } from "@/lib/proposals/documents";
 import { fieldValues, renderBlocks, tabsOf, totalLabel, totalsOf } from "@/lib/proposals/model";
+import { decodePng, encodePng } from "@/lib/proposals/png";
 import { clientDecline, clientSign, clientStep, openDocument, publicFile, publicKnowledgeFile, recordReading } from "@/lib/proposals/public";
 import { describeAction, recordNames, runTool } from "@/lib/assistant/tools";
 import { copyProposalImage } from "@/lib/proposals/media";
@@ -274,23 +275,24 @@ describe("proposals", () => {
     assert.equal(await openDocument("not-a-real-token-at-all-xxxxxx", { track: false }), null);
   });
 
-  it("puts the template's logo on drafts, the sent copy and the PDF", async () => {
-    const logo =
-      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-    await assert.rejects(
-      () => updateTemplate(owner, ndaTemplateId, { settings: { accent: "#4124fb", validDays: 30, logo: "data:image/svg+xml;base64,PHN2Zz4=" } }),
-      /logo must be a PNG/,
-    );
+  it("puts the workspace's logo on drafts, the sent copy and the PDF, in white when it is dark", async () => {
+    const setLogo = (logo: string | null) => saveBusinessDetails(owner, { name: "Eclipse", logo }, { operation: "proposal_test", source: "web" });
+    const logoOf = (ink: number[]) => `data:image/png;base64,${encodePng({ width: 2, height: 1, rgba: new Uint8Array([0, 0, 0, 0, ...ink]) }).toString("base64")}`;
+    const dark = logoOf([17, 17, 17, 255]);
+    const inkIn = (logo: string | null | undefined) => [...decodePng(Buffer.from(logo!.split(",")[1], "base64"))!.rgba.subarray(4)];
     const id = await createDocument(owner, { templateId: ndaTemplateId, companyId: pulseId, contactId: andrewId });
     assert.equal((await getDocument(owner, id)).preview.logo, null);
-    await updateTemplate(owner, ndaTemplateId, { settings: { accent: "#4124fb", validDays: 30, logo } });
-    assert.equal((await getDocument(owner, id)).preview.logo, logo);
+    await setLogo(dark);
+    assert.deepEqual(inkIn((await getDocument(owner, id)).preview.logo), [255, 255, 255, 255]);
     const token = tokenOf((await sendDocument(owner, id, { email: false })).url);
-    assert.equal((await openDocument(token, { track: false }))!.content.logo, logo);
+    const stored = await getAdminPool().query<{ logo: string }>("select content->>'logo' as logo from crm.document_versions where document_id = $1", [id]);
+    assert.equal(stored.rows[0].logo, dark);
     const issued = await documentFile(owner, id, "issued");
     assert.ok(issued && issued.data.subarray(0, 5).toString() === "%PDF-");
-    await updateTemplate(owner, ndaTemplateId, { settings: { accent: "#4124fb", validDays: 30, logo: null } });
-    assert.equal((await openDocument(token, { track: false }))!.content.logo, logo);
+    await setLogo(null);
+    assert.equal((await getDocument(owner, id)).preview.logo, null);
+    assert.deepEqual(inkIn((await getDocument(owner, id)).version!.content.logo), [255, 255, 255, 255]);
+    assert.deepEqual(inkIn((await openDocument(token, { track: false }))!.content.logo), [255, 255, 255, 255]);
   });
 
   it("puts the company's deal in the Proposal stage, or adds one there, only once the proposal is sent", async () => {

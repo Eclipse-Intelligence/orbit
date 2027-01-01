@@ -46,7 +46,6 @@ export default function ProposalSite({
   page,
   followHash,
   extras,
-  logoDark,
   actions,
   lead,
   footer,
@@ -61,7 +60,6 @@ export default function ProposalSite({
   page?: boolean;
   followHash?: boolean;
   extras?: SiteExtras;
-  logoDark?: boolean;
   actions?: (select: (slug: string) => void) => ReactNode;
   lead?: ReactNode;
   footer?: ReactNode;
@@ -175,7 +173,7 @@ export default function ProposalSite({
 
   return (
     <div ref={root} className="flex flex-col">
-      <ProposalBand content={content} logoDark={logoDark} compact={!page} rounded={page ? undefined : showBar ? "top" : "all"} />
+      <ProposalBand content={content} compact={!page} rounded={page ? undefined : showBar ? "top" : "all"} />
       {showBar && (
         <div
           ref={bar}

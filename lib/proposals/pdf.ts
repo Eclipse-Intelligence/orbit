@@ -312,7 +312,7 @@ async function band(pdf: PDFDocument, writer: Writer, fonts: Fonts, content: Con
   );
   const logoFile = logoForDarkBand(content.logo);
   const logo = logoFile ? await pdf.embedPng(logoFile).catch(() => null) : null;
-  const logoBox = logo ? logo.scaleToFit(Math.min(170, inner - detailsWidth - 24), 40) : { width: 40, height: 5 };
+  const logoBox = logo ? logo.scaleToFit(Math.min(170, inner - detailsWidth - 24), 40) : { width: 0, height: 0 };
   const detailsHeight = details.length * 12;
   const topHeight = Math.max(logoBox.height, detailsHeight);
   const title = wrap(cover?.title || content.title, fonts.bold, 26, inner).slice(0, 4);
@@ -320,21 +320,18 @@ async function band(pdf: PDFDocument, writer: Writer, fonts: Fonts, content: Con
   const meta = [`Issued ${longDate(content.issuedAt)}`, content.validUntil ? `Valid until ${longDate(content.validUntil)}` : "", `From ${content.sender.name}`].filter(Boolean).join(" · ");
   const metaLines = wrap(meta, fonts.regular, 9.5, inner);
   const padding = 40;
-  const height = padding + topHeight + 44 + title.length * 32 + (subtitle.length ? 6 + subtitle.length * 17 : 0) + 12 + metaLines.length * 14 + padding;
+  const topSpace = topHeight > 0 ? topHeight + 44 : 0;
+  const height = padding + topSpace + title.length * 32 + (subtitle.length ? 6 + subtitle.length * 17 : 0) + 12 + metaLines.length * 14 + padding;
   const page = writer.page;
   page.drawRectangle({ x: 0, y: HEIGHT - height, width: WIDTH, height, color: BAND });
   page.drawRectangle({ x: 0, y: HEIGHT - height, width: WIDTH, height: 3, color: accent });
   let y = HEIGHT - padding;
-  if (logo && logoFile) {
-    page.drawImage(logo, { x: MARGIN, y: y - logoBox.height, width: logoBox.width, height: logoBox.height });
-  } else {
-    page.drawRectangle({ x: MARGIN, y: y - 5, width: 40, height: 5, color: accent });
-  }
+  if (logo) page.drawImage(logo, { x: MARGIN, y: y - logoBox.height, width: logoBox.width, height: logoBox.height });
   details.forEach((line, index) => {
     const font = line.bold ? fonts.bold : fonts.regular;
     page.drawText(line.text, { x: WIDTH - MARGIN - font.widthOfTextAtSize(line.text, 8.5), y: y - 9 - index * 12, size: 8.5, font, color: line.bold ? ON_BAND : ON_BAND_SOFT });
   });
-  y -= topHeight + 44;
+  y -= topSpace;
   for (const line of title) {
     page.drawText(line, { x: MARGIN, y: y - 24, size: 26, font: fonts.bold, color: ON_BAND });
     y -= 32;

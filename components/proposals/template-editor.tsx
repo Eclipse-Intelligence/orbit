@@ -1,13 +1,12 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Button from "@/components/_ui/button";
 import { Input } from "@/components/_ui/input";
 import SectionHeader from "@/components/crm/section-header";
 import { recordSelectClass } from "@/components/crm/record-form";
 import type { Viewer } from "@/components/crm/viewer";
-import { ProposalLogo } from "@/components/proposals/proposal-document";
 import ProposalSite from "@/components/proposals/proposal-site";
 import { createTemplateAction, saveTemplateAction } from "@/app/(crm)/proposals/actions";
 import { BlockEditor, type KnowledgeOption } from "@/components/proposals/block-editor";
@@ -16,7 +15,6 @@ import {
   consentText,
   EMPTY_BUSINESS,
   fieldValues,
-  LOGO_MAX_LENGTH,
   renderBlocks,
   totalsOf,
   type Block,
@@ -25,6 +23,7 @@ import {
   type Item,
   type TemplateStatus,
 } from "@/lib/proposals/model";
+import { SETTINGS_PATHS } from "@/lib/settings-nav";
 import { reloadIfStaleDeploy } from "@/lib/stale-deploy";
 import { cn } from "@/lib/utils";
 
@@ -32,82 +31,6 @@ const SAMPLE_ITEMS: Item[] = [
   { productId: null, name: "Starter package", description: "Three months of work, with weekly reporting.", billing: "one_off", unitPrice: 2500, quantity: 1 },
   { productId: null, name: "Pro", description: "Ongoing monitoring.", billing: "monthly", unitPrice: 900, quantity: 1 },
 ];
-
-async function logoPng(file: File) {
-  const url = URL.createObjectURL(file);
-  try {
-    const image = new Image();
-    image.src = url;
-    await image.decode();
-    const vector = file.type === "image/svg+xml";
-    const width = image.naturalWidth || 800;
-    const height = image.naturalHeight || 240;
-    const scale = Math.min(vector ? Infinity : 1, 800 / width, 240 / height);
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    canvas.getContext("2d")?.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/png");
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-function LogoField({ logo, company, onChange }: { logo: string | null; company: string; onChange: (logo: string | null) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  async function pick(file: File | undefined) {
-    if (input.current) input.current.value = "";
-    if (!file) return;
-    setError(null);
-    try {
-      const png = await logoPng(file);
-      if (png.length > LOGO_MAX_LENGTH) {
-        setError("That logo is too large. Use a simpler or smaller image.");
-        return;
-      }
-      onChange(png);
-    } catch {
-      setError("That file couldn't be read as an image. Use a PNG, JPEG or SVG.");
-    }
-  }
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor="template-logo" className="caption-style text-subtle">
-        Logo
-      </label>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="flex h-14 w-44 items-center rounded-lg bg-white px-3 shadow-[0_0_0_1px_var(--input)]">
-          {logo ? <ProposalLogo src={logo} company={company} className="h-9 w-full" /> : <span className="caption-style text-[#6b6b6b]">No logo</span>}
-        </span>
-        <input
-          ref={input}
-          id="template-logo"
-          type="file"
-          accept="image/png,image/jpeg,image/svg+xml,image/webp"
-          className="sr-only"
-          onChange={(event) => void pick(event.target.files?.[0])}
-        />
-        <Button variant="secondary" size="sm" onClick={() => input.current?.click()}>
-          {logo ? "Change" : "Upload logo"}
-        </Button>
-        {logo && (
-          <Button variant="ghost" size="sm" onClick={() => onChange(null)}>
-            Remove
-          </Button>
-        )}
-      </div>
-      <p className="caption-style text-subtle leading-[1.4]">Use a PNG or SVG made for a white background.</p>
-      {error && (
-        <p role="alert" className="caption-style text-danger">
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
 
 function samplePreview(
   template: { kind: Template["kind"]; blocks: Block[]; accent: string; logo: string | null; validDays: number },
@@ -148,18 +71,19 @@ export default function TemplateEditor({
   template,
   knowledge = [],
   business = EMPTY_BUSINESS,
+  logo = null,
 }: {
   viewer: Viewer;
   template: Template;
   knowledge?: KnowledgeOption[];
   business?: BusinessDetails;
+  logo?: string | null;
 }) {
   const router = useRouter();
   const [name, setName] = useState(template.name);
   const [status, setStatus] = useState<TemplateStatus>(template.status);
   const [blocks, setBlocks] = useState(template.blocks);
   const [accent, setAccent] = useState(template.settings.accent);
-  const [logo, setLogo] = useState(template.settings.logo);
   const [validDays, setValidDays] = useState(String(template.settings.validDays));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: "status" | "alert" } | null>(null);
@@ -171,7 +95,7 @@ export default function TemplateEditor({
     setBusy(true);
     setMessage(null);
     try {
-      const result = await saveTemplateAction(template.id, { name, status: nextStatus, blocks, settings: { accent, logo, validDays: Number(validDays) || 30 } });
+      const result = await saveTemplateAction(template.id, { name, status: nextStatus, blocks, settings: { accent, validDays: Number(validDays) || 30 } });
       if (!result.data) {
         setMessage({ text: result.error ?? "That didn't save.", tone: "alert" });
         return false;
@@ -278,7 +202,12 @@ export default function TemplateEditor({
                 <Input id="template-days" type="number" min={1} max={365} value={validDays} onChange={(event) => setValidDays(event.target.value)} />
               </div>
             </div>
-            <LogoField logo={logo} company={business.name || viewer.name} onChange={setLogo} />
+            <p className="caption-style text-subtle">
+              Logo:{" "}
+              <Button variant="link" size="none" href={`${SETTINGS_PATHS.brand}#business-details`}>
+                Settings › Brand
+              </Button>
+            </p>
             {template.kind === "nda" && <p className="caption-style text-subtle">Have a solicitor check this wording.</p>}
             <BlockEditor blocks={blocks} onChange={setBlocks} kind={template.kind} knowledge={knowledge} />
           </div>

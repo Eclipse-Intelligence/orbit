@@ -1,6 +1,6 @@
 import { assertScope } from "@/lib/crm/scopes";
 import { createHash, randomBytes } from "node:crypto";
-import { readBusinessDetailsInDb } from "@/lib/crm/business-details";
+import { readBusinessDetailsInDb, readBusinessLogoInDb } from "@/lib/crm/business-details";
 import { getCompany, readCompanyInDb } from "@/lib/crm/companies";
 import { getContact, readContactInDb } from "@/lib/crm/contacts";
 import { withActor } from "@/lib/crm/context";
@@ -42,6 +42,7 @@ import {
 } from "@/lib/proposals/model";
 import { openOriginal, readOriginal } from "@/lib/proposals/original";
 import { renderPdf, type PdfEvent, type PdfSignature } from "@/lib/proposals/pdf";
+import { withBandLogo } from "@/lib/proposals/png";
 import { signatureImage } from "@/lib/proposals/signature";
 import { readSteps, seedSteps } from "@/lib/proposals/steps";
 import { siteOrigin } from "@/lib/site-url";
@@ -278,11 +279,6 @@ async function partiesFor(db: Db, actor: Actor, row: { company_id: string | null
   return { company, contact, sender, business, ourCompany: business.name.trim() || sender.name };
 }
 
-async function templateLogo(db: Db, templateId: string, fallback: string | null) {
-  const result = await db.query<{ settings: unknown }>("select settings from crm.document_templates where id = $1", [templateId]);
-  return result.rows[0] ? readSettings(result.rows[0].settings).logo : fallback;
-}
-
 async function withDocuments(db: Db, actor: Actor, blocks: Block[]): Promise<Block[]> {
   const ids = [...new Set(blocks.flatMap((block) => (block.type === "documents" ? block.items.map((item) => item.id) : [])))];
   if (ids.length === 0) return blocks;
@@ -327,7 +323,7 @@ async function buildContent(db: Db, actor: Actor, row: DocumentRow, issuedAt: st
   const parties = await partiesFor(db, actor, row);
   const items = Array.isArray(row.items) ? row.items : [];
   const settings = readSettings(row.settings);
-  const logo = row.status === "draft" && row.template_id ? await templateLogo(db, row.template_id, settings.logo) : settings.logo;
+  const logo = await readBusinessLogoInDb(db, actor.workspaceId);
   const values = fieldValues({
     company: parties.company,
     contact: {
@@ -591,9 +587,9 @@ export async function getDocument(actor: Actor, id: string): Promise<DocumentDet
       blocks: readBlocks(row.blocks),
       settings: readSettings(row.settings),
       declineReason: row.decline_reason,
-      version: version ? { id: version.id, number: version.number, content: version.content, hash: version.content_hash } : null,
+      version: version ? { id: version.id, number: version.number, content: withBandLogo(version.content), hash: version.content_hash } : null,
       link: link ? publicUrl(decryptSecret(link.token_cipher)) : null,
-      preview: built.content,
+      preview: withBandLogo(built.content),
       missing: built.missing,
       placeholders: built.placeholders,
       signatures: signatures.rows.filter((signature) => signature.version_id === row.current_version_id).map(toSignature),
