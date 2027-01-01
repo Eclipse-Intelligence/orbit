@@ -35,7 +35,6 @@ export function proposalForAgent(detail: DocumentDetail) {
     preview: undefined,
     wording: doc,
     pdf,
-    settings: { ...detail.settings, logo: detail.settings.logo ? "set" : null },
     signatures: detail.signatures.map((signature) => ({ ...signature, signatureImage: signature.signatureImage ? "drawn" : null })),
     version: detail.version ? { number: detail.version.number, hash: detail.version.hash } : null,
     readingSecondsByTab: readingTotals(detail.events),
@@ -47,10 +46,6 @@ export function onlyFields<T extends string>(args: Record<string, unknown>, keys
   const picked: Partial<Record<T, unknown>> = {};
   for (const key of keys) if (args[key] !== undefined) picked[key] = args[key];
   return picked;
-}
-
-export function templateForAgent(template: Template) {
-  return { ...template, settings: { ...template.settings, logo: template.settings.logo ? "set" : null } };
 }
 
 export function templateSettings(template: Template, args: { accent?: unknown; validDays?: unknown }) {

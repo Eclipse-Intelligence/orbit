@@ -33,6 +33,7 @@ import {
   withdrawDocument,
 } from "@/lib/proposals/documents";
 import { AGREEMENT_KINDS } from "@/lib/proposals/model";
+import { encodePng } from "@/lib/proposals/png";
 import { clientSign, openDocument, publicFile, recordReading } from "@/lib/proposals/public";
 import { addStep } from "@/lib/proposals/steps";
 import { runWorkflowTick } from "@/lib/workflows/engine";
@@ -182,6 +183,20 @@ describe("agreements", () => {
   });
 
   useServerlessPool();
+
+  it("carries the workspace's logo whichever template was edited last", async () => {
+    const logo = `data:image/png;base64,${encodePng({ width: 2, height: 1, rgba: new Uint8Array([0, 0, 0, 0, 250, 250, 250, 255]) }).toString("base64")}`;
+    const { id } = await draftFrom("Between {{workspace.name}} and {{contact.name}}.");
+    assert.equal((await getDocument(owner, id)).preview.logo, null);
+    await saveBusinessDetails(owner, { name: "Eclipse", logo }, { operation: "agreement_test", source: "web" });
+    for (const templateId of [proposalTemplateId, ndaTemplateId]) {
+      await updateTemplate(owner, templateId, { status: "active" });
+      assert.equal((await getDocument(owner, (await draftFrom("Between {{workspace.name}} and {{contact.name}}.")).id)).preview.logo, logo);
+    }
+    const token = tokenOf((await sendDocument(owner, id, { email: false })).url);
+    assert.equal((await openDocument(token, { track: false }))!.content.logo, logo);
+    await saveBusinessDetails(owner, { name: "Eclipse", logo: null }, { operation: "agreement_test", source: "web" });
+  });
 
   it("is signed by someone with no company, in their own name", async () => {
     const riley = await personOnTheirOwn("Riley");

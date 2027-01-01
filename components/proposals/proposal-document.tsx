@@ -94,7 +94,7 @@ function Body({ value }: { value: string }) {
   return <div className="flex flex-col gap-4">{out}</div>;
 }
 
-export function ProposalLogo({ src, company, className, white }: { src: string; company: string; className?: string; white?: boolean }) {
+export function ProposalLogo({ src, company, className }: { src: string; company: string; className?: string }) {
   return (
     <Asset
       type="image"
@@ -103,7 +103,7 @@ export function ProposalLogo({ src, company, className, white }: { src: string; 
       width={4}
       height={1}
       fit="contain"
-      mediaClassName={cn("object-left", white && "brightness-0 invert")}
+      mediaClassName="object-left"
       unoptimized
       className={cn("h-10 w-40", className)}
     />

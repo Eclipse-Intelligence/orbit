@@ -4,7 +4,8 @@ import { recordAudit } from "@/lib/crm/mutate";
 import type { Actor, Provenance, UserActor } from "@/lib/crm/types";
 import type { Db } from "@/lib/db/pool";
 import { normaliseWebsite } from "@/lib/personal-context-rules";
-import { BUSINESS_LIMITS, EMPTY_BUSINESS, type BusinessDetails } from "@/lib/proposals/model";
+import { BUSINESS_LIMITS, EMPTY_BUSINESS, logoSchema, type BusinessDetails } from "@/lib/proposals/model";
+import { isReadablePng } from "@/lib/proposals/png";
 
 type BusinessRow = {
   business_name: string;
@@ -38,6 +39,15 @@ export async function readBusinessDetailsInDb(db: Db, workspaceId: string): Prom
     email: row.business_email,
     website: row.business_website,
   };
+}
+
+export async function readBusinessLogoInDb(db: Db, workspaceId: string) {
+  const result = await db.query<{ logo: string | null }>("select logo from crm.workspace_brands where workspace_id = $1", [workspaceId]);
+  return result.rows[0]?.logo ?? null;
+}
+
+export async function getBusinessLogo(actor: Actor) {
+  return withActor(actor, (db) => readBusinessLogoInDb(db, actor.workspaceId));
 }
 
 export async function getBusinessDetails(actor: Actor): Promise<BusinessDetails> {
@@ -87,24 +97,41 @@ export function cleanBusinessDetails(raw: unknown): BusinessDetails {
   };
 }
 
+function cleanLogo(raw: unknown) {
+  const logo = (raw as Record<string, unknown>).logo;
+  if (logo === undefined) return undefined;
+  const parsed = logoSchema.safeParse(logo);
+  if (!parsed.success || (parsed.data !== null && !isReadablePng(parsed.data))) {
+    throw new CrmError("invalid_input", "The logo must be a PNG image of up to about 200 KB.", 400, { field: "logo" });
+  }
+  return parsed.data;
+}
+
 export async function saveBusinessDetails(actor: UserActor, raw: unknown, provenance: Provenance): Promise<BusinessDetails> {
   if (actor.role !== "owner" && actor.role !== "admin") throw new CrmError("forbidden", FORBIDDEN, 403);
   const next = cleanBusinessDetails(raw);
+  const logo = cleanLogo(raw);
+  const logoChange = (value: string | null) => (logo === undefined ? {} : { logo: value ? "set" : null });
   return withActor(actor, async (db) => {
     const before = await readBusinessDetailsInDb(db, actor.workspaceId);
+    const logoBefore = logo === undefined ? null : await readBusinessLogoInDb(db, actor.workspaceId);
     await db
       .query(
-        `insert into crm.workspace_brands (workspace_id, business_name, business_address, business_phone, business_email, business_website, updated_by)
-         values ($1, $2, $3, $4, $5, $6, $7)
+        `insert into crm.workspace_brands (workspace_id, business_name, business_address, business_phone, business_email, business_website, updated_by, logo)
+         values ($1, $2, $3, $4, $5, $6, $7, $8)
          on conflict (workspace_id) do update set business_name = excluded.business_name, business_address = excluded.business_address,
-           business_phone = excluded.business_phone, business_email = excluded.business_email, business_website = excluded.business_website, updated_by = excluded.updated_by`,
-        [actor.workspaceId, next.name, next.address, next.phone, next.email, next.website, actor.userId],
+           business_phone = excluded.business_phone, business_email = excluded.business_email, business_website = excluded.business_website, updated_by = excluded.updated_by,
+           logo = case when $9 then excluded.logo else workspace_brands.logo end`,
+        [actor.workspaceId, next.name, next.address, next.phone, next.email, next.website, actor.userId, logo ?? null, logo !== undefined],
       )
       .catch((error: unknown) => {
         if (isPgError(error) && error.code === "42501") throw new CrmError("forbidden", FORBIDDEN, 403);
         throw error;
       });
-    await recordAudit(db, actor, "workspace_brand.business_updated", "workspace_brand", actor.workspaceId, provenance, { before, after: next });
+    await recordAudit(db, actor, "workspace_brand.business_updated", "workspace_brand", actor.workspaceId, provenance, {
+      before: { ...before, ...logoChange(logoBefore) },
+      after: { ...next, ...logoChange(logo ?? null) },
+    });
     return readBusinessDetailsInDb(db, actor.workspaceId);
   });
 }

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { CrmError } from "@/lib/crm/errors";
 import type { Actor } from "@/lib/crm/types";
 import { createProduct, createTemplate, getTemplate, listProducts, listTemplates, updateProduct, updateTemplate } from "@/lib/proposals/catalogue";
-import { BLOCKS_GUIDE, proposalForAgent, templateForAgent, templateSettings } from "@/lib/proposals/agent";
+import { BLOCKS_GUIDE, proposalForAgent, templateSettings } from "@/lib/proposals/agent";
 import { DOCUMENT_KINDS } from "@/lib/proposals/model";
 import { createAgreement, createDocument, getDocument, listDocuments, reviseDocument, updateDocument } from "@/lib/proposals/documents";
 import { STARTER_TEMPLATES } from "@/lib/proposals/starters";
@@ -177,7 +177,7 @@ export function registerProposalTools(server: McpServer, actor: Actor) {
   server.registerTool(
     "get_proposal_template",
     { description: "One proposal or NDA template: name, kind, status, settings (accent colour, days valid) and every block, including the default Next steps.", inputSchema: { id: z.uuid() } },
-    async (args) => run(async () => ({ template: templateForAgent(await getTemplate(actor, args.id)) })),
+    async (args) => run(async () => ({ template: await getTemplate(actor, args.id) })),
   );
 
   server.registerTool(
@@ -204,7 +204,7 @@ export function registerProposalTools(server: McpServer, actor: Actor) {
         if (args.blocks !== undefined || args.status !== undefined || settings) {
           template = await updateTemplate(actor, template.id, { blocks: args.blocks, status: args.status, settings }, provenance);
         }
-        return { template: templateForAgent(template) };
+        return { template };
       }),
   );
 
@@ -231,7 +231,7 @@ export function registerProposalTools(server: McpServer, actor: Actor) {
           { name: args.name, status: args.status, blocks: args.blocks, settings: templateSettings(current, { accent: args.accent, validDays: args.valid_days }) },
           { operation: "update_proposal_template", source: "mcp" },
         );
-        return { template: templateForAgent(template) };
+        return { template };
       }),
   );
 

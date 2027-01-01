@@ -6,6 +6,7 @@ import Button from "@/components/_ui/button";
 import Field from "@/components/_ui/field";
 import { Input } from "@/components/_ui/input";
 import { Textarea } from "@/components/_ui/textarea";
+import BusinessLogoField from "@/components/crm/business-logo-field";
 import { SettingsCard } from "@/components/crm/settings-ui";
 import { saveBusinessDetailsAction } from "@/app/(crm)/settings/brand/actions";
 import { BUSINESS_LIMITS, type BusinessDetails } from "@/lib/proposals/model";
@@ -17,15 +18,28 @@ function same(left: BusinessDetails, right: BusinessDetails) {
   return (Object.keys(left) as Key[]).every((key) => left[key].trim() === right[key].trim());
 }
 
-export default function BusinessDetailsSettings({ business, canEdit, workspaceName }: { business: BusinessDetails; canEdit: boolean; workspaceName: string | null }) {
+export default function BusinessDetailsSettings({
+  business,
+  logo: initialLogo,
+  canEdit,
+  workspaceName,
+}: {
+  business: BusinessDetails;
+  logo: string | null;
+  canEdit: boolean;
+  workspaceName: string | null;
+}) {
   const router = useRouter();
   const [saved, setSaved] = useState(business);
   const [values, setValues] = useState(business);
-  const [errors, setErrors] = useState<Partial<Record<Key, string>>>({});
+  const [savedLogo, setSavedLogo] = useState(initialLogo);
+  const [logo, setLogo] = useState(initialLogo);
+  const [errors, setErrors] = useState<Partial<Record<Key | "logo", string>>>({});
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const dirty = !same(values, saved);
+  const logoChanged = logo !== savedLogo;
+  const dirty = !same(values, saved) || logoChanged;
 
   function update(key: Key, value: string) {
     setValues((current) => ({ ...current, [key]: value }));
@@ -34,21 +48,36 @@ export default function BusinessDetailsSettings({ business, canEdit, workspaceNa
     setStatus(null);
   }
 
+  function updateLogo(next: string | null) {
+    setLogo(next);
+    setErrors((current) => ({ ...current, logo: undefined }));
+    setError(null);
+    setStatus(null);
+  }
+
+  function undo() {
+    setValues(saved);
+    setLogo(savedLogo);
+    setErrors({});
+    setError(null);
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setPending(true);
     setError(null);
     setStatus(null);
     try {
-      const result = await saveBusinessDetailsAction(values);
+      const result = await saveBusinessDetailsAction(logoChanged ? { ...values, logo } : values);
       if (result.error || !result.saved) {
         const message = result.error ?? "Couldn't save. Try again.";
-        if (result.field && result.field in values) setErrors({ [result.field]: message });
+        if (result.field && (result.field === "logo" || result.field in values)) setErrors({ [result.field]: message });
         else setError(message);
         return;
       }
       setSaved(result.saved);
       setValues(result.saved);
+      setSavedLogo(logo);
       setStatus("Saved");
       router.refresh();
     } catch (problem) {
@@ -63,8 +92,16 @@ export default function BusinessDetailsSettings({ business, canEdit, workspaceNa
   }
 
   return (
-    <SettingsCard id="business-details" title="Business details" description={workspaceName ? `Shown on proposals. Only in ${workspaceName}.` : "Shown on proposals."}>
+    <SettingsCard id="business-details" title="Business details" description={workspaceName ? `Shown on proposals and agreements. Only in ${workspaceName}.` : "Shown on proposals and agreements."}>
       <form className="flex flex-col gap-4" noValidate onSubmit={save}>
+        <BusinessLogoField
+          logo={logo}
+          company={values.name}
+          canEdit={canEdit}
+          error={errors.logo}
+          onChange={updateLogo}
+          onError={(message) => setErrors((current) => ({ ...current, logo: message }))}
+        />
         <Field label="Business name" htmlFor="business-name" error={errors.name}>
           <Input
             id="business-name"
@@ -155,7 +192,7 @@ export default function BusinessDetailsSettings({ business, canEdit, workspaceNa
               )}
             </Button>
             {dirty && !pending && (
-              <Button variant="ghost" size="sm" type="button" onClick={() => setValues(saved)}>
+              <Button variant="ghost" size="sm" type="button" onClick={undo}>
                 Undo<span className="sr-only"> business details changes</span>
               </Button>
             )}

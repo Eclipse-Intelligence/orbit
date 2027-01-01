@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { deflateSync } from "node:zlib";
 import { after, before, describe, it } from "node:test";
 import { PDFDocument } from "pdf-lib";
-import { getBusinessDetails, saveBusinessDetails } from "@/lib/crm/business-details";
+import { getBusinessDetails, getBusinessLogo, saveBusinessDetails } from "@/lib/crm/business-details";
 import { createCompany } from "@/lib/crm/companies";
 import { createContact } from "@/lib/crm/contacts";
 import { CrmError } from "@/lib/crm/errors";
@@ -11,10 +11,9 @@ import type { UserActor } from "@/lib/crm/types";
 import { getAdminPool, getPool } from "@/lib/db/pool";
 import { createTemplate, updateTemplate } from "@/lib/proposals/catalogue";
 import { countersignDocument, createDocument, documentFile, getDocument, sendDocument } from "@/lib/proposals/documents";
-import { isDarkLogo } from "@/lib/proposals/logo-shade";
 import { bandAccent, businessLines, missingMessage, senderCompany, type Content } from "@/lib/proposals/model";
 import { renderPdf } from "@/lib/proposals/pdf";
-import { decodePng, encodePng, logoForDarkBand, logoIsDark } from "@/lib/proposals/png";
+import { bandLogo, decodePng, encodePng, isDarkLogo, logoForDarkBand } from "@/lib/proposals/png";
 import { clientSign, openDocument } from "@/lib/proposals/public";
 import { createAgent, createUser, queryAsUser, reapplyMigrationsFrom, resetDatabase, useServerlessPool } from "./helpers";
 
@@ -138,6 +137,68 @@ describe("business details", () => {
     assert.equal((await getBusinessDetails(agent.actor)).name, "Ridgeon Consultancy");
     const strangerAgent = await createAgent(stranger.workspaceId, ["crm:read"]);
     assert.equal((await getBusinessDetails(strangerAgent.actor)).name, "Other Ltd");
+  });
+
+  it("keeps one logo per workspace, set by owners and admins and left alone when only the details change", async () => {
+    const logo = dataUri(textLogo([0, 0, 0, 255]));
+    const details = await getBusinessDetails(owner);
+    assert.equal(await getBusinessLogo(owner), null);
+    await assert.rejects(() => saveBusinessDetails(member, { ...details, logo }, WEB), forbidden);
+    assert.deepEqual(await saveBusinessDetails(admin, { ...details, logo }, WEB), details);
+    assert.equal(await getBusinessLogo(member), logo);
+    await saveBusinessDetails(owner, details, WEB);
+    assert.equal(await getBusinessLogo(member), logo);
+    assert.equal(await getBusinessLogo(stranger), null);
+    const agent = await createAgent(owner.workspaceId, ["crm:read"]);
+    assert.equal(await getBusinessLogo(agent.actor), logo);
+
+    for (const bad of ["data:image/svg+xml;base64,PHN2Zz4=", "https://ridgeon.test/logo.png", dataUri(Buffer.from("not a png")), `data:image/png;base64,${"A".repeat(300_001)}`, 42]) {
+      await assert.rejects(
+        () => saveBusinessDetails(owner, { ...details, logo: bad }, WEB),
+        (error: unknown) => error instanceof CrmError && error.details?.field === "logo" && /must be a PNG/.test(error.message),
+      );
+    }
+    assert.equal(await getBusinessLogo(owner), logo);
+
+    const audit = await getAdminPool().query<{ changes: Record<"before" | "after", { logo?: string | null }> }>(
+      `select changes from crm.audit_events where workspace_id = $1 and event_type = 'workspace_brand.business_updated' order by created_at desc limit 2`,
+      [owner.workspaceId],
+    );
+    assert.equal("logo" in audit.rows[0].changes.after, false);
+    assert.deepEqual([audit.rows[1].changes.before.logo, audit.rows[1].changes.after.logo], [null, "set"]);
+
+    await saveBusinessDetails(owner, { ...details, logo: null }, WEB);
+    assert.equal(await getBusinessLogo(owner), null);
+  });
+
+  it("moves the logo from the templates to the workspace once, preferring an active template", async () => {
+    const pool = getAdminPool();
+    const migration = "20270423100000_workspace_logo.sql";
+    const active = dataUri(textLogo([0, 0, 0, 255]));
+    const draft = dataUri(textLogo([0, 0, 90, 255]));
+    const withLogo = async (actor: UserActor, logo: string | null, status: "active" | "draft", updatedAt: string) => {
+      const template = await createTemplate(actor, { starter: "proposal" });
+      await pool.query("update crm.document_templates set status = $2, settings = settings || jsonb_build_object('logo', $3::text), updated_at = $4 where id = $1", [template.id, status, logo, updatedAt]);
+      return template.id;
+    };
+    const ids = [
+      await withLogo(owner, active, "active", "2026-10-01"),
+      await withLogo(owner, null, "active", "2026-12-01"),
+      await withLogo(owner, draft, "draft", "2026-12-15"),
+      await withLogo(stranger, draft, "draft", "2026-10-01"),
+    ];
+    await pool.query("delete from crm.workspace_brands where workspace_id = $1", [stranger.workspaceId]);
+    await pool.query("alter table crm.workspace_brands drop column logo");
+    await reapplyMigrationsFrom(migration);
+    assert.equal(await getBusinessLogo(owner), active);
+    assert.equal((await getBusinessDetails(owner)).name, "Ridgeon Consultancy");
+    assert.equal(await getBusinessLogo(stranger), draft);
+
+    await saveBusinessDetails(owner, { ...(await getBusinessDetails(owner)), logo: null }, WEB);
+    await reapplyMigrationsFrom(migration);
+    assert.equal(await getBusinessLogo(owner), null);
+    await pool.query("delete from crm.document_templates where id = any($1::uuid[])", [ids]);
+    await saveBusinessDetails(stranger, { name: "Other Ltd", logo: null }, WEB);
   });
 
   it("prints the sender's name in From, never the workspace name, and uses the business name where a company is needed", async () => {
@@ -296,14 +357,16 @@ describe("business details", () => {
     const transparent = solidPng(4, 4, [0, 0, 0, 0]);
     const navyTile = textLogo([255, 255, 255, 255], [16, 24, 64, 255]);
     const blackTile = solidPng(8, 4, [10, 10, 10, 255]);
-    assert.equal(logoIsDark(dataUri(black)), true);
-    assert.equal(logoIsDark(dataUri(navyTile)), false);
-    assert.equal(logoIsDark(dataUri(blackTile)), false);
+    const dark = (png: Buffer) => isDarkLogo(decodePng(png)!.rgba);
+    assert.equal(dark(black), true);
+    assert.equal(dark(navyTile), false);
+    assert.equal(dark(blackTile), false);
     assert.ok(logoForDarkBand(dataUri(navyTile))!.equals(navyTile));
     assert.ok(logoForDarkBand(dataUri(blackTile))!.equals(blackTile));
-    assert.equal(logoIsDark(dataUri(white)), false);
-    assert.equal(logoIsDark(dataUri(transparent)), false);
-    assert.equal(logoIsDark(null), false);
+    assert.equal(dark(white), false);
+    assert.equal(dark(transparent), false);
+    assert.equal(bandLogo(null), null);
+    assert.equal(bandLogo(dataUri(white)), dataUri(white));
     const whitened = decodePng(logoForDarkBand(dataUri(black))!)!;
     assert.deepEqual([...whitened.rgba.subarray(0, 4)], [255, 255, 255, 0]);
     assert.deepEqual([...whitened.rgba.subarray(36, 40)], [255, 255, 255, 255]);
@@ -320,6 +383,23 @@ describe("business details", () => {
     assert.deepEqual([...decoded.rgba], [0, 0, 0, 255, 255, 255, 255, 0]);
     assert.equal(isDarkLogo(decoded.rgba), true);
     assert.equal(decodePng(Buffer.from("not a png")), null);
+  });
+
+  it("keeps the white parts inside a dark logo visible by cutting them out of the white version", () => {
+    const clear = [0, 0, 0, 0];
+    const ink = [0, 0, 0, 255];
+    const paper = [255, 255, 255, 255];
+    const grey = [200, 200, 200, 255];
+    const edge = [225, 225, 225, 255];
+    const yellow = [255, 215, 0, 255];
+    const badge = encodePng({ width: 9, height: 1, rgba: new Uint8Array([clear, ink, ink, grey, paper, edge, yellow, ink, clear].flat()) });
+    const once = bandLogo(dataUri(badge))!;
+    const pixels = decodePng(Buffer.from(once.split(",")[1], "base64"))!.rgba;
+    const alphas = Array.from({ length: 9 }, (_, index) => pixels[index * 4 + 3]);
+    assert.deepEqual([...alphas.slice(0, 5), ...alphas.slice(6)], [0, 255, 255, 255, 0, 255, 255, 0]);
+    assert.ok(alphas[5] > 110 && alphas[5] < 145);
+    for (let index = 0; index < 9; index += 1) assert.deepEqual([...pixels.subarray(index * 4, index * 4 + 3)], [255, 255, 255]);
+    assert.equal(bandLogo(once), once);
   });
 
   it("renders the PDF band with a whitened logo and the business details", async () => {

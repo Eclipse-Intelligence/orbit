@@ -9,6 +9,7 @@ import type { Db } from "@/lib/db/pool";
 import { query } from "@/lib/db/pool";
 import { hashToken, isExpired, logEvent, readRow, SIGNATURE_COLUMNS, toSignature, type SignatureRow } from "@/lib/proposals/documents";
 import { documentHref, KIND_LABELS, READING_LABELS, READING_SECONDS_MAX, READING_TABS_MAX, senderCompany, tabsOf, totalsOf, type Content, type DocumentStatus, type Step } from "@/lib/proposals/model";
+import { withBandLogo } from "@/lib/proposals/png";
 import { cleanSignerText, signatureImage } from "@/lib/proposals/signature";
 import { readSteps } from "@/lib/proposals/steps";
 import { pushToUser, type PushSender } from "@/lib/push";
@@ -167,7 +168,8 @@ async function allowed(key: string, limit: number, seconds: number) {
 export async function openDocument(token: string, meta: Meta & { track: boolean }) {
   const found = await resolve(token);
   if (!found) return null;
-  const { row, view: loaded, versionId } = await load(found.owner, found.row);
+  const { row, view: stored, versionId } = await load(found.owner, found.row);
+  const loaded = { ...stored, content: withBandLogo(stored.content) };
   const view = loaded.content.blocks.some((block) => block.type === "booking") ? { ...loaded, booking: await bookingFor(found.owner).catch(() => null) } : loaded;
   if (!meta.track || found.row.revoked || view.state === "withdrawn" || view.state === "replaced") return view;
   if (meta.ip && !(await allowed(`proposal-view:${meta.ip}`, 60, 600))) return view;

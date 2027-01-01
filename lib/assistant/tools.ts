@@ -48,7 +48,7 @@ import { DOCUMENT_KINDS, KIND_NOUNS, STATUS_LABELS, WORKSPACE_READS } from "@/li
 import { copyProposalImage } from "@/lib/proposals/media";
 import { STARTER_TEMPLATES as PROPOSAL_STARTERS } from "@/lib/proposals/starters";
 import { addStep, removeStep, updateStep } from "@/lib/proposals/steps";
-import { blockLinks, BLOCKS_GUIDE, onlyFields, proposalForAgent, templateForAgent, templateSettings } from "@/lib/proposals/agent";
+import { blockLinks, BLOCKS_GUIDE, onlyFields, proposalForAgent, templateSettings } from "@/lib/proposals/agent";
 import { followUpDueAt } from "@/lib/mail/follow-up-rules";
 import { mailOrigin } from "@/lib/mail/origin";
 import { senderKey } from "@/lib/mail/split";
@@ -5629,7 +5629,7 @@ const TOOL_LIST: AssistantTool[] = [
       "Proposal and NDA templates, and the starters a new template can begin from. Only active templates can be used to create and send. With id, one template instead: name, kind, status, settings (accent colour, days valid) and every block, including the default Next steps that new proposals start with.",
     parameters: { type: "object", properties: { id: idParam("Template id, to read one template with its blocks.") } },
     run: async (actor, args) => {
-      if (str(args.id)) return { template: templateForAgent(await getTemplate(actor, str(args.id))) };
+      if (str(args.id)) return { template: await getTemplate(actor, str(args.id)) };
       return {
         templates: (await listTemplates(actor)).map((template) => ({ id: template.id, name: template.name, kind: template.kind, status: template.status })),
         starters: PROPOSAL_STARTERS.map((starter) => ({ key: starter.key, name: starter.name, kind: starter.kind })),
@@ -5941,7 +5941,7 @@ const TOOL_LIST: AssistantTool[] = [
       if (args.blocks !== undefined || args.status !== undefined || settings) {
         template = await updateTemplate(actor, template.id, { blocks: args.blocks, status: args.status, settings }, provenance);
       }
-      return { template: templateForAgent(template), href: `/proposals/templates/${template.id}` };
+      return { template, href: `/proposals/templates/${template.id}` };
     },
   },
   {
@@ -5982,7 +5982,7 @@ const TOOL_LIST: AssistantTool[] = [
         { name: args.name, status: args.status, blocks: args.blocks, settings: templateSettings(current, args) },
         { operation: "update_proposal_template", ...provenanceSource() },
       );
-      return { template: templateForAgent(template), href: `/proposals/templates/${template.id}` };
+      return { template, href: `/proposals/templates/${template.id}` };
     },
   },
   {

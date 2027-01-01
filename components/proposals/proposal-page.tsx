@@ -37,13 +37,11 @@ export default function ProposalPage({
   token,
   initial,
   preview,
-  logoDark,
   wording,
 }: {
   token: string;
   initial: PublicDocument;
   preview: boolean;
-  logoDark?: boolean;
   wording?: ReactNode;
 }) {
   const [doc, setDoc] = useState(initial);
@@ -145,7 +143,6 @@ export default function ProposalPage({
         active={active}
         onActive={setActive}
         followHash
-        logoDark={logoDark}
         actions={
           downloadable || signable
             ? (select) => (
